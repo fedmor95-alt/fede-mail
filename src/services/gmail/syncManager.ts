@@ -177,6 +177,7 @@ async function syncImapAccount(accountId: string): Promise<void> {
 /** The Google address book changes rarely: refresh it a few times a day. */
 const CONTACTS_SYNC_EVERY_MS = 6 * 60 * 60 * 1000;
 const contactsNeedingReauth = new Set<string>();
+const contactsSyncInFlight = new Set<string>();
 
 /** Gmail accounts whose token predates the contacts scopes; Settings offers re-authorization. */
 export function accountNeedsContactsReauth(accountId: string): boolean {
@@ -189,12 +190,13 @@ export function retryContactsSync(accountId: string): void {
 }
 
 async function syncContactsForAccount(accountId: string): Promise<void> {
-  if (contactsNeedingReauth.has(accountId)) return;
+  if (contactsNeedingReauth.has(accountId) || contactsSyncInFlight.has(accountId)) return;
   const account = await getAccount(accountId);
   if (!account || account.provider !== "gmail_api") return;
   const key = `contacts_synced_at_${accountId}`;
   const last = Number(await getSetting(key)) || 0;
   if (Date.now() - last < CONTACTS_SYNC_EVERY_MS) return;
+  contactsSyncInFlight.add(accountId);
   try {
     const client = await getGmailClient(accountId);
     const contacts = await fetchGoogleContacts(client);
@@ -210,6 +212,8 @@ async function syncContactsForAccount(accountId: string): Promise<void> {
       return;
     }
     throw err;
+  } finally {
+    contactsSyncInFlight.delete(accountId);
   }
 }
 

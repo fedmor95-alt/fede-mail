@@ -89,15 +89,26 @@ export async function importContacts(
   source: string,
 ): Promise<void> {
   const db = await getDb();
-  for (const c of contacts) {
+  // Multi-row inserts: one statement per chunk instead of one per contact,
+  // so an address book of a few thousand entries doesn't hold the database
+  // against the sync running alongside.
+  const CHUNK = 100;
+  for (let i = 0; i < contacts.length; i += CHUNK) {
+    const chunk = contacts.slice(i, i + CHUNK);
+    const params: (string | null)[] = [source];
+    const rows = chunk.map((c) => {
+      const base = params.length;
+      params.push(crypto.randomUUID(), normalizeEmail(c.email), c.displayName, c.avatarUrl);
+      return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, 0, $1)`;
+    });
     await db.execute(
       `INSERT INTO contacts (id, email, display_name, avatar_url, frequency, source)
-       VALUES ($1, $2, $3, $4, 0, $5)
+       VALUES ${rows.join(", ")}
        ON CONFLICT(email) DO UPDATE SET
-         display_name = COALESCE(display_name, $3),
-         avatar_url = COALESCE(avatar_url, $4),
+         display_name = COALESCE(contacts.display_name, excluded.display_name),
+         avatar_url = COALESCE(contacts.avatar_url, excluded.avatar_url),
          updated_at = unixepoch()`,
-      [crypto.randomUUID(), normalizeEmail(c.email), c.displayName, c.avatarUrl, source],
+      params,
     );
   }
 }
