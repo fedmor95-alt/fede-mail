@@ -1,0 +1,799 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+
+const { settings, accounts, clients } = vi.hoisted(() => ({
+  settings: new Map<string, string>(),
+  accounts: [] as unknown[],
+  clients: new Map<string, { generate: ReturnType<typeof vi.fn> }>(),
+}));
+
+vi.mock("@/services/db/settings", () => ({
+  getSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
+  setSetting: vi.fn(async (key: string, value: string) => {
+    settings.set(key, value);
+  }),
+}));
+
+vi.mock("@/services/db/aiAccounts", () => ({
+  listAiAccounts: vi.fn(async () => accounts),
+}));
+
+vi.mock("./providerManager", () => ({
+  getProviderClient: vi.fn(async (account: { id: string }) => {
+    const client = clients.get(account.id);
+    if (!client) throw new Error(`no fake client for ${account.id}`);
+    return client;
+  }),
+}));
+
+import {
+  extractJsonDocument,
+  getBackgroundBudget,
+  getLineStatus,
+  isAiAvailable,
+  resetAiRouterState,
+  runAi,
+  runAiJson,
+} from "./router";
+import { AiError, type AiErrorCode } from "./errors";
+import { notifyAiConfigChanged } from "./configEvents";
+import { resetAiStatusStore, useAiStatusStore } from "@/stores/aiStatusStore";
+import type { AiAccount, AiAccountKind, AiRequest } from "./types";
+
+type Generate = (req: AiRequest) => Promise<string>;
+
+function addAccount(id: string, kind: AiAccountKind = "claude", overrides: Partial<AiAccount> = {}) {
+  const account: AiAccount = {
+    id,
+    kind,
+    label: id.toUpperCase(),
+    baseUrl: kind === "openai_compatible" ? "http://localhost:8080" : null,
+    secret: "key",
+    meta: {},
+    createdAt: 0,
+    ...overrides,
+  };
+  accounts.push(account);
+  const generate = vi.fn<Generate>(async () => `answer from ${id}`);
+  clients.set(id, { generate });
+  return generate;
+}
+
+function setLine(tier: "interactive" | "background", ...ids: string[]) {
+  settings.set(
+    tier === "interactive" ? "ai_line" : "ai_background_line",
+    JSON.stringify(ids.map((accountId) => ({ accountId, model: `${accountId}-model` }))),
+  );
+}
+
+const ask = { feature: "test", tier: "interactive" as const };
+const job = { feature: "test_job", tier: "background" as const };
+const hello = { system: "sys", messages: [{ role: "user" as const, content: "ciao" }] };
+
+function failing(code: AiErrorCode): Generate {
+  return async () => {
+    throw new AiError(code);
+  };
+}
+
+/** A call that never answers until its signal is aborted. */
+const hanging: Generate = (req) =>
+  new Promise((_, reject) => {
+    req.signal?.addEventListener("abort", () => reject(new Error("aborted by signal")));
+  });
+
+describe("router", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    settings.clear();
+    accounts.length = 0;
+    clients.clear();
+    resetAiRouterState();
+    resetAiStatusStore();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe("order", () => {
+    it("asks the first step and stops there when it answers", async () => {
+      const a = addAccount("a");
+      const b = addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.text).toBe("answer from a");
+      expect(result.servedBy).toEqual({ accountId: "a", label: "A", kind: "claude", model: "a-model" });
+      expect(result.attempts).toEqual([]);
+      expect(b).not.toHaveBeenCalled();
+      expect(a.mock.calls[0]?.[0]).toMatchObject({ system: "sys", messages: hello.messages });
+      expect(useAiStatusStore.getState().last).toMatchObject({ feature: "test", fellBack: false });
+      expect(useAiStatusStore.getState().notice).toBeNull();
+    });
+
+    it("always asks the provider to stream, so silence can be noticed", async () => {
+      const a = addAccount("a");
+      setLine("interactive", "a");
+
+      await runAi(ask, hello);
+
+      const req = a.mock.calls[0]?.[0];
+      expect(typeof req?.onDelta).toBe("function");
+      expect(typeof req?.onActivity).toBe("function");
+    });
+
+    it("forwards streamed text to the caller", async () => {
+      addAccount("a").mockImplementation(async (req) => {
+        req.onDelta?.("Buon");
+        req.onDelta?.("giorno");
+        return "Buongiorno";
+      });
+      setLine("interactive", "a");
+      const deltas: string[] = [];
+
+      const result = await runAi(ask, { ...hello, onDelta: (d) => deltas.push(d) });
+
+      expect(result.text).toBe("Buongiorno");
+      expect(deltas).toEqual(["Buon", "giorno"]);
+    });
+  });
+
+  describe("fall-through", () => {
+    it.each<AiErrorCode>([
+      "AUTH_ERROR",
+      "RATE_LIMITED",
+      "QUOTA_EXCEEDED",
+      "NETWORK_ERROR",
+      "REFUSED",
+      "MODEL_NOT_FOUND",
+      "CONTEXT_TOO_LONG",
+      "TIMEOUT",
+      "BAD_RESPONSE",
+      "NOT_CONFIGURED",
+    ])("moves to the next step on %s", async (code) => {
+      addAccount("a").mockImplementation(failing(code));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.text).toBe("answer from b");
+      expect(result.servedBy.accountId).toBe("b");
+      expect(result.attempts).toEqual([{ accountId: "a", model: "a-model", error: code }]);
+    });
+
+    it("classifies a raw provider error before moving on", async () => {
+      addAccount("a").mockRejectedValue(Object.assign(new Error("Too Many Requests"), { status: 429 }));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.attempts[0]?.error).toBe("RATE_LIMITED");
+    });
+
+    it("treats an empty answer as unusable", async () => {
+      addAccount("a").mockResolvedValue("   ");
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.servedBy.accountId).toBe("b");
+      expect(result.attempts[0]?.error).toBe("BAD_RESPONSE");
+    });
+
+    it("announces the fallback once for interactive requests", async () => {
+      addAccount("a").mockImplementation(failing("REFUSED"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      await runAi(ask, hello);
+
+      const { notice } = useAiStatusStore.getState();
+      expect(notice).toMatchObject({ fellBack: true, firstLabel: "A", servedBy: { label: "B", model: "b-model" } });
+    });
+
+    it("skips an account without a key, or of a kind nobody registered, without calling it", async () => {
+      const noKey = addAccount("a", "claude", { secret: null });
+      const chatgpt = addAccount("g", "chatgpt");
+      addAccount("b");
+      setLine("interactive", "a", "g", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.servedBy.accountId).toBe("b");
+      expect(noKey).not.toHaveBeenCalled();
+      expect(chatgpt).not.toHaveBeenCalled();
+      expect(result.attempts.map((a) => a.error)).toEqual(["NOT_CONFIGURED", "NOT_CONFIGURED"]);
+    });
+
+    it("throws the first step's error, with every attempt, when all fail", async () => {
+      addAccount("a").mockImplementation(failing("AUTH_ERROR"));
+      addAccount("b").mockImplementation(failing("NETWORK_ERROR"));
+      setLine("interactive", "a", "b");
+
+      const error = await runAi(ask, hello).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(AiError);
+      expect((error as AiError).code).toBe("AUTH_ERROR");
+      expect((error as AiError).attempts).toEqual([
+        { accountId: "a", model: "a-model", error: "AUTH_ERROR" },
+        { accountId: "b", model: "b-model", error: "NETWORK_ERROR" },
+      ]);
+      expect(useAiStatusStore.getState().last).toBeNull();
+    });
+
+    it("says nothing is configured when the line is empty or AI is switched off", async () => {
+      await expect(runAi(ask, hello)).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+
+      const a = addAccount("a");
+      setLine("interactive", "a");
+      settings.set("ai_enabled", "false");
+
+      await expect(runAi(ask, hello)).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+      expect(a).not.toHaveBeenCalled();
+      expect(await isAiAvailable()).toBe(false);
+    });
+
+    it("ignores steps whose account was deleted", async () => {
+      const b = addAccount("b");
+      setLine("interactive", "gone", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.attempts).toEqual([]);
+      expect(b).toHaveBeenCalledTimes(1);
+      expect(useAiStatusStore.getState().last?.fellBack).toBe(false);
+    });
+  });
+
+  describe("abort", () => {
+    it("stops at once and does not try the next step", async () => {
+      addAccount("a").mockImplementation(hanging);
+      const b = addAccount("b");
+      setLine("interactive", "a", "b");
+      const controller = new AbortController();
+
+      const pending = runAi(ask, { ...hello, signal: controller.signal });
+      await vi.waitFor(() => expect(clients.get("a")?.generate).toHaveBeenCalled());
+      controller.abort();
+
+      await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
+      expect(b).not.toHaveBeenCalled();
+    });
+
+    it("stops when the caller aborts while the line is still being read", async () => {
+      const a = addAccount("a");
+      setLine("interactive", "a");
+      const controller = new AbortController();
+
+      const pending = runAi(ask, { ...hello, signal: controller.signal });
+      controller.abort();
+
+      await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
+      expect(a).not.toHaveBeenCalled();
+    });
+
+    it("does not start when the signal is already aborted", async () => {
+      const a = addAccount("a");
+      setLine("interactive", "a");
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(runAi(ask, { ...hello, signal: controller.signal })).rejects.toMatchObject({ code: "ABORTED" });
+      expect(a).not.toHaveBeenCalled();
+    });
+
+    it("does not put the account in cool-down after an abort", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(hanging);
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      const controller = new AbortController();
+
+      const pending = runAi(ask, { ...hello, signal: controller.signal });
+      await vi.waitFor(() => expect(a).toHaveBeenCalled());
+      controller.abort();
+      await pending.catch(() => {});
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+
+    it("reads a connection cut nobody asked for as a network failure", async () => {
+      addAccount("a").mockRejectedValue(new DOMException("The operation was aborted", "AbortError"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const result = await runAi(ask, hello);
+
+      expect(result.attempts[0]?.error).toBe("NETWORK_ERROR");
+      expect(result.servedBy.accountId).toBe("b");
+    });
+  });
+
+  describe("restart", () => {
+    it("tells the caller to discard streamed text when a step fails half way", async () => {
+      addAccount("a").mockImplementation(async (req) => {
+        req.onDelta?.("Risposta a me");
+        throw Object.assign(new Error("connection reset"), { status: 502 });
+      });
+      addAccount("b").mockImplementation(async (req) => {
+        req.onDelta?.("Risposta intera");
+        return "Risposta intera";
+      });
+      setLine("interactive", "a", "b");
+      const shown: string[] = [];
+      const onRestart = vi.fn(() => {
+        shown.length = 0;
+      });
+
+      const result = await runAi(ask, { ...hello, onDelta: (d) => shown.push(d), onRestart });
+
+      expect(onRestart).toHaveBeenCalledTimes(1);
+      expect(shown).toEqual(["Risposta intera"]);
+      expect(result.text).toBe("Risposta intera");
+    });
+
+    it("discards text streamed before a refusal", async () => {
+      addAccount("a").mockImplementation(async (req) => {
+        req.onDelta?.("Inizio");
+        throw new AiError("REFUSED");
+      });
+      setLine("interactive", "a");
+      const onRestart = vi.fn();
+
+      await expect(runAi(ask, { ...hello, onDelta: () => {}, onRestart })).rejects.toMatchObject({ code: "REFUSED" });
+      expect(onRestart).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not ask for a restart when nothing was streamed", async () => {
+      addAccount("a").mockImplementation(failing("NETWORK_ERROR"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      const onRestart = vi.fn();
+
+      await runAi(ask, { ...hello, onDelta: () => {}, onRestart });
+
+      expect(onRestart).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("timeout", () => {
+    it("gives up on a silent step after 45 seconds and tries the next", async () => {
+      vi.useFakeTimers();
+      const a = addAccount("a");
+      a.mockImplementation(hanging);
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const pending = runAi(ask, hello);
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(clients.get("b")?.generate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_500);
+      const result = await pending;
+
+      expect(result.servedBy.accountId).toBe("b");
+      expect(result.attempts).toEqual([{ accountId: "a", model: "a-model", error: "TIMEOUT" }]);
+      expect(a.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    });
+
+    it("waits 90 seconds for automatic jobs", async () => {
+      vi.useFakeTimers();
+      addAccount("a").mockImplementation(hanging);
+      setLine("background", "a");
+
+      const pending = runAi(job, hello).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(60_000);
+      let settled = false;
+      void pending.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(31_000);
+
+      expect(await pending).toMatchObject({ code: "TIMEOUT" });
+    });
+
+    it("keeps waiting while the model shows signs of life", async () => {
+      vi.useFakeTimers();
+      addAccount("a").mockImplementation(async (req) => {
+        for (let i = 0; i < 4; i++) {
+          await new Promise((r) => setTimeout(r, 30_000));
+          req.onActivity?.();
+        }
+        return "lenta ma viva";
+      });
+      setLine("interactive", "a");
+
+      const pending = runAi(ask, hello);
+      await vi.advanceTimersByTimeAsync(130_000);
+
+      expect((await pending).text).toBe("lenta ma viva");
+    });
+
+    it("honours a per-request timeout", async () => {
+      vi.useFakeTimers();
+      addAccount("a").mockImplementation(hanging);
+      setLine("interactive", "a");
+
+      const pending = runAi(ask, { ...hello, timeoutMs: 1_000 }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1_100);
+
+      expect(await pending).toMatchObject({ code: "TIMEOUT" });
+    });
+  });
+
+  describe("cool-down", () => {
+    it("leaves a failed account alone while another step is available", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("AUTH_ERROR"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      await runAi(ask, hello);
+      const second = await runAi(ask, hello);
+
+      expect(a).toHaveBeenCalledTimes(1);
+      expect(second.servedBy.accountId).toBe("b");
+      expect(second.attempts).toEqual([]);
+      expect((await getLineStatus())[0]?.cooldown?.code).toBe("AUTH_ERROR");
+    });
+
+    it.each<[AiErrorCode, number]>([
+      ["AUTH_ERROR", 10 * 60_000],
+      ["QUOTA_EXCEEDED", 10 * 60_000],
+      ["RATE_LIMITED", 60_000],
+      ["NETWORK_ERROR", 30_000],
+      ["TIMEOUT", 30_000],
+    ])("tries the account again after the %s pause", async (code, pause) => {
+      vi.useFakeTimers();
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing(code));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      await runAi(ask, hello);
+      await vi.advanceTimersByTimeAsync(pause - 1_000);
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+
+    it.each<AiErrorCode>(["REFUSED", "BAD_RESPONSE", "MODEL_NOT_FOUND", "CONTEXT_TOO_LONG"])(
+      "does not pause an account after %s",
+      async (code) => {
+        const a = addAccount("a");
+        a.mockImplementationOnce(failing(code));
+        addAccount("b");
+        setLine("interactive", "a", "b");
+
+        await runAi(ask, hello);
+
+        expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+      },
+    );
+
+    it("tries paused accounts anyway when nothing else is left", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      setLine("interactive", "a");
+
+      await runAi(ask, hello).catch(() => {});
+      const result = await runAi(ask, hello);
+
+      expect(result.servedBy.accountId).toBe("a");
+      expect(a).toHaveBeenCalledTimes(2);
+    });
+
+    it("falls back to a paused account when the available one fails", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      const b = addAccount("b");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+
+      b.mockImplementationOnce(failing("NETWORK_ERROR"));
+      const result = await runAi(ask, hello);
+
+      expect(result.servedBy.accountId).toBe("a");
+      expect(result.attempts).toEqual([{ accountId: "b", model: "b-model", error: "NETWORK_ERROR" }]);
+    });
+
+    it("forgets every pause when accounts or lines change", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("AUTH_ERROR"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+
+      notifyAiConfigChanged();
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+  });
+
+  describe("input budget", () => {
+    it("gives cloud steps 120 000 characters and local steps 16 000", async () => {
+      addAccount("cloud").mockImplementation(failing("NETWORK_ERROR"));
+      addAccount("local", "ollama").mockImplementation(failing("NETWORK_ERROR"));
+      addAccount("custom", "openai_compatible", { meta: { maxInputChars: 40_000 } });
+      setLine("interactive", "cloud", "local", "custom");
+      const budgets: number[] = [];
+
+      await runAi(ask, {
+        system: "sys",
+        messages: ({ maxInputChars }) => {
+          budgets.push(maxInputChars);
+          return [{ role: "user", content: `fits ${maxInputChars}` }];
+        },
+      });
+
+      expect(budgets).toEqual([120_000, 16_000, 40_000]);
+      expect(clients.get("custom")?.generate.mock.calls[0]?.[0].messages).toEqual([
+        { role: "user", content: "fits 40000" },
+      ]);
+    });
+
+    it("moves on when the text cannot fit a step", async () => {
+      const local = addAccount("local", "ollama");
+      addAccount("cloud");
+      setLine("interactive", "local", "cloud");
+
+      const result = await runAi(ask, {
+        system: "sys",
+        messages: ({ maxInputChars }) => {
+          if (maxInputChars < 50_000) throw new AiError("CONTEXT_TOO_LONG");
+          return [{ role: "user", content: "long text" }];
+        },
+      });
+
+      expect(local).not.toHaveBeenCalled();
+      expect(result.servedBy.accountId).toBe("cloud");
+      expect(result.attempts[0]?.error).toBe("CONTEXT_TOO_LONG");
+    });
+
+    it("lets a bug in the caller's builder surface as it is", async () => {
+      addAccount("a");
+      setLine("interactive", "a");
+
+      await expect(
+        runAi(ask, {
+          system: "sys",
+          messages: () => {
+            throw new TypeError("bug");
+          },
+        }),
+      ).rejects.toBeInstanceOf(TypeError);
+    });
+  });
+
+  describe("runAiJson", () => {
+    const asStrings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null);
+
+    it("reads JSON wrapped in fences or prose and asks for JSON mode", async () => {
+      const a = addAccount("a");
+      a.mockResolvedValue('Ecco:\n```json\n["uno", "due"]\n```');
+      setLine("interactive", "a");
+
+      const result = await runAiJson(ask, hello, asStrings);
+
+      expect(result.value).toEqual(["uno", "due"]);
+      expect(result.servedBy.accountId).toBe("a");
+      expect(a.mock.calls[0]?.[0].json).toBe(true);
+    });
+
+    it("falls through when the answer is not JSON", async () => {
+      addAccount("a").mockResolvedValue("Non posso rispondere in JSON.");
+      addAccount("b").mockResolvedValue('["ok"]');
+      setLine("interactive", "a", "b");
+
+      const result = await runAiJson(ask, hello, asStrings);
+
+      expect(result.value).toEqual(["ok"]);
+      expect(result.attempts).toEqual([{ accountId: "a", model: "a-model", error: "BAD_RESPONSE" }]);
+    });
+
+    it("falls through when the caller's check turns the value down", async () => {
+      addAccount("a").mockResolvedValue('{"not": "a list"}');
+      addAccount("b").mockResolvedValue('["ok"]');
+      setLine("interactive", "a", "b");
+
+      expect((await runAiJson(ask, hello, asStrings)).servedBy.accountId).toBe("b");
+    });
+
+    it("throws BAD_RESPONSE when no step gives valid JSON", async () => {
+      addAccount("a").mockResolvedValue("nope");
+      setLine("interactive", "a");
+
+      await expect(runAiJson(ask, hello, asStrings)).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+    });
+  });
+
+  describe("automatic jobs", () => {
+    it("use the background line only", async () => {
+      const a = addAccount("a");
+      const b = addAccount("b");
+      setLine("interactive", "a");
+      setLine("background", "b");
+
+      const result = await runAi(job, hello);
+
+      expect(result.servedBy.accountId).toBe("b");
+      expect(a).not.toHaveBeenCalled();
+      expect(b).toHaveBeenCalledTimes(1);
+    });
+
+    it("never touch an account that is only in the interactive line", async () => {
+      const a = addAccount("a");
+      setLine("interactive", "a");
+
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+      expect(a).not.toHaveBeenCalled();
+      expect(await isAiAvailable("background")).toBe(false);
+      expect(await isAiAvailable("interactive")).toBe(true);
+      expect(await isAiAvailable()).toBe(true);
+    });
+
+    it("fall back without a notice", async () => {
+      addAccount("a").mockImplementation(failing("NETWORK_ERROR"));
+      addAccount("b");
+      setLine("background", "a", "b");
+
+      await runAi(job, hello);
+
+      expect(useAiStatusStore.getState().last).toMatchObject({ fellBack: true, tier: "background" });
+      expect(useAiStatusStore.getState().notice).toBeNull();
+    });
+
+    it("run one at a time", async () => {
+      const releases: (() => void)[] = [];
+      const a = addAccount("a");
+      a.mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            releases.push(() => resolve("done"));
+          }),
+      );
+      setLine("background", "a");
+
+      const first = runAi(job, hello);
+      const second = runAi(job, hello);
+      await vi.waitFor(() => expect(a).toHaveBeenCalledTimes(1));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(a).toHaveBeenCalledTimes(1);
+
+      releases[0]?.();
+      await first;
+      await vi.waitFor(() => expect(a).toHaveBeenCalledTimes(2));
+      releases[1]?.();
+      await second;
+    });
+
+    it("do not hold up what the user clicks", async () => {
+      let release: () => void = () => {};
+      addAccount("slow").mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            release = () => resolve("done");
+          }),
+      );
+      addAccount("a");
+      setLine("background", "slow");
+      setLine("interactive", "a");
+
+      const background = runAi(job, hello);
+      await vi.waitFor(() => expect(clients.get("slow")?.generate).toHaveBeenCalled());
+      const clicked = await runAi(ask, hello);
+
+      expect(clicked.text).toBe("answer from a");
+      release();
+      await background;
+    });
+
+    it("free the queue when a job fails", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("REFUSED"));
+      setLine("background", "a");
+
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "REFUSED" });
+      await expect(runAi(job, hello)).resolves.toMatchObject({ text: "answer from a" });
+    });
+
+    it("stop at the daily cap", async () => {
+      const a = addAccount("a");
+      setLine("background", "a");
+      settings.set("ai_background_daily_cap", "2");
+
+      await runAi(job, hello);
+      await runAi(job, hello);
+
+      expect(await getBackgroundBudget()).toEqual({ used: 2, cap: 2, remaining: 0 });
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      expect(a).toHaveBeenCalledTimes(2);
+    });
+
+    it("count a job once, however many steps it tried", async () => {
+      addAccount("a").mockImplementation(failing("NETWORK_ERROR"));
+      addAccount("b");
+      setLine("background", "a", "b");
+
+      await runAi(job, hello);
+
+      expect((await getBackgroundBudget()).used).toBe(1);
+    });
+
+    it("default to 400 a day and do not count interactive requests", async () => {
+      addAccount("a");
+      setLine("interactive", "a");
+      await runAi(ask, hello);
+
+      expect(await getBackgroundBudget()).toEqual({ used: 0, cap: 400, remaining: 400 });
+    });
+
+    it("start a new count at local midnight and remember it across restarts", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 11, 23, 23, 50));
+      addAccount("a");
+      setLine("background", "a");
+      settings.set("ai_background_daily_cap", "1");
+
+      await runAi(job, hello);
+      resetAiRouterState();
+      expect((await getBackgroundBudget()).used).toBe(1);
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+
+      vi.setSystemTime(new Date(2026, 11, 24, 0, 5));
+      expect((await getBackgroundBudget()).used).toBe(0);
+      await expect(runAi(job, hello)).resolves.toBeDefined();
+    });
+  });
+
+  describe("getLineStatus", () => {
+    it("shows each step with what stops it", async () => {
+      addAccount("a", "claude", { secret: null });
+      addAccount("b", "ollama", { secret: null });
+      setLine("interactive", "a", "b");
+
+      expect(await getLineStatus()).toEqual([
+        { accountId: "a", label: "A", kind: "claude", model: "a-model", problem: "NOT_CONFIGURED", cooldown: null },
+        { accountId: "b", label: "B", kind: "ollama", model: "b-model", problem: null, cooldown: null },
+      ]);
+      expect(await getLineStatus("background")).toEqual([]);
+    });
+  });
+});
+
+describe("extractJsonDocument", () => {
+  it("parses plain JSON", () => {
+    expect(extractJsonDocument('{"a": 1}')).toEqual({ a: 1 });
+    expect(extractJsonDocument(" [1, 2] ")).toEqual([1, 2]);
+  });
+
+  it("parses JSON inside code fences", () => {
+    expect(extractJsonDocument('```json\n{"a": [1, 2]}\n```')).toEqual({ a: [1, 2] });
+    expect(extractJsonDocument("```\n[]\n```")).toEqual([]);
+  });
+
+  it("parses JSON surrounded by prose", () => {
+    expect(extractJsonDocument('Certo! Ecco il risultato: {"title": "Chiamare {Mario}", "n": 2} Spero aiuti.')).toEqual({
+      title: "Chiamare {Mario}",
+      n: 2,
+    });
+    expect(extractJsonDocument('Note [vedi sotto]: ["a", "b"]')).toEqual(["a", "b"]);
+  });
+
+  it("is not confused by brackets and quotes inside strings", () => {
+    expect(extractJsonDocument('Risposta: {"text": "usa ] e } e \\" liberamente"}')).toEqual({
+      text: 'usa ] e } e " liberamente',
+    });
+  });
+
+  it("returns undefined when there is no JSON", () => {
+    expect(extractJsonDocument("")).toBeUndefined();
+    expect(extractJsonDocument("Mi dispiace, non posso.")).toBeUndefined();
+    expect(extractJsonDocument('{"cut": "off')).toBeUndefined();
+  });
+});

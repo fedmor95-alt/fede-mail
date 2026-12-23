@@ -22,6 +22,7 @@ function LazyComposer() {
   );
 }
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { AiFallbackNotice } from "./components/ui/AiFallbackNotice";
 import { CommandPalette } from "./components/search/CommandPalette";
 import { ShortcutsHelp } from "./components/search/ShortcutsHelp";
 import { AskInbox } from "./components/search/AskInbox";
@@ -30,6 +31,7 @@ import { startPush, stopPush } from "./services/push/pushManager";
 import { useAccountStore } from "./stores/accountStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
+import { migrateLegacyAiSettings } from "./services/ai/legacyMigration";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
 import {
@@ -238,6 +240,7 @@ export default function App() {
     async function init() {
       try {
         await runMigrations();
+        await migrateLegacyAiSettings();
         import("./services/uiZoom").then((m) => m.initUiZoom()).catch(() => {});
 
         const ui = useUIStore.getState();
@@ -620,6 +623,7 @@ export default function App() {
         <LazyComposer />
       </ErrorBoundary>
       <UndoSendToast />
+      <AiFallbackNotice />
       <UpdateToast />
       <UndoToast />
       <ErrorBoundary name="CommandPalette">

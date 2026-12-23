@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { AiFallbackNotice } from "./components/ui/AiFallbackNotice";
 import { useAccountStore } from "./stores/accountStore";
 import { useComposerStore } from "./stores/composerStore";
 import { useUIStore } from "./stores/uiStore";
 import { runMigrations } from "./services/db/migrations";
+import { migrateLegacyAiSettings } from "./services/ai/legacyMigration";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
 import { initializeClients } from "./services/gmail/tokenManager";
@@ -24,6 +26,7 @@ export default function ComposerWindow() {
     async function init() {
       try {
         await runMigrations();
+        await migrateLegacyAiSettings();
 
         // Restore theme
         const savedTheme = await getSetting("theme");
@@ -161,6 +164,7 @@ export default function ComposerWindow() {
     <div className="flex flex-col h-screen bg-bg-primary text-text-primary">
       <Composer />
       <UndoSendToast />
+      <AiFallbackNotice />
     </div>
   );
 }

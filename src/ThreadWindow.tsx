@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { ThreadView } from "./components/email/ThreadView";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { AiFallbackNotice } from "./components/ui/AiFallbackNotice";
 import { useAccountStore } from "./stores/accountStore";
 import { useUIStore } from "./stores/uiStore";
 import { runMigrations } from "./services/db/migrations";
+import { migrateLegacyAiSettings } from "./services/ai/legacyMigration";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
 import { initializeClients } from "./services/gmail/tokenManager";
@@ -34,6 +36,7 @@ export default function ThreadWindow() {
     async function init() {
       try {
         await runMigrations();
+        await migrateLegacyAiSettings();
 
         // Restore theme
         const savedTheme = await getSetting("theme");
@@ -166,6 +169,7 @@ export default function ThreadWindow() {
       <ThreadView thread={thread} />
       <Composer />
       <UndoSendToast />
+      <AiFallbackNotice />
     </div>
   );
 }
