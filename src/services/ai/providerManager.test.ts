@@ -97,7 +97,7 @@ describe("providerManager", () => {
       });
 
       await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-haiku-4-5-20251001");
+      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-haiku-5-5");
     });
 
     it("creates openai provider with default model", async () => {
@@ -108,7 +108,7 @@ describe("providerManager", () => {
       });
 
       await getActiveProvider();
-      expect(createOpenAIProvider).toHaveBeenCalledWith("sk-test", "gpt-4o-mini");
+      expect(createOpenAIProvider).toHaveBeenCalledWith("sk-test", "gpt-6-luna");
     });
 
     it("creates gemini provider with default model", async () => {
@@ -119,10 +119,22 @@ describe("providerManager", () => {
       });
 
       await getActiveProvider();
-      expect(createGeminiProvider).toHaveBeenCalledWith("AItest", "gemini-2.5-flash-preview-05-20");
+      expect(createGeminiProvider).toHaveBeenCalledWith("AItest", "gemini-3.8-flash");
     });
 
     it("uses custom model from settings when configured", async () => {
+      mockGetSetting.mockImplementation(async (key: string) => {
+        if (key === "ai_provider") return "claude";
+        if (key === "claude_api_key") return "sk-ant-test";
+        if (key === "claude_model") return "claude-sonnet-5-6";
+        return null;
+      });
+
+      await getActiveProvider();
+      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-sonnet-5-6");
+    });
+
+    it("falls back to the default when the saved model was retired", async () => {
       mockGetSetting.mockImplementation(async (key: string) => {
         if (key === "ai_provider") return "claude";
         if (key === "claude_api_key") return "sk-ant-test";
@@ -131,14 +143,14 @@ describe("providerManager", () => {
       });
 
       await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-sonnet-4-20250514");
+      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-haiku-5-5");
     });
 
     it("invalidates cache when model changes", async () => {
       mockGetSetting.mockImplementation(async (key: string) => {
         if (key === "ai_provider") return "openai";
         if (key === "openai_api_key") return "sk-test";
-        if (key === "openai_model") return "gpt-4o-mini";
+        if (key === "openai_model") return "gpt-6-luna";
         return null;
       });
 
@@ -149,13 +161,13 @@ describe("providerManager", () => {
       mockGetSetting.mockImplementation(async (key: string) => {
         if (key === "ai_provider") return "openai";
         if (key === "openai_api_key") return "sk-test";
-        if (key === "openai_model") return "gpt-4o";
+        if (key === "openai_model") return "gpt-6.2-sol";
         return null;
       });
 
       await getActiveProvider();
       expect(createOpenAIProvider).toHaveBeenCalledTimes(2);
-      expect(createOpenAIProvider).toHaveBeenLastCalledWith("sk-test", "gpt-4o");
+      expect(createOpenAIProvider).toHaveBeenLastCalledWith("sk-test", "gpt-6.2-sol");
     });
 
     it("creates copilot provider with default model", async () => {

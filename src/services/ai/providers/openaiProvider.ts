@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import type { AiProviderClient, AiCompletionRequest } from "../types";
+import { REASONING_HEADROOM_TOKENS } from "../types";
 import { createProviderFactory } from "../providerFactory";
 
 const factory = createProviderFactory(
@@ -13,7 +14,8 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
     async complete(req: AiCompletionRequest): Promise<string> {
       const response = await client.chat.completions.create({
         model,
-        max_tokens: req.maxTokens ?? 1024,
+        // `max_tokens` is deprecated and rejected by reasoning models
+        max_completion_tokens: (req.maxTokens ?? 1024) + REASONING_HEADROOM_TOKENS,
         messages: [
           { role: "system", content: req.systemPrompt },
           { role: "user", content: req.userContent },
@@ -27,7 +29,7 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
       try {
         await client.chat.completions.create({
           model,
-          max_tokens: 10,
+          max_completion_tokens: 512,
           messages: [{ role: "user", content: "Say hi" }],
         });
         return true;

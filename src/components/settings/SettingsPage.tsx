@@ -5,7 +5,7 @@ import { useUIStore, type AvatarSize } from "@/stores/uiStore";
 import { navigateToLabel, navigateToSettings } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSetting, setSetting, getSecureSetting, setSecureSetting } from "@/services/db/settings";
-import { PROVIDER_MODELS } from "@/services/ai/types";
+import { DEFAULT_MODELS, PROVIDER_MODELS, resolveModel } from "@/services/ai/types";
 import { deleteAccount } from "@/services/db/accounts";
 import { removeClient, reauthorizeAccount } from "@/services/gmail/tokenManager";
 import { triggerSync, forceFullSync, resyncAccount, startBackgroundSync } from "@/services/gmail/syncManager";
@@ -58,7 +58,7 @@ import {
   mapDbAlias,
   type SendAsAlias,
 } from "@/services/db/sendAsAliases";
-import { ALL_NAV_ITEMS } from "@/components/layout/Sidebar";
+import { ALL_NAV_ITEMS, HIDDEN_BY_DEFAULT_NAV_IDS } from "@/components/layout/Sidebar";
 import type { SidebarNavItem } from "@/stores/uiStore";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
@@ -136,10 +136,10 @@ export function SettingsPage() {
   const [copilotApiKey, setCopilotApiKey] = useState("");
   const [ollamaServerUrl, setOllamaServerUrl] = useState("http://localhost:11434");
   const [ollamaModel, setOllamaModel] = useState("llama3.2");
-  const [claudeModel, setClaudeModel] = useState("claude-haiku-4-5-20251001");
-  const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
-  const [geminiModel, setGeminiModel] = useState("gemini-2.5-flash-preview-05-20");
-  const [copilotModel, setCopilotModel] = useState("openai/gpt-4o-mini");
+  const [claudeModel, setClaudeModel] = useState(DEFAULT_MODELS.claude);
+  const [openaiModel, setOpenaiModel] = useState(DEFAULT_MODELS.openai);
+  const [geminiModel, setGeminiModel] = useState(DEFAULT_MODELS.gemini);
+  const [copilotModel, setCopilotModel] = useState(DEFAULT_MODELS.copilot);
   const [aiEnabled, setAiEnabled] = useState(true);
   const [aiAutoCategorize, setAiAutoCategorize] = useState(true);
   const [aiAutoSummarize, setAiAutoSummarize] = useState(true);
@@ -198,11 +198,11 @@ export function SettingsPage() {
       const ollamaModelVal = await getSetting("ollama_model");
       if (ollamaModelVal) setOllamaModel(ollamaModelVal);
       const claudeModelVal = await getSetting("claude_model");
-      if (claudeModelVal) setClaudeModel(claudeModelVal);
+      setClaudeModel(resolveModel("claude", claudeModelVal));
       const openaiModelVal = await getSetting("openai_model");
-      if (openaiModelVal) setOpenaiModel(openaiModelVal);
+      setOpenaiModel(resolveModel("openai", openaiModelVal));
       const geminiModelVal = await getSetting("gemini_model");
-      if (geminiModelVal) setGeminiModel(geminiModelVal);
+      setGeminiModel(resolveModel("gemini", geminiModelVal));
       const aiKey = await getSecureSetting("claude_api_key");
       setClaudeApiKey(aiKey ?? "");
       const oaiKey = await getSecureSetting("openai_api_key");
@@ -212,7 +212,7 @@ export function SettingsPage() {
       const copKey = await getSecureSetting("copilot_api_key");
       setCopilotApiKey(copKey ?? "");
       const copilotModelVal = await getSetting("copilot_model");
-      if (copilotModelVal) setCopilotModel(copilotModelVal);
+      setCopilotModel(resolveModel("copilot", copilotModelVal));
       const aiEn = await getSetting("ai_enabled");
       setAiEnabled(aiEn !== "false");
       const aiCat = await getSetting("ai_auto_categorize");
@@ -2101,7 +2101,7 @@ function SidebarNavEditor() {
   const setSidebarNavConfig = useUIStore((s) => s.setSidebarNavConfig);
 
   const items: SidebarNavItem[] = (() => {
-    if (!sidebarNavConfig) return ALL_NAV_ITEMS.map((i) => ({ id: i.id, visible: true }));
+    if (!sidebarNavConfig) return ALL_NAV_ITEMS.map((i) => ({ id: i.id, visible: !HIDDEN_BY_DEFAULT_NAV_IDS.has(i.id) }));
     // Append any ALL_NAV_ITEMS entries missing from saved config (e.g. newly added sections)
     const savedIds = new Set(sidebarNavConfig.map((i) => i.id));
     const missing = ALL_NAV_ITEMS.filter((i) => !savedIds.has(i.id)).map((i) => ({ id: i.id, visible: true }));

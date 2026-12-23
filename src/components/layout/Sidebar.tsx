@@ -47,6 +47,9 @@ interface SidebarProps {
   onAddAccount: () => void;
 }
 
+/** Sections that stay out of the sidebar until switched on in Settings. */
+export const HIDDEN_BY_DEFAULT_NAV_IDS: ReadonlySet<string> = new Set(["tasks"]);
+
 export const ALL_NAV_ITEMS: { id: string; label: string; icon: LucideIcon }[] = [
   { id: "inbox", label: "Posta in arrivo", icon: Inbox },
   { id: "starred", label: "Speciali", icon: Star },
@@ -246,7 +249,7 @@ export function Sidebar({ collapsed, onAddAccount }: SidebarProps) {
 
   const { visibleNavItems, showSmartFolders, showLabels } = useMemo(() => {
     if (!sidebarNavConfig) {
-      const navOnly = ALL_NAV_ITEMS.filter((i) => !SECTION_IDS.has(i.id));
+      const navOnly = ALL_NAV_ITEMS.filter((i) => !SECTION_IDS.has(i.id) && !HIDDEN_BY_DEFAULT_NAV_IDS.has(i.id));
       return { visibleNavItems: navOnly, showSmartFolders: true, showLabels: true };
     }
     const itemMap = new Map(ALL_NAV_ITEMS.map((item) => [item.id, item]));

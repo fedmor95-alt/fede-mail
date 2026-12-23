@@ -12,9 +12,9 @@ export interface AiProviderClient {
 }
 
 export const DEFAULT_MODELS: Record<AiProvider, string> = {
-  claude: "claude-haiku-4-5-20251001",
-  openai: "gpt-4o-mini",
-  gemini: "gemini-2.5-flash-preview-05-20",
+  claude: "claude-haiku-5-5",
+  openai: "gpt-6-luna",
+  gemini: "gemini-3.8-flash",
   ollama: "llama3.2",
   copilot: "openai/gpt-4o-mini",
 };
@@ -26,20 +26,21 @@ export interface ModelOption {
 
 export const PROVIDER_MODELS: Record<Exclude<AiProvider, "ollama">, ModelOption[]> = {
   claude: [
-    { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
-    { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4" },
-    { id: "claude-opus-4-20250514", label: "Claude Opus 4" },
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (veloce, economico)" },
+    { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6 (equilibrato)" },
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6 (il più capace)" },
   ],
   openai: [
-    { id: "gpt-4o-mini", label: "GPT-4o Mini" },
-    { id: "gpt-4o", label: "GPT-4o" },
-    { id: "gpt-4.1-nano", label: "GPT-4.1 Nano" },
-    { id: "gpt-4.1-mini", label: "GPT-4.1 Mini" },
-    { id: "gpt-4.1", label: "GPT-4.1" },
+    { id: "gpt-6-luna", label: "GPT-6 Luna (veloce, economico)" },
+    { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol (equilibrato)" },
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra (il più capace)" },
   ],
   gemini: [
-    { id: "gemini-2.5-flash-preview-05-20", label: "Gemini 2.5 Flash" },
-    { id: "gemini-2.5-pro-preview-05-06", label: "Gemini 2.5 Pro" },
+    { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (economico)" },
+    { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
+    { id: "gemini-helium", label: "Gemini Helium (equilibrato)" },
+    { id: "gemini-4-carbon", label: "Gemini 4 Carbon (il più capace)" },
   ],
   copilot: [
     { id: "openai/gpt-4o-mini", label: "GPT-4o Mini (Low)" },
@@ -56,3 +57,20 @@ export const MODEL_SETTINGS: Record<Exclude<AiProvider, "ollama">, string> = {
   gemini: "gemini_model",
   copilot: "copilot_model",
 };
+
+/**
+ * The model to use for a provider: the saved one while it is still offered,
+ * otherwise the default. Providers retire model ids, and a retired id saved
+ * in the settings would make every AI call fail.
+ */
+export function resolveModel(provider: Exclude<AiProvider, "ollama">, saved: string | null | undefined): string {
+  if (saved && PROVIDER_MODELS[provider].some((m) => m.id === saved)) return saved;
+  return DEFAULT_MODELS[provider];
+}
+
+/**
+ * Current models reason before answering, and the reasoning is billed against
+ * the same output cap as the answer: leave room for it so the answer is not
+ * cut short.
+ */
+export const REASONING_HEADROOM_TOKENS = 4096;
