@@ -1,6 +1,7 @@
 import { getDb } from "./connection";
-import { parseSearchQuery, hasSearchOperators } from "../search/searchParser";
+import { parseSearchQuery, hasSearchCriteria, type ParsedSearchQuery } from "../search/searchParser";
 import { buildSearchQuery } from "../search/searchQueryBuilder";
+import { splitFreeText } from "../search/ftsQuery";
 
 export interface SearchResult {
   message_id: string;
@@ -14,6 +15,18 @@ export interface SearchResult {
   rank: number;
 }
 
+export interface SearchMessagesOptions {
+  /**
+   * "all" (the default): every word of the free text must be in the message;
+   * when no message has them all, the best partial matches are returned
+   * instead. "any": one word is enough from the start, best matches first.
+   */
+  match?: "all" | "any";
+}
+
+/** How many partial matches stand in for a search that found nothing. */
+const PARTIAL_MATCH_LIMIT = 50;
+
 /**
  * Full-text search across messages using FTS5.
  * Supports search operators: from:, to:, subject:, has:attachment, is:unread, etc.
@@ -22,65 +35,28 @@ export async function searchMessages(
   query: string,
   accountId?: string,
   limit = 50,
+  options: SearchMessagesOptions = {},
 ): Promise<SearchResult[]> {
   const db = await getDb();
 
-  const ftsQuery = query.trim();
-  if (!ftsQuery) return [];
+  const text = query.trim();
+  if (!text) return [];
 
-  // Check if query contains search operators
-  if (hasSearchOperators(ftsQuery)) {
-    const parsed = parseSearchQuery(ftsQuery);
-    // If we have no free text and no operators matched usefully, fall through
-    if (parsed.freeText || parsed.from || parsed.to || parsed.subject ||
-        parsed.hasAttachment || parsed.isUnread || parsed.isRead ||
-        parsed.isStarred || parsed.before !== undefined || parsed.after !== undefined ||
-        parsed.label) {
-      const { sql, params } = buildSearchQuery(parsed, accountId, limit);
-      return db.select<SearchResult[]>(sql, params);
-    }
+  // Operators that say nothing usable ("has:nothing") leave the text to be
+  // searched as it was typed.
+  const withOperators = parseSearchQuery(text);
+  const parsed: ParsedSearchQuery = hasSearchCriteria(withOperators) ? withOperators : { freeText: text };
+
+  if (options.match === "any") {
+    const { sql, params } = buildSearchQuery(parsed, accountId, limit, { match: "any" });
+    return db.select<SearchResult[]>(sql, params);
   }
 
-  // Fall through to standard FTS5 search. Quote the text as a phrase so
-  // characters like @ . - don't break the FTS5 query syntax.
-  const matchQuery = `"${ftsQuery.replace(/"/g, '""')}"`;
-  if (accountId) {
-    return db.select<SearchResult[]>(
-      `SELECT
-        m.id as message_id,
-        m.account_id,
-        m.thread_id,
-        m.subject,
-        m.from_name,
-        m.from_address,
-        m.snippet,
-        m.date,
-        rank
-      FROM messages_fts
-      JOIN messages m ON m.rowid = messages_fts.rowid
-      WHERE messages_fts MATCH $1 AND m.account_id = $2
-      ORDER BY rank
-      LIMIT $3`,
-      [matchQuery, accountId, limit],
-    );
-  }
+  const { sql, params } = buildSearchQuery(parsed, accountId, limit);
+  const rows = await db.select<SearchResult[]>(sql, params);
+  if (rows.length > 0 || splitFreeText(parsed.freeText).terms.length < 2) return rows;
 
-  return db.select<SearchResult[]>(
-    `SELECT
-      m.id as message_id,
-      m.account_id,
-      m.thread_id,
-      m.subject,
-      m.from_name,
-      m.from_address,
-      m.snippet,
-      m.date,
-      rank
-    FROM messages_fts
-    JOIN messages m ON m.rowid = messages_fts.rowid
-    WHERE messages_fts MATCH $1
-    ORDER BY rank
-    LIMIT $2`,
-    [matchQuery, limit],
-  );
+  // No message has every word: the ones with most of them, a short list.
+  const partial = buildSearchQuery(parsed, accountId, Math.min(limit, PARTIAL_MATCH_LIMIT), { match: "any" });
+  return db.select<SearchResult[]>(partial.sql, partial.params);
 }

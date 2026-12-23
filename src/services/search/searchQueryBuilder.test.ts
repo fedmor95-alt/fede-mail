@@ -8,7 +8,8 @@ describe("buildSearchQuery", () => {
     const { sql, params } = buildSearchQuery(parsed);
     expect(sql).toContain("messages_fts MATCH");
     expect(sql).toContain("ORDER BY rank");
-    expect(params[0]).toBe("hello world");
+    // Each word quoted (nothing is read as FTS5 syntax); the exact phrase ranks first.
+    expect(params[0]).toBe(`"hello world" OR ("hello" AND "world")`);
   });
 
   it("builds from: filter", () => {
@@ -58,18 +59,19 @@ describe("buildSearchQuery", () => {
   });
 
   it("builds before: date filter", () => {
-    const ts = Math.floor(new Date(2024, 0, 15).getTime() / 1000);
+    const ts = new Date(2024, 0, 15).getTime();
     const parsed: ParsedSearchQuery = { freeText: "", before: ts };
     const { sql, params } = buildSearchQuery(parsed);
-    expect(sql).toContain("m.date <");
+    expect(sql).toContain("m.date < $1");
     expect(params).toContain(ts);
   });
 
   it("builds after: date filter", () => {
-    const ts = Math.floor(new Date(2024, 5, 1).getTime() / 1000);
+    const ts = new Date(2024, 5, 1).getTime();
     const parsed: ParsedSearchQuery = { freeText: "", after: ts };
     const { sql, params } = buildSearchQuery(parsed);
-    expect(sql).toContain("m.date >");
+    // The day itself is included, as in Gmail.
+    expect(sql).toContain("m.date >= $1");
     expect(params).toContain(ts);
   });
 
@@ -104,7 +106,7 @@ describe("buildSearchQuery", () => {
     expect(sql).toContain("messages_fts MATCH");
     expect(sql).toContain("m.from_address LIKE");
     expect(sql).toContain("m.is_read = 0");
-    expect(params).toContain("budget");
+    expect(params).toContain(`"budget"`);
     expect(params).toContain("john");
   });
 
@@ -130,5 +132,77 @@ describe("buildSearchQuery", () => {
     // The value should be in params, not interpolated into SQL
     expect(sql).not.toContain("DROP TABLE");
     expect(params).toContain("'; DROP TABLE messages; --");
+  });
+
+  describe("free text", () => {
+    it("never passes what was typed to MATCH unquoted", () => {
+      const hostile = [
+        "mario@rossi.it",
+        "re: fattura-2026.pdf",
+        "subject:ciao OR NOT (x",
+        `dice "ciao`,
+        "NEAR(a b) * ^ -",
+        "col:umn AND",
+        `"); DROP TABLE messages; --`,
+      ];
+      for (const freeText of hostile) {
+        const { sql, params } = buildSearchQuery({ freeText });
+        expect(sql).not.toContain("DROP");
+        // Only quoted strings joined by AND / OR, with brackets around the AND part.
+        const shape = String(params[0]).replace(/"(?:[^"]|"")*"/g, "S");
+        expect(shape).toMatch(/^(?:S|S(?: AND S)+|S OR \(S(?: AND S)*\))$/);
+      }
+    });
+
+    it("asks for every word, and keeps a quoted phrase whole", () => {
+      expect(buildSearchQuery({ freeText: "fattura, marzo?" }).params[0]).toBe(
+        `"fattura, marzo?" OR ("fattura" AND "marzo")`,
+      );
+      expect(buildSearchQuery({ freeText: `"saldo finale" rossi` }).params[0]).toBe(`"saldo finale" AND "rossi"`);
+      expect(buildSearchQuery({ freeText: "fattura" }).params[0]).toBe(`"fattura"`);
+    });
+
+    it("looks for words too short for the index in the subject, sender and preview", () => {
+      const { sql, params } = buildSearchQuery({ freeText: "fattura di 5%" }, "acc-1");
+      expect(params[0]).toBe(`"fattura di 5%" OR ("fattura")`);
+      expect(sql).toContain(
+        "(m.subject LIKE $2 ESCAPE '\\' OR m.from_name LIKE $2 ESCAPE '\\' OR m.from_address LIKE $2 ESCAPE '\\' OR m.snippet LIKE $2 ESCAPE '\\')",
+      );
+      expect(sql).toContain("m.subject LIKE $3 ESCAPE");
+      // Wildcards typed by the user are taken literally.
+      expect(params.slice(1, 3)).toEqual(["%di%", "%5\\%%"]);
+      expect(sql).toContain("m.account_id = $4");
+      expect(sql).toContain("ORDER BY rank");
+    });
+
+    it("uses no full-text match at all when every word is too short", () => {
+      const { sql, params } = buildSearchQuery({ freeText: "ab c" });
+      expect(sql).not.toContain("MATCH");
+      expect(sql).toContain("FROM messages m");
+      expect(sql).toContain("ORDER BY m.date DESC");
+      expect(params).toEqual(["%ab%", "%c%", 50]);
+    });
+
+    it("with match any, asks for one of the words that carry meaning", () => {
+      const { sql, params } = buildSearchQuery(
+        { freeText: "quando arriva il pacco di amazon", from: "corriere" },
+        undefined,
+        20,
+        { match: "any" },
+      );
+      // Short words do not narrow a search where one word is enough; operators still apply.
+      expect(sql).not.toContain("m.snippet LIKE");
+      expect(sql).toContain("m.from_address LIKE");
+      expect(params).toEqual([`"pacco" OR "amazon"`, "corriere", 20]);
+    });
+
+    it("with match any, falls back to the stop words when there is nothing else", () => {
+      expect(buildSearchQuery({ freeText: "quando arriva" }, undefined, 50, { match: "any" }).params[0]).toBe(
+        `"quando" OR "arriva"`,
+      );
+      const short = buildSearchQuery({ freeText: "ab cd" }, undefined, 50, { match: "any" });
+      expect(short.sql).toContain(") OR (");
+      expect(short.params).toEqual(["%ab%", "%cd%", 50]);
+    });
   });
 });
