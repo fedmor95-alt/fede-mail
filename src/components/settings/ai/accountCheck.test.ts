@@ -1,14 +1,22 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-const { getProviderClient } = vi.hoisted(() => ({ getProviderClient: vi.fn() }));
+const { getProviderClient, getAiAccount } = vi.hoisted(() => ({ getProviderClient: vi.fn(), getAiAccount: vi.fn() }));
 vi.mock("@/services/ai/providerManager", () => ({ getProviderClient }));
+vi.mock("@/services/db/aiAccounts", () => ({ getAiAccount }));
 
 import { accountSetupProblem, checkAiAccount } from "./accountCheck";
 import { AiError } from "@/services/ai/errors";
 import { createMockAiAccount as aiAccount } from "@/test/mocks";
+import type { AiAccount } from "@/services/ai/types";
 
 function clientChecking(check: () => Promise<unknown>) {
   return { generate: vi.fn(), listModels: vi.fn(), check: vi.fn(check) };
+}
+
+/** The account as saved: the check reads it itself, by id. */
+function saved(account: AiAccount = aiAccount()) {
+  getAiAccount.mockResolvedValue(account);
+  return account.id;
 }
 
 beforeEach(() => {
@@ -21,8 +29,8 @@ afterEach(() => {
 
 describe("checkAiAccount", () => {
   it("says what is missing without calling anyone", async () => {
-    expect(await checkAiAccount(aiAccount({ secret: null }))).toEqual({ ok: false, message: "Manca la chiave." });
-    expect(await checkAiAccount(aiAccount({ kind: "openai_compatible", secret: null, baseUrl: null }))).toEqual({
+    expect(await checkAiAccount(saved(aiAccount({ secret: null })))).toEqual({ ok: false, message: "Manca la chiave." });
+    expect(await checkAiAccount(saved(aiAccount({ kind: "openai_compatible", secret: null, baseUrl: null })))).toEqual({
       ok: false,
       message: "Manca l'indirizzo del server.",
     });
@@ -33,9 +41,22 @@ describe("checkAiAccount", () => {
     expect(getProviderClient).not.toHaveBeenCalled();
   });
 
-  it("reports an account that works", async () => {
+  it("reads the account itself, so the page that asks never holds its key", async () => {
+    const account = aiAccount({ id: "a9", secret: "sk-live" });
+    getAiAccount.mockResolvedValue(account);
     getProviderClient.mockResolvedValue(clientChecking(async () => ({ ok: true })));
-    expect(await checkAiAccount(aiAccount())).toEqual({ ok: true });
+
+    expect(await checkAiAccount("a9")).toEqual({ ok: true });
+
+    expect(getAiAccount).toHaveBeenCalledWith("a9");
+    expect(getProviderClient.mock.calls[0]?.[0]).toBe(account);
+  });
+
+  it("answers for an account that is no longer there", async () => {
+    getAiAccount.mockResolvedValue(null);
+
+    expect(await checkAiAccount("gone")).toEqual({ ok: false, message: "Questo account non esiste più." });
+    expect(getProviderClient).not.toHaveBeenCalled();
   });
 
   it("gives the Italian reason when the provider refuses", async () => {
@@ -43,15 +64,18 @@ describe("checkAiAccount", () => {
       clientChecking(async () => ({ ok: false, error: new AiError("AUTH_ERROR", undefined, "Incorrect API key sk-abc") })),
     );
 
-    const result = await checkAiAccount(aiAccount());
+    const result = await checkAiAccount(saved());
 
     expect(result).toEqual({ ok: false, message: "La chiave non è valida o è scaduta." });
     expect(JSON.stringify(result)).not.toContain("sk-abc");
   });
 
-  it("answers also when the client cannot be built or the check throws", async () => {
+  it("answers also when the account cannot be read, the client cannot be built or the check throws", async () => {
+    getAiAccount.mockRejectedValueOnce(new Error("db closed"));
+    expect((await checkAiAccount("a1")).ok).toBe(false);
+
     getProviderClient.mockRejectedValueOnce(new AiError("NETWORK_ERROR"));
-    expect(await checkAiAccount(aiAccount())).toEqual({
+    expect(await checkAiAccount(saved())).toEqual({
       ok: false,
       message: "Il servizio AI non è raggiungibile. Controlla la connessione.",
     });
@@ -61,14 +85,14 @@ describe("checkAiAccount", () => {
         throw new Error("boom");
       }),
     );
-    expect((await checkAiAccount(aiAccount())).ok).toBe(false);
+    expect((await checkAiAccount(saved())).ok).toBe(false);
   });
 
   it("gives up on a server that never answers", async () => {
     vi.useFakeTimers();
     getProviderClient.mockResolvedValue(clientChecking(() => new Promise(() => {})));
 
-    const pending = checkAiAccount(aiAccount(), 5_000);
+    const pending = checkAiAccount(saved(), 5_000);
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect(await pending).toEqual({ ok: false, message: "Il modello non ha risposto in tempo." });

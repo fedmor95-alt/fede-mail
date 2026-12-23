@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useAccountStore } from "./accountStore";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
 export type ComposerViewMode = "modal" | "fullpage";
@@ -21,6 +22,11 @@ export interface ComposerState {
   subject: string;
   bodyHtml: string;
   threadId: string | null;
+  /**
+   * The mail account the thread being answered lives in. It is fixed when
+   * the composer opens and does not follow the account picked in "Da".
+   */
+  threadAccountId: string | null;
   inReplyToMessageId: string | null;
   showCcBcc: boolean;
   draftId: string | null;
@@ -42,6 +48,8 @@ export interface ComposerState {
     subject?: string;
     bodyHtml?: string;
     threadId?: string | null;
+    /** Defaults to the active account, which is the one whose thread is open. */
+    threadAccountId?: string | null;
     inReplyToMessageId?: string | null;
     draftId?: string | null;
   }) => void;
@@ -75,6 +83,7 @@ export const useComposerStore = create<ComposerState>((set) => ({
   subject: "",
   bodyHtml: "",
   threadId: null,
+  threadAccountId: null,
   inReplyToMessageId: null,
   showCcBcc: false,
   draftId: null,
@@ -98,6 +107,9 @@ export const useComposerStore = create<ComposerState>((set) => ({
       subject: opts?.subject ?? "",
       bodyHtml: opts?.bodyHtml ?? "",
       threadId: opts?.threadId ?? null,
+      threadAccountId: opts?.threadId
+        ? (opts.threadAccountId ?? useAccountStore.getState().activeAccountId)
+        : null,
       inReplyToMessageId: opts?.inReplyToMessageId ?? null,
       showCcBcc: (opts?.cc?.length ?? 0) > 0 || (opts?.bcc?.length ?? 0) > 0,
       draftId: opts?.draftId ?? null,
@@ -119,6 +131,7 @@ export const useComposerStore = create<ComposerState>((set) => ({
       subject: "",
       bodyHtml: "",
       threadId: null,
+      threadAccountId: null,
       inReplyToMessageId: null,
       showCcBcc: false,
       draftId: null,

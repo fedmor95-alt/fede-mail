@@ -55,7 +55,7 @@ describe("SmartLabelEditor", () => {
     fireEvent.click(screen.getByText("+ Aggiungi etichetta smart"));
 
     expect(screen.getByText("Etichetta")).toBeInTheDocument();
-    expect(screen.getByText("Descrizione per l'IA")).toBeInTheDocument();
+    expect(screen.getByText("Descrizione per l'AI")).toBeInTheDocument();
     expect(screen.getByText("Salva")).toBeInTheDocument();
     expect(screen.getByText("Annulla")).toBeInTheDocument();
   });
@@ -65,10 +65,10 @@ describe("SmartLabelEditor", () => {
     await waitFor(() => screen.getByText("+ Aggiungi etichetta smart"));
 
     fireEvent.click(screen.getByText("+ Aggiungi etichetta smart"));
-    expect(screen.getByText("Descrizione per l'IA")).toBeInTheDocument();
+    expect(screen.getByText("Descrizione per l'AI")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Annulla"));
-    expect(screen.queryByText("Descrizione per l'IA")).not.toBeInTheDocument();
+    expect(screen.queryByText("Descrizione per l'AI")).not.toBeInTheDocument();
   });
 
   it("renders existing rules", async () => {

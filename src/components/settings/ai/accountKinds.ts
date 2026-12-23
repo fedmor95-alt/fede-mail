@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import type { AiAccount, AiAccountKind } from "@/services/ai/types";
+import type { AiAccountInfo, AiAccountKind, AiTier } from "@/services/ai/types";
 
 /** One input of the standard account form. */
 export interface AiAccountField {
@@ -15,10 +15,13 @@ export interface AiAccountField {
 
 /** What a kind's own form receives when it replaces the standard one. */
 export interface AiAccountFormProps {
-  /** The account being edited, or null when adding one. */
-  account: AiAccount | null;
-  /** Call with the saved account; the list then reloads. */
-  onSaved: (account: AiAccount) => void;
+  /** The account being edited (without its secret), or null when adding one. */
+  account: AiAccountInfo | null;
+  /**
+   * Call with the saved account (what `createAiAccount` returned, or the one
+   * that was edited); the list then reloads and a new account joins the lines.
+   */
+  onSaved: (account: { id: string; kind: AiAccountKind }) => void;
   onCancel: () => void;
 }
 
@@ -37,6 +40,13 @@ export interface AiAccountKindDef {
    * accounts on a personal plan, which join it only when the user adds them.
    */
   joinsBackgroundLine: boolean;
+  /**
+   * The model a new account starts with on a line, for a kind that knows
+   * better than the rule used otherwise (the kind's default model, or the
+   * first one the account itself lists when there is no default). Return ""
+   * to leave the choice to the user.
+   */
+  startingModel?: (account: AiAccountInfo, tier: AiTier) => string | Promise<string>;
   /** A kind's own way to add or edit an account (for example a sign-in flow). */
   component?: ComponentType<AiAccountFormProps>;
 }
@@ -57,9 +67,19 @@ export function listAiAccountKinds(): AiAccountKindDef[] {
   return [...kinds.values()];
 }
 
+/** How a kind is called when nothing registered it (an account left from a version that had it). */
+const KIND_NAMES: Record<AiAccountKind, string> = {
+  claude: "Claude (Anthropic)",
+  openai: "OpenAI",
+  gemini: "Google Gemini",
+  ollama: "Ollama",
+  openai_compatible: "Server locale",
+  chatgpt: "ChatGPT",
+};
+
 /** The name to show for a kind, also when nothing registered it. */
 export function aiAccountKindLabel(kind: AiAccountKind): string {
-  return kinds.get(kind)?.label ?? kind;
+  return kinds.get(kind)?.label ?? KIND_NAMES[kind] ?? "Account AI";
 }
 
 export const LOCAL_SERVER_PRESETS = [

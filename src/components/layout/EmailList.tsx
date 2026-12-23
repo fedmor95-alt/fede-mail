@@ -164,6 +164,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         subject: draftMsg.subject ?? "",
         bodyHtml: draftMsg.body_html ?? draftMsg.body_text ?? "",
         threadId: thread.id,
+        threadAccountId: accountId,
         draftId,
       });
     } catch (err) {

@@ -13,15 +13,29 @@ vi.mock("@/services/ai/line", () => ({
 }));
 vi.mock("./modelOptions", () => ({ loadModelOptions }));
 
-import { addAccountToLines, defaultModelFor, nextStep, startingModelFor } from "./lineDefaults";
-import { registerAiAccountKind } from "./accountKinds";
-import { createMockAiAccount as aiAccount } from "@/test/mocks";
+import { addAccountToLines, defaultModelFor, freeModelFor, nextStep, startingModelFor } from "./lineDefaults";
+import { registerAiAccountKind, type AiAccountKindDef } from "./accountKinds";
+import { createMockAiAccountInfo as aiAccount } from "@/test/mocks";
 
 const claude = aiAccount();
 const gemini = aiAccount({ id: "g1", kind: "gemini", label: "Gemini" });
-const ollama = aiAccount({ id: "o1", kind: "ollama", label: "Ollama", secret: null, baseUrl: "http://localhost:11434" });
-const local = aiAccount({ id: "l1", kind: "openai_compatible", label: "LM Studio", secret: null, baseUrl: "http://localhost:1234" });
+const ollama = aiAccount({ id: "o1", kind: "ollama", label: "Ollama", hasSecret: false, baseUrl: "http://localhost:11434" });
+const local = aiAccount({ id: "l1", kind: "openai_compatible", label: "LM Studio", hasSecret: false, baseUrl: "http://localhost:1234" });
 const chatgpt = aiAccount({ id: "c1", kind: "chatgpt", label: "ChatGPT" });
+
+/** A kind as the ChatGPT unit registers it: its own models, none of them curated here, picked from a list. */
+function chatgptKind(overrides: Partial<AiAccountKindDef> = {}): AiAccountKindDef {
+  return {
+    kind: "chatgpt",
+    label: "ChatGPT",
+    description: "",
+    fields: [],
+    defaults: { label: "ChatGPT" },
+    freeTextModel: false,
+    joinsBackgroundLine: false,
+    ...overrides,
+  };
+}
 
 const models = (...ids: string[]) => ids.map((id) => ({ id, label: id }));
 
@@ -75,16 +89,41 @@ describe("line defaults", () => {
     expect(lines.interactive).toEqual([{ accountId: "a1", model: "claude-opus-5-6" }]);
   });
 
+  // A kind with no curated models whose model is picked from a list, not typed:
+  // the only place its models are known is the account itself.
+  it("starts a kind that has no default model on the first one its account lists", async () => {
+    registerAiAccountKind(chatgptKind());
+    loadModelOptions.mockResolvedValue(models("gpt-plan-model", "gpt-plan-other"));
+
+    expect(await startingModelFor(chatgpt, "interactive")).toBe("gpt-plan-model");
+    expect(loadModelOptions).toHaveBeenCalledWith(chatgpt);
+
+    expect(await addAccountToLines(chatgpt)).toBe(true);
+    expect(lines.interactive).toEqual([{ accountId: "c1", model: "gpt-plan-model" }]);
+
+    // Nothing listed (not signed in yet, offline): the user picks, and is told so.
+    lines.interactive = [];
+    loadModelOptions.mockResolvedValue([]);
+    expect(await addAccountToLines(chatgpt)).toBe(false);
+    expect(lines.interactive).toEqual([]);
+  });
+
+  it("lets a kind say itself which model a new account starts with", async () => {
+    const startingModel = vi.fn(async (_account: unknown, tier: string) => (tier === "background" ? "" : "gpt-chosen-by-the-kind"));
+    registerAiAccountKind(chatgptKind({ startingModel, joinsBackgroundLine: true }));
+    loadModelOptions.mockResolvedValue(models("gpt-plan-model"));
+
+    expect(await addAccountToLines(chatgpt)).toBe(true);
+
+    expect(startingModel).toHaveBeenCalledWith(chatgpt, "interactive");
+    expect(lines.interactive).toEqual([{ accountId: "c1", model: "gpt-chosen-by-the-kind" }]);
+    // "" from the kind means "let the user choose": that line is left alone.
+    expect(lines.background).toEqual([]);
+    expect(loadModelOptions).not.toHaveBeenCalled();
+  });
+
   it("never puts an account on a personal plan among the automatic jobs by itself", async () => {
-    registerAiAccountKind({
-      kind: "chatgpt",
-      label: "ChatGPT",
-      description: "",
-      fields: [],
-      defaults: { label: "ChatGPT" },
-      freeTextModel: true,
-      joinsBackgroundLine: false,
-    });
+    registerAiAccountKind(chatgptKind({ freeTextModel: true }));
     loadModelOptions.mockResolvedValue(models("gpt-plan-model"));
 
     expect(await addAccountToLines(chatgpt)).toBe(true);
@@ -107,6 +146,22 @@ describe("line defaults", () => {
 
     const third = nextStep([claude, gemini], [first!, second!], "interactive");
     expect(third).toEqual({ accountId: "a1", model: "claude-sonnet-5-6" });
+  });
+
+  it("finds a model of an account that no other step uses", () => {
+    const steps = [
+      { accountId: "a1", model: "claude-haiku-5-5" },
+      { accountId: "g1", model: "gemini-3.8-flash" },
+    ];
+
+    // The default is taken by step 1: the next curated one.
+    expect(freeModelFor(claude, steps, "interactive")).toBe("claude-sonnet-5-6");
+    // Step 1 itself is the one being changed: its own model does not count.
+    expect(freeModelFor(claude, steps, "interactive", 0)).toBe("claude-haiku-5-5");
+    // Every curated model taken: no model, the user picks one.
+    const full = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"].map((model) => ({ accountId: "a1", model }));
+    expect(freeModelFor(claude, full, "interactive")).toBe("");
+    expect(freeModelFor(claude, [...full, { accountId: "a1", model: "" }], "interactive")).toBeNull();
   });
 
   it("proposes an empty model for a local account whose default is taken, and nothing when all is used", () => {

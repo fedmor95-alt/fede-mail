@@ -247,6 +247,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       subject: getSubject(),
       bodyHtml,
       threadId: thread.id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
 

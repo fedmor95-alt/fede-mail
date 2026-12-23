@@ -12,7 +12,7 @@ import type {
 } from "@/services/imap/tauriCommands";
 import type { QuickStep } from "@/services/quickSteps/types";
 import type { SendAsAlias } from "@/services/db/sendAsAliases";
-import type { AiAccount } from "@/services/ai/types";
+import type { AiAccount, AiAccountInfo } from "@/services/ai/types";
 
 export function createMockParsedMessage(
   overrides: Partial<ParsedMessage> = {},
@@ -392,6 +392,21 @@ export function createMockAiAccount(overrides: Partial<AiAccount> = {}): AiAccou
     secret: "key-1",
     meta: {},
     createdAt: 1,
+    ...overrides,
+  };
+}
+
+/** An account as the settings page sees it: no secret, only whether one is saved. */
+export function createMockAiAccountInfo(overrides: Partial<AiAccountInfo> = {}): AiAccountInfo {
+  return {
+    id: "a1",
+    kind: "claude",
+    label: "Claude",
+    baseUrl: null,
+    hasSecret: true,
+    meta: {},
+    createdAt: 1,
+    revision: "r1",
     ...overrides,
   };
 }

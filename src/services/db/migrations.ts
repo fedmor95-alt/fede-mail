@@ -1,6 +1,21 @@
 import { getDb } from "./connection";
 import { DEFAULT_COLOR_THEME } from "@/constants/themes";
 
+const AI_RESULTS_TABLE = `CREATE TABLE IF NOT EXISTS ai_results (
+        account_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        model TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, thread_id, kind, key),
+        FOREIGN KEY (account_id, thread_id) REFERENCES threads(account_id, id) ON DELETE CASCADE
+      )`;
+const AI_RESULTS_INDEX =
+  "CREATE INDEX IF NOT EXISTS idx_ai_results_kind ON ai_results(account_id, kind, created_at)";
+
 const MIGRATIONS = [
   {
     version: 1,
@@ -819,7 +834,9 @@ const MIGRATIONS = [
     version: 29,
     // ai_accounts.secret is encrypted in JS before it is written.
     // ai_results.account_id is the mail account; a row is valid only while
-    // the caller's fingerprint of the thread matches the stored one.
+    // the caller's fingerprint of the thread matches the stored one. Rows
+    // belong to their thread: they go when the thread or its mail account
+    // is deleted.
     description: "AI accounts and AI results keyed by thread fingerprint",
     sql: `
       CREATE TABLE IF NOT EXISTS ai_accounts (
@@ -831,18 +848,8 @@ const MIGRATIONS = [
         meta TEXT,
         created_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS ai_results (
-        account_id TEXT NOT NULL,
-        thread_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        key TEXT NOT NULL DEFAULT '',
-        fingerprint TEXT NOT NULL DEFAULT '',
-        content TEXT NOT NULL,
-        model TEXT,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (account_id, thread_id, kind, key)
-      );
-      CREATE INDEX IF NOT EXISTS idx_ai_results_kind ON ai_results(account_id, kind, created_at);
+      ${AI_RESULTS_TABLE};
+      ${AI_RESULTS_INDEX};
     `,
   },
 ];
@@ -962,6 +969,21 @@ export async function runMigrations(): Promise<void> {
   }
 
   console.log("All migrations applied.");
+
+  // Repair: development builds made before ai_results was tied to its
+  // threads created the table without the foreign key, so its rows were never
+  // removed. It only holds results that are computed again when needed: the
+  // table is made anew.
+  const aiResults = await db.select<{ sql?: string | null }[]>(
+    "SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_results'",
+  );
+  const definition = aiResults[0]?.sql;
+  if (typeof definition === "string" && !definition.includes("REFERENCES threads")) {
+    console.warn("[repair] Rebuilding ai_results with the link to its threads");
+    await db.execute("DROP TABLE IF EXISTS ai_results");
+    await db.execute(AI_RESULTS_TABLE);
+    await db.execute(AI_RESULTS_INDEX);
+  }
 
   // One-time repair: force IMAP attachment resync with corrected Rust binary.
   // Migrations 20/21 may have run before the Rust fix was compiled in.

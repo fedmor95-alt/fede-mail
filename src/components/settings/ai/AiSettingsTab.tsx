@@ -7,11 +7,12 @@ import { readLine, writeLine, type AiLineStep } from "@/services/ai/line";
 import {
   getBackgroundBudget,
   getLineStatus,
+  onAiCooldownsChanged,
   setBackgroundDailyCap,
   type AiLineStepStatus,
 } from "@/services/ai/router";
-import type { AiAccount, AiTier } from "@/services/ai/types";
-import { listAiAccounts } from "@/services/db/aiAccounts";
+import type { AiAccountInfo, AiTier } from "@/services/ai/types";
+import { listAiAccountInfos } from "@/services/db/aiAccounts";
 import { useAccountStore } from "@/stores/accountStore";
 import { Section } from "../SettingsControls";
 import { AiAccountsSection } from "./AiAccountsSection";
@@ -22,7 +23,8 @@ type Lines = Record<AiTier, AiLineStep[]>;
 
 /** The AI tab of the settings: accounts, the two fallback lines and the feature switches. */
 export function AiSettingsTab() {
-  const [accounts, setAccounts] = useState<AiAccount[] | null>(null);
+  // Without their secrets: the keys never sit in this page's state.
+  const [accounts, setAccounts] = useState<AiAccountInfo[] | null>(null);
   const [lines, setLines] = useState<Lines>({ interactive: [], background: [] });
   const [status, setStatus] = useState<Record<AiTier, AiLineStepStatus[]>>({ interactive: [], background: [] });
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +33,7 @@ export function AiSettingsTab() {
   const reload = useCallback(async () => {
     try {
       const [list, interactive, background, interactiveStatus, backgroundStatus] = await Promise.all([
-        listAiAccounts(),
+        listAiAccountInfos(),
         readLine("interactive"),
         readLine("background"),
         getLineStatus("interactive"),
@@ -46,16 +48,40 @@ export function AiSettingsTab() {
     }
   }, []);
 
+  /** Only which steps are paused: that changes by itself, while nothing is being edited. */
+  const refreshStatus = useCallback(async () => {
+    try {
+      const [interactive, background] = await Promise.all([getLineStatus("interactive"), getLineStatus("background")]);
+      if (mounted.current) setStatus({ interactive, background });
+    } catch {
+      // what is on screen stays until the next reload
+    }
+  }, []);
+
   useEffect(() => {
     mounted.current = true;
     void reload();
     // Accounts and lines also change from elsewhere (another section, a sign-in that completes).
-    const stop = onAiConfigChanged(() => void reload());
+    const stopConfig = onAiConfigChanged(() => void reload());
+    // A request made while this page is open can pause an account, or bring one back.
+    const stopCooldowns = onAiCooldownsChanged(() => void refreshStatus());
     return () => {
       mounted.current = false;
-      stop();
+      stopConfig();
+      stopCooldowns();
     };
-  }, [reload]);
+  }, [reload, refreshStatus]);
+
+  // A pause ends without any event: look again when the nearest one is over.
+  useEffect(() => {
+    const now = Date.now();
+    const ends = [...status.interactive, ...status.background]
+      .map((step) => step.cooldown?.until ?? 0)
+      .filter((until) => until > now);
+    if (ends.length === 0) return;
+    const timer = setTimeout(() => void refreshStatus(), Math.min(...ends) - now + 50);
+    return () => clearTimeout(timer);
+  }, [status, refreshStatus]);
 
   const saveLine = async (tier: AiTier, steps: AiLineStep[]) => {
     setLines((prev) => ({ ...prev, [tier]: steps }));

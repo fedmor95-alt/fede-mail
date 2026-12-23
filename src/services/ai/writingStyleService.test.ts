@@ -16,7 +16,7 @@ vi.mock("@/services/db/aiResults", () => ({
     if (!row || (fingerprint !== undefined && row.fingerprint !== fingerprint)) return null;
     return { content: row.content, model: null, createdAt: 0 };
   }),
-  setAiResult: vi.fn(
+  saveAiResult: vi.fn(
     async (accountId: string, threadId: string, kind: string, content: string, opts: { key?: string; fingerprint?: string } = {}) => {
       results.set(`${accountId}|${threadId}|${kind}|${opts.key ?? ""}`, { content, fingerprint: opts.fingerprint ?? "" });
     },

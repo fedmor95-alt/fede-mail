@@ -68,6 +68,7 @@ export default function ComposerWindow() {
         const bcc = params.get("bcc")?.split(",").filter(Boolean) ?? [];
         const subject = params.get("subject") ?? "";
         const threadId = params.get("threadId") ?? null;
+        const threadAccountId = params.get("threadAccountId") ?? null;
         const inReplyToMessageId = params.get("inReplyToMessageId") ?? null;
         const draftId = params.get("draftId") ?? null;
         const fromEmail = params.get("fromEmail");
@@ -92,6 +93,7 @@ export default function ComposerWindow() {
           subject,
           bodyHtml,
           threadId,
+          threadAccountId,
           inReplyToMessageId,
           draftId,
         });

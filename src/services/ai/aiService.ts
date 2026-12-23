@@ -1,12 +1,21 @@
 import type { DbMessage } from "@/services/db/messages";
-import { getAiResult, setAiResult, threadFingerprint } from "@/services/db/aiResults";
+import { getAiResult, saveAiResult, threadFingerprint } from "@/services/db/aiResults";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
 import { AiError } from "./errors";
-import { buildThreadContext, fitLines, fitText, roomFor, wrapEmailContent } from "./context";
+import {
+  buildExcerptsContext,
+  buildThreadContext,
+  fitLines,
+  fitText,
+  roomFor,
+  wrapEmailContent,
+  type MailExcerpt,
+} from "./context";
 import { resolveLine } from "./line";
 import { getProviderClient } from "./providerManager";
 import { accountProblem } from "./providers/registry";
-import { isAiAvailable, runAi, runAiJson, type AiTask } from "./router";
+import { isAiFeatureUsable } from "./features";
+import { runAi, runAiJson, type AiTask } from "./router";
 import {
   SUMMARIZE_PROMPT,
   COMPOSE_PROMPT,
@@ -77,7 +86,7 @@ export async function summarizeThread(
   });
 
   const summary = text.trim();
-  await setAiResult(accountId, threadId, "summary", summary, { fingerprint, model: servedBy.model });
+  await saveAiResult(accountId, threadId, "summary", summary, { fingerprint, model: servedBy.model });
   return summary;
 }
 
@@ -152,9 +161,12 @@ export async function transformText(
 
 const MAX_SMART_REPLY_CHARS = 300;
 
+/** Reads `{"replies": [...]}` (what the prompt asks for) or a bare list (what was saved before, and what some models write). */
 function asSmartReplies(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  const replies = value
+  const list =
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).replies : value;
+  if (!Array.isArray(list)) return null;
+  const replies = list
     .filter((item): item is string => typeof item === "string")
     .map((reply) => reply.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim())
     .filter((reply) => reply.length > 0 && reply.length <= MAX_SMART_REPLY_CHARS);
@@ -198,26 +210,31 @@ export async function generateSmartReplies(
     asSmartReplies,
   );
 
-  await setAiResult(accountId, threadId, "smart_replies", JSON.stringify(replies), {
+  await saveAiResult(accountId, threadId, "smart_replies", JSON.stringify(replies), {
     fingerprint,
     model: servedBy.model,
   });
   return replies;
 }
 
-/** Answers a question from the given mail excerpts (`context` is plain text, not yet wrapped). */
+/**
+ * Answers a question from the given mail: the messages themselves (preferred:
+ * each is fitted to the model's input), or plain text not yet wrapped.
+ */
 export async function askInbox(
   question: string,
   _accountId: string,
-  context: string,
+  context: string | MailExcerpt[],
   options: AiCallOptions = {},
 ): Promise<string> {
   const ask = `\n\nQuestion: ${question}`;
   const { text } = await runAi(interactive("ask_inbox"), {
     system: ASK_INBOX_PROMPT,
-    messages: (budget) => [
-      { role: "user", content: `${wrapEmailContent(context, roomFor(budget, ASK_INBOX_PROMPT, ask))}${ask}` },
-    ],
+    messages: (budget) => {
+      const room = roomFor(budget, ASK_INBOX_PROMPT, ask);
+      const mail = typeof context === "string" ? wrapEmailContent(context, room) : buildExcerptsContext(context, room);
+      return [{ role: "user", content: `${mail}${ask}` }];
+    },
     maxTokens: 800,
     ...options,
   });
@@ -262,8 +279,19 @@ const VALID_CATEGORIES = new Set(["Primary", "Updates", "Promotions", "Social", 
 
 /** An automatic job: runs on the background line. Threads that do not fit the model's input are left for the next run. */
 export async function categorizeThreads(threads: ThreadDigest[]): Promise<Map<string, string>> {
+  return (await categorizeThreadBatch(threads)).categories;
+}
+
+/**
+ * Like `categorizeThreads`, and also says which threads the model was
+ * actually shown (`sentIds`): those need not be sent again, whether or not
+ * the answer had a usable category for them.
+ */
+export async function categorizeThreadBatch(
+  threads: ThreadDigest[],
+): Promise<{ categories: Map<string, string>; sentIds: string[] }> {
   const categories = new Map<string, string>();
-  if (threads.length === 0) return categories;
+  if (threads.length === 0) return { categories, sentIds: [] };
 
   const lines = digestLines(threads);
   let sent = 0;
@@ -280,13 +308,14 @@ export async function categorizeThreads(threads: ThreadDigest[]): Promise<Map<st
   for (const [thread, category] of parseNumberedLines(text, threads, sent)) {
     if (VALID_CATEGORIES.has(category)) categories.set(thread.id, category);
   }
-  return categories;
+  return { categories, sentIds: threads.slice(0, sent).map((t) => t.id) };
 }
 
 /**
  * An automatic job: runs on the background line. Returns no assignments
- * (rather than failing) when no account is enabled for automatic jobs or the
- * day's limit is reached, so labels based on plain criteria keep working.
+ * (rather than failing) when its switch is off, no account is enabled for
+ * automatic jobs or the day's limit is reached, so labels based on plain
+ * criteria keep working.
  */
 export async function classifyThreadsBySmartLabels(
   threads: ThreadDigest[],
@@ -294,7 +323,7 @@ export async function classifyThreadsBySmartLabels(
 ): Promise<Map<string, string[]>> {
   const assignments = new Map<string, string[]>();
   if (threads.length === 0 || labelRules.length === 0) return assignments;
-  if (!(await isAiAvailable("background"))) return assignments;
+  if (!(await isAiFeatureUsable("smart_labels"))) return assignments;
 
   // Short stand-ins for the label ids too: the model copies them back.
   const labelByAlias = new Map(labelRules.map((rule, i) => [`L${i + 1}`, rule.labelId]));

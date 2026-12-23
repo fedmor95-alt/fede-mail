@@ -807,7 +807,7 @@ export function SettingsPage() {
 
                   <Section title="Etichette smart">
                     <p className="text-xs text-text-tertiary mb-3">
-                      Descrivi con parole tue quali email devono ricevere un'etichetta. L'IA etichetta automaticamente le email corrispondenti durante la sincronizzazione.
+                      Descrivi con parole tue quali email devono ricevere un'etichetta. L'AI etichetta automaticamente le email corrispondenti durante la sincronizzazione.
                     </p>
                     <SmartLabelEditor />
                   </Section>
@@ -1049,7 +1049,7 @@ export function SettingsPage() {
 
                   <Section title="Categorie">
                     <p className="text-xs text-text-tertiary mb-1">
-                      Le email in arrivo vengono ordinate automaticamente con regole euristiche (etichette Gmail, dominio del mittente, intestazioni). Quando l'IA è attiva, affina i risultati per una maggiore precisione.
+                      Le email in arrivo vengono ordinate automaticamente con regole euristiche (etichette Gmail, dominio del mittente, intestazioni). Quando l'AI è attiva, affina i risultati per una maggiore precisione.
                     </p>
                     <p className="text-xs text-text-tertiary mb-3">
                       Attiva l'archiviazione automatica per saltare la posta in arrivo per categorie specifiche.

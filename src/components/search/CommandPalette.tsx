@@ -76,7 +76,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       onClose();
       useUIStore.getState().setTaskSidebarVisible(true);
     } },
-    { id: "task-extract", label: "Crea attività dall'email (IA)", shortcut: "t", category: "Attività", action: () => {
+    { id: "task-extract", label: "Crea attività dall'email (AI)", shortcut: "t", category: "Attività", action: () => {
       onClose();
       const threadId = getSelectedThreadId();
       if (threadId) {
@@ -87,7 +87,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     { id: "task-toggle-panel", label: "Mostra/nascondi pannello attività", category: "Attività", action: () => { useUIStore.getState().toggleTaskSidebar(); onClose(); } },
 
     // AI
-    { id: "ask-ai", label: "Chiedi all'IA sulla tua posta", category: "IA", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-ask-inbox")); } },
+    { id: "ask-ai", label: "Chiedi all'AI sulla tua posta", category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-ask-inbox")); } },
 
     // Settings
     { id: "toggle-sidebar", label: "Mostra/nascondi barra laterale", shortcut: "Ctrl+Shift+E", category: "Impostazioni", action: () => { toggleSidebar(); onClose(); } },

@@ -267,6 +267,7 @@ function ThreadMenu({
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   };
@@ -292,6 +293,7 @@ function ThreadMenu({
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   };
@@ -306,6 +308,7 @@ function ThreadMenu({
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildForwardQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   };

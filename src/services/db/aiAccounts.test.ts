@@ -19,7 +19,10 @@ import { createMockDb } from "@/test/mocks";
 import { onAiConfigChanged } from "@/services/ai/configEvents";
 import {
   listAiAccounts,
+  listAiAccountInfos,
   getAiAccount,
+  getAiAccountInfo,
+  legacyAiAccountId,
   createAiAccount,
   updateAiAccount,
   deleteAiAccount,
@@ -70,6 +73,84 @@ describe("aiAccounts", () => {
 
     expect(account?.secret).toBeNull();
     expect(account?.meta).toEqual({});
+  });
+
+  describe("accounts without their secrets, for the settings page", () => {
+    const stored = (overrides: Record<string, unknown> = {}) => ({
+      id: "a1",
+      kind: "claude",
+      label: "Claude",
+      base_url: null,
+      secret: "enc(sk-secret)",
+      meta: "{}",
+      created_at: 10,
+      ...overrides,
+    });
+
+    it("never carries the key, in clear or encrypted", async () => {
+      mockDb.select.mockResolvedValueOnce([stored()] as never);
+
+      const [info] = await listAiAccountInfos();
+
+      expect(info).toMatchObject({ id: "a1", kind: "claude", label: "Claude", baseUrl: null, hasSecret: true, meta: {} });
+      expect("secret" in info!).toBe(false);
+      expect(JSON.stringify(info)).not.toContain("sk-secret");
+    });
+
+    it("says whether a usable key is saved", async () => {
+      mockDb.select.mockResolvedValueOnce([
+        stored({ id: "none", secret: null }),
+        stored({ id: "broken", secret: "garbage" }),
+        stored({ id: "ok" }),
+      ] as never);
+
+      const infos = await listAiAccountInfos();
+
+      expect(infos.map((i) => [i.id, i.hasSecret])).toEqual([
+        ["none", false],
+        ["broken", false],
+        ["ok", true],
+      ]);
+    });
+
+    it("changes its revision when the key or the address changes, and only then", async () => {
+      const revisionOf = async (row: Record<string, unknown>) => {
+        mockDb.select.mockResolvedValueOnce([row] as never);
+        return (await getAiAccountInfo("a1"))!.revision;
+      };
+
+      const base = await revisionOf(stored());
+      expect(await revisionOf(stored())).toBe(base);
+      expect(await revisionOf(stored({ label: "Altro nome", meta: '{"maxInputChars":1}' }))).toBe(base);
+      expect(await revisionOf(stored({ secret: "enc(sk-other)" }))).not.toBe(base);
+      expect(await revisionOf(stored({ secret: null }))).not.toBe(base);
+      expect(await revisionOf(stored({ base_url: "http://localhost:1234" }))).not.toBe(base);
+    });
+
+    it("returns null for a missing account", async () => {
+      expect(await getAiAccountInfo("missing")).toBeNull();
+    });
+  });
+
+  describe("deleting an account that came from the old settings", () => {
+    it.each([
+      ["claude", "claude_api_key"],
+      ["openai", "openai_api_key"],
+      ["gemini", "gemini_api_key"],
+    ] as const)("removes the old copy of the %s key too", async (kind, setting) => {
+      await deleteAiAccount(legacyAiAccountId(kind));
+
+      expect(mockDb.execute).toHaveBeenCalledWith("DELETE FROM ai_accounts WHERE id = $1", [`legacy-${kind}`]);
+      expect(mockDb.execute).toHaveBeenCalledWith("DELETE FROM settings WHERE key = $1", [setting]);
+    });
+
+    it("touches no setting for any other account", async () => {
+      await deleteAiAccount("a1");
+      await deleteAiAccount(legacyAiAccountId("ollama"));
+
+      const statements = mockDb.execute.mock.calls.map((call) => (call as unknown as [string])[0]);
+      expect(statements.some((sql) => sql.includes("settings"))).toBe(false);
+    });
   });
 
   it("returns null for a missing account", async () => {

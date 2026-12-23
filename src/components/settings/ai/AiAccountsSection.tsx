@@ -3,27 +3,24 @@ import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { removeAccountFromLines } from "@/services/ai/line";
-import { deleteAiAccount } from "@/services/db/aiAccounts";
-import type { AiAccount } from "@/services/ai/types";
+import { deleteAiAccount, getAiAccountInfo } from "@/services/db/aiAccounts";
+import type { AiAccountInfo, AiAccountKind } from "@/services/ai/types";
 import { AiAccountForm } from "./AiAccountForm";
 import { checkAiAccount, type AiAccountCheck } from "./accountCheck";
 import { aiAccountKindLabel, getAiAccountKind, listAiAccountKinds, type AiAccountKindDef } from "./accountKinds";
 import { addAccountToLines } from "./lineDefaults";
 
-type Editing = { picking: true } | { picking: false; def: AiAccountKindDef; account: AiAccount | null } | null;
+type Editing = { picking: true } | { picking: false; def: AiAccountKindDef; account: AiAccountInfo | null } | null;
 
 interface CheckState {
-  /** What the check was run against: a changed key or address makes it stale. */
-  signature: string;
+  /** The account's revision the check was run against: a changed key or address makes it stale. */
+  revision: string;
   result: AiAccountCheck | "checking";
 }
 
-function signatureOf(account: AiAccount): string {
-  return JSON.stringify([account.kind, account.baseUrl, account.secret]);
-}
-
 interface Props {
-  accounts: AiAccount[];
+  /** The accounts without their secrets: this page never holds a key. */
+  accounts: AiAccountInfo[];
   /** Called after an account was added, changed or deleted. */
   onChanged: () => void;
 }
@@ -32,7 +29,7 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
   const [editing, setEditing] = useState<Editing>(null);
   const [checks, setChecks] = useState<Record<string, CheckState>>({});
   const [shown, setShown] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<AiAccount | null>(null);
+  const [deleting, setDeleting] = useState<AiAccountInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const checksRef = useRef(checks);
   checksRef.current = checks;
@@ -44,27 +41,37 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     [],
   );
 
-  const runCheck = useCallback(async (account: AiAccount) => {
-    const signature = signatureOf(account);
-    setChecks((prev) => ({ ...prev, [account.id]: { signature, result: "checking" } }));
-    const result = await checkAiAccount(account);
+  const runCheck = useCallback(async (account: AiAccountInfo) => {
+    const { revision } = account;
+    setChecks((prev) => ({ ...prev, [account.id]: { revision, result: "checking" } }));
+    const result = await checkAiAccount(account.id);
     if (!mounted.current) return;
-    setChecks((prev) => (prev[account.id]?.signature === signature ? { ...prev, [account.id]: { signature, result } } : prev));
+    setChecks((prev) => (prev[account.id]?.revision === revision ? { ...prev, [account.id]: { revision, result } } : prev));
   }, []);
 
   // Each account is checked once when it appears, and again when its key or address changes.
   useEffect(() => {
     for (const account of accounts) {
-      if (checksRef.current[account.id]?.signature !== signatureOf(account)) void runCheck(account);
+      if (checksRef.current[account.id]?.revision !== account.revision) void runCheck(account);
     }
   }, [accounts, runCheck]);
 
-  const handleSaved = async (account: AiAccount, isNew: boolean) => {
+  // An account can also disappear from elsewhere (another window): its form goes with it.
+  useEffect(() => {
+    setEditing((current) =>
+      current && !current.picking && current.account && !accounts.some((a) => a.id === current.account?.id)
+        ? null
+        : current,
+    );
+  }, [accounts]);
+
+  const handleSaved = async (saved: { id: string; kind: AiAccountKind }, isNew: boolean) => {
     setEditing(null);
     setNotice(null);
     if (isNew) {
       try {
-        const added = await addAccountToLines(account);
+        const account = await getAiAccountInfo(saved.id);
+        const added = account ? await addAccountToLines(account) : false;
         if (!added) setNotice("Account aggiunto. Per usarlo, aggiungi un passo qui sotto e scegli il modello.");
       } catch {
         setNotice("Account aggiunto. Non sono riuscito a metterlo nelle linee: aggiungilo tu qui sotto.");
@@ -77,6 +84,8 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     const account = deleting;
     if (!account) return;
     setDeleting(null);
+    // The form open for this account has nothing left to save to.
+    setEditing((current) => (current && !current.picking && current.account?.id === account.id ? null : current));
     try {
       await removeAccountFromLines(account.id);
       await deleteAiAccount(account.id);
@@ -86,7 +95,7 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     onChanged();
   };
 
-  const startEdit = (account: AiAccount) => {
+  const startEdit = (account: AiAccountInfo) => {
     const def = getAiAccountKind(account.kind);
     if (def) setEditing({ picking: false, def, account });
   };
@@ -203,7 +212,13 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
           <p className="text-sm text-text-secondary">
             {editing.account ? `Modifica ${editing.account.label}` : editing.def.label}
           </p>
-          <KindForm editing={editing} onSaved={handleSaved} onCancel={() => setEditing(null)} />
+          {/* One form per account (or per kind of new account): opening another one starts from its own values. */}
+          <KindForm
+            key={editing.account ? `edit:${editing.account.id}` : `new:${editing.def.kind}`}
+            editing={editing}
+            onSaved={handleSaved}
+            onCancel={() => setEditing(null)}
+          />
         </div>
       )}
 
@@ -212,7 +227,7 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
         onClose={() => setDeleting(null)}
         onConfirm={() => void confirmDelete()}
         title="Eliminare l'account?"
-        message={`«${deleting?.label ?? ""}» viene eliminato e tolto dalla linea di fallback e dai lavori automatici.`}
+        message={`«${deleting?.label ?? ""}» viene eliminato insieme alla sua chiave, e tolto dalla linea di fallback e dai lavori automatici.`}
         confirmLabel="Elimina"
         variant="danger"
       />
@@ -225,8 +240,8 @@ function KindForm({
   onSaved,
   onCancel,
 }: {
-  editing: { def: AiAccountKindDef; account: AiAccount | null };
-  onSaved: (account: AiAccount, isNew: boolean) => void;
+  editing: { def: AiAccountKindDef; account: AiAccountInfo | null };
+  onSaved: (account: { id: string; kind: AiAccountKind }, isNew: boolean) => void;
   onCancel: () => void;
 }) {
   const isNew = editing.account === null;

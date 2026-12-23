@@ -21,6 +21,17 @@ export interface AiAccount {
   createdAt: number;
 }
 
+/**
+ * An account as the settings page holds it: everything but the secret, so no
+ * key stays in the page's memory.
+ */
+export interface AiAccountInfo extends Omit<AiAccount, "secret"> {
+  /** A key (or a sign-in) is stored and can be read. */
+  hasSecret: boolean;
+  /** Changes whenever the kind, the address or the stored secret change; reveals none of them. */
+  revision: string;
+}
+
 export interface AiMessage {
   role: "user" | "assistant";
   content: string;

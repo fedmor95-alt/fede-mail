@@ -10,6 +10,7 @@ export type AiFeatureId =
   | "auto_draft"
   | "writing_style"
   | "auto_categorize"
+  | "smart_labels"
   | "translation"
   | "list_summaries"
   | "priority_inbox"
@@ -138,6 +139,16 @@ export const AI_FEATURES: readonly AiFeature[] = [
     label: "Categorie automatiche",
     description:
       "A ogni sincronizzazione, mittente, oggetto e anteprima delle email nuove vengono mandati al modello per scegliere la categoria.",
+    defaultOn: true,
+    tier: "background",
+    group: "posta in arrivo",
+  },
+  {
+    id: "smart_labels",
+    settingKey: "ai_smart_labels",
+    label: "Etichette smart",
+    description:
+      "A ogni sincronizzazione, mittente, oggetto e anteprima delle email nuove vengono mandati al modello per applicare le etichette smart che hai descritto.",
     defaultOn: true,
     tier: "background",
     group: "posta in arrivo",

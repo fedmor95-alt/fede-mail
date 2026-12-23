@@ -1,5 +1,8 @@
 import { searchMessages, type SearchResult } from "@/services/db/search";
+import { getMessagesByIds } from "@/services/db/messages";
+import { ensureBodies } from "@/services/messageBodies";
 import { askInbox as callAskInbox, type AiCallOptions } from "./aiService";
+import { messageOwnText, type MailExcerpt } from "./context";
 
 const STOP_WORDS = new Set([
   // English
@@ -57,11 +60,37 @@ function pad(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-function formatResult(r: SearchResult): string {
+function headerOf(r: SearchResult): string {
   const d = new Date(r.date);
   const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const from = r.from_name ? `${r.from_name} <${r.from_address}>` : (r.from_address ?? "unknown");
-  return `[Message ID: ${r.message_id}]\nFrom: ${from}\nDate: ${date}\nSubject: ${r.subject ?? "(no subject)"}\nPreview: ${r.snippet ?? ""}`;
+  return `[Message ID: ${r.message_id}]\nFrom: ${from}\nDate: ${date}\nSubject: ${r.subject ?? "(no subject)"}`;
+}
+
+/**
+ * What each found message says: its own text (downloaded when it was never
+ * opened), without the quoted history. A message whose text cannot be had
+ * is represented by its preview.
+ */
+async function excerptsOf(results: SearchResult[]): Promise<MailExcerpt[]> {
+  const texts = new Map<string, string>();
+  const byAccount = new Map<string, string[]>();
+  for (const r of results) byAccount.set(r.account_id, [...(byAccount.get(r.account_id) ?? []), r.message_id]);
+
+  for (const [accountId, ids] of byAccount) {
+    try {
+      for (const message of await ensureBodies(await getMessagesByIds(accountId, ids))) {
+        texts.set(`${message.account_id}\u0000${message.id}`, messageOwnText(message));
+      }
+    } catch {
+      // the previews below still answer many questions
+    }
+  }
+
+  return results.map((r) => ({
+    header: headerOf(r),
+    text: texts.get(`${r.account_id}\u0000${r.message_id}`) || (r.snippet ?? ""),
+  }));
 }
 
 /**
@@ -91,7 +120,6 @@ export async function askMyInbox(
     };
   }
 
-  const context = results.map(formatResult).join("\n---\n");
-  const answer = await callAskInbox(question, accountId, context, options);
+  const answer = await callAskInbox(question, accountId, await excerptsOf(results), options);
   return { answer, sourceMessages: results, aiGenerated: true };
 }

@@ -1,8 +1,9 @@
-import { getSetting, setSetting } from "@/services/db/settings";
+import { bumpDayCounter, getSetting, readDayCounter, setSetting } from "@/services/db/settings";
 import { useAiStatusStore, type AiServedBy } from "@/stores/aiStatusStore";
 import { onAiConfigChanged } from "./configEvents";
 import { AiError, toAiError, type AiAttempt, type AiErrorCode } from "./errors";
 import { resolveLine, type ResolvedLineStep } from "./line";
+import { textMark } from "./mark";
 import { getProviderClient } from "./providerManager";
 import { accountProblem } from "./providers/registry";
 import { isLocalKind, type AiAccount, type AiAccountKind, type AiMessage, type AiRequest, type AiTier } from "./types";
@@ -68,6 +69,23 @@ const COOLDOWN_MS: Partial<Record<AiErrorCode, number>> = {
 };
 
 const cooldowns = new Map<string, { code: AiErrorCode; until: number }>();
+const cooldownListeners = new Set<() => void>();
+
+function cooldownsChanged(): void {
+  for (const listener of [...cooldownListeners]) listener();
+}
+
+/**
+ * Called when an account is put in cool-down or taken out of it before its
+ * time (not when a cool-down simply runs out: `getLineStatus` gives the
+ * time each one ends).
+ */
+export function onAiCooldownsChanged(listener: () => void): () => void {
+  cooldownListeners.add(listener);
+  return () => {
+    cooldownListeners.delete(listener);
+  };
+}
 
 function activeCooldown(accountId: string, now = Date.now()) {
   const entry = cooldowns.get(accountId);
@@ -80,11 +98,38 @@ function activeCooldown(accountId: string, now = Date.now()) {
 }
 
 export function clearAiCooldowns(): void {
+  if (cooldowns.size === 0) return;
   cooldowns.clear();
+  cooldownsChanged();
 }
 
 // A new key or a reordered line deserves a fresh try.
 onAiConfigChanged(clearAiCooldowns);
+
+/** A mark of each line as last read, with the accounts on it. */
+const seenConfig: Partial<Record<AiTier, string>> = {};
+
+/**
+ * Accounts and lines are also edited from other windows, whose change notice
+ * does not reach this one. The line is read again at every request, so a
+ * line or an account that is not what it was the last time means the
+ * configuration changed: cool-downs are dropped here too.
+ */
+function noteConfig(tier: AiTier, steps: ResolvedLineStep[]): void {
+  const current = textMark(
+    JSON.stringify(steps.map((s) => [s.accountId, s.model, s.account.kind, s.account.baseUrl, s.account.secret])),
+  );
+  const before = seenConfig[tier];
+  seenConfig[tier] = current;
+  if (before !== undefined && before !== current) clearAiCooldowns();
+}
+
+/** The tier's line, noticing changes made elsewhere. */
+async function readLineSteps(tier: AiTier): Promise<ResolvedLineStep[]> {
+  const steps = await resolveLine(tier);
+  noteConfig(tier, steps);
+  return steps;
+}
 
 export function inputBudgetFor(account: AiAccount): number {
   const override = account.meta.maxInputChars;
@@ -99,7 +144,12 @@ export function inputBudgetFor(account: AiAccount): number {
 const USAGE_KEY = "ai_background_usage";
 const CAP_KEY = "ai_background_daily_cap";
 
-let usage: { day: string; count: number } | null = null;
+/**
+ * This window's own jobs today. The count that matters is the shared one in
+ * the settings (every window adds to it); this is the floor used when that
+ * one cannot be read or written.
+ */
+let ownUsage: { day: string; count: number } | null = null;
 let backgroundTail: Promise<void> = Promise.resolve();
 
 function localDay(date = new Date()): string {
@@ -107,20 +157,14 @@ function localDay(date = new Date()): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-async function loadUsage(): Promise<{ day: string; count: number }> {
+async function usedToday(): Promise<number> {
   const today = localDay();
-  if (!usage) {
-    try {
-      const saved = JSON.parse((await getSetting(USAGE_KEY)) ?? "null") as { day?: unknown; count?: unknown } | null;
-      if (saved && typeof saved.day === "string" && typeof saved.count === "number") {
-        usage = { day: saved.day, count: saved.count };
-      }
-    } catch {
-      // unreadable counter: start from zero
-    }
+  const own = ownUsage?.day === today ? ownUsage.count : 0;
+  try {
+    return Math.max(own, readDayCounter(await getSetting(USAGE_KEY), today));
+  } catch {
+    return own;
   }
-  if (!usage || usage.day !== today) usage = { day: today, count: 0 };
-  return usage;
 }
 
 async function readDailyCap(): Promise<number> {
@@ -136,19 +180,19 @@ export async function setBackgroundDailyCap(cap: number): Promise<void> {
   await setSetting(CAP_KEY, String(clean));
 }
 
-/** How many automatic jobs ran today and how many are left. */
+/** How many automatic jobs ran today (in every window) and how many are left. */
 export async function getBackgroundBudget(): Promise<{ used: number; cap: number; remaining: number }> {
-  const [{ count }, cap] = await Promise.all([loadUsage(), readDailyCap()]);
-  return { used: count, cap, remaining: Math.max(0, cap - count) };
+  const [used, cap] = await Promise.all([usedToday(), readDailyCap()]);
+  return { used, cap, remaining: Math.max(0, cap - used) };
 }
 
 async function countBackgroundJob(): Promise<void> {
-  const current = await loadUsage();
-  current.count += 1;
+  const today = localDay();
+  ownUsage = { day: today, count: (ownUsage?.day === today ? ownUsage.count : 0) + 1 };
   try {
-    await setSetting(USAGE_KEY, JSON.stringify(current));
+    await bumpDayCounter(USAGE_KEY, today);
   } catch {
-    // the in-memory count still holds for this session
+    // this window's own count still holds for the session
   }
 }
 
@@ -284,7 +328,7 @@ async function runLine<T>(
       }
       try {
         const value = await callStep(task.tier, req, step, parse);
-        cooldowns.delete(step.account.id);
+        if (cooldowns.delete(step.account.id)) cooldownsChanged();
         const servedBy: AiServedBy = {
           accountId: step.account.id,
           label: step.account.label,
@@ -304,7 +348,10 @@ async function runLine<T>(
         if (err.code === "ABORTED") throw err;
         error = err;
         const pause = COOLDOWN_MS[error.code];
-        if (pause) cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause });
+        if (pause) {
+          cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause });
+          cooldownsChanged();
+        }
       }
     }
     errors.set(step, error);
@@ -328,7 +375,7 @@ async function run<T>(
     throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
   }
 
-  const steps = await resolveLine(task.tier);
+  const steps = await readLineSteps(task.tier);
   if (task.tier === "interactive") {
     if (steps.length === 0) throw new AiError("NOT_CONFIGURED");
     return runLine(task, req, steps, parse);
@@ -367,9 +414,25 @@ export async function runAi(task: AiTask, req: AiRunRequest): Promise<AiRunResul
 }
 
 /**
+ * A provider's JSON mode can only write an object, so a model asked for a
+ * list wraps it in one (`{"replies": [...]}`). When the document as it is
+ * does not pass, and it is an object holding exactly one list, the list
+ * itself is offered to `validate`.
+ */
+function validDocument<T>(document: unknown, validate: (value: unknown) => T | null): T | null {
+  const value = validate(document);
+  if (value !== null) return value;
+  if (!document || typeof document !== "object" || Array.isArray(document)) return null;
+  const lists = Object.values(document).filter((item) => Array.isArray(item));
+  return lists.length === 1 ? validate(lists[0]) : null;
+}
+
+/**
  * Like runAi for answers that must be JSON. A step whose answer does not
  * parse, or that `validate` turns down (returns null), counts as failed and
- * the next one is tried.
+ * the next one is tried. A list that came wrapped in an object is unwrapped
+ * (see validDocument); prompts that ask for an object work with every
+ * provider as they are.
  */
 export async function runAiJson<T>(
   task: AiTask,
@@ -378,7 +441,7 @@ export async function runAiJson<T>(
 ): Promise<{ value: T } & Omit<AiRunResult, "text">> {
   return run(task, { ...req, json: true }, (text) => {
     const document = extractJsonDocument(text);
-    const value = document === undefined ? null : validate(document);
+    const value = document === undefined ? null : validDocument(document, validate);
     if (value === null) throw new AiError("BAD_RESPONSE");
     return value;
   });
@@ -388,7 +451,7 @@ export async function runAiJson<T>(
 export async function isAiAvailable(tier: AiTier = "interactive"): Promise<boolean> {
   try {
     if (!(await isMasterSwitchOn())) return false;
-    return (await resolveLine(tier)).some((step) => accountProblem(step.account) === null);
+    return (await readLineSteps(tier)).some((step) => accountProblem(step.account) === null);
   } catch {
     return false;
   }
@@ -396,8 +459,9 @@ export async function isAiAvailable(tier: AiTier = "interactive"): Promise<boole
 
 /** The line as the router sees it right now, for the settings page. */
 export async function getLineStatus(tier: AiTier = "interactive"): Promise<AiLineStepStatus[]> {
+  const steps = await readLineSteps(tier);
   const now = Date.now();
-  return (await resolveLine(tier)).map((step) => ({
+  return steps.map((step) => ({
     accountId: step.account.id,
     label: step.account.label,
     kind: step.account.kind,
@@ -469,9 +533,11 @@ export function extractJsonDocument(text: string): unknown {
   return undefined;
 }
 
-/** Forgets cool-downs, the day's count and the queue. */
+/** Forgets cool-downs, this window's count of the day and the queue. */
 export function resetAiRouterState(): void {
   cooldowns.clear();
-  usage = null;
+  seenConfig.interactive = undefined;
+  seenConfig.background = undefined;
+  ownUsage = null;
   backgroundTail = Promise.resolve();
 }

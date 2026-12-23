@@ -37,6 +37,7 @@ export function Composer() {
   const isOpen = useComposerStore((s) => s.isOpen);
   const mode = useComposerStore((s) => s.mode);
   const threadId = useComposerStore((s) => s.threadId);
+  const threadAccountId = useComposerStore((s) => s.threadAccountId);
   const to = useComposerStore((s) => s.to);
   const cc = useComposerStore((s) => s.cc);
   const bcc = useComposerStore((s) => s.bcc);
@@ -413,6 +414,7 @@ export function Composer() {
       if (state.bcc.length > 0) params.set("bcc", state.bcc.join(","));
       if (state.subject) params.set("subject", state.subject);
       if (state.threadId) params.set("threadId", state.threadId);
+      if (state.threadAccountId) params.set("threadAccountId", state.threadAccountId);
       if (state.inReplyToMessageId) params.set("inReplyToMessageId", state.inReplyToMessageId);
       if (state.draftId) params.set("draftId", state.draftId);
       if (state.fromEmail) params.set("fromEmail", state.fromEmail);
@@ -568,7 +570,9 @@ export function Composer() {
           <AiAssistPanel
             editor={editor}
             isReplyMode={mode === "reply" || mode === "replyAll"}
-            accountId={activeAccountId}
+            // The thread's own account, not the one picked in "Da": the
+            // conversation is read from where it lives.
+            accountId={threadAccountId ?? activeAccountId}
             threadId={threadId}
           />
         )}

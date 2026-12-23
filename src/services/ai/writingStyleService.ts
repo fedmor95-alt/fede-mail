@@ -1,4 +1,4 @@
-import { deleteAiResult, getAiResult, setAiResult, threadFingerprint } from "@/services/db/aiResults";
+import { deleteAiResult, getAiResult, saveAiResult, threadFingerprint } from "@/services/db/aiResults";
 import {
   getWritingStyleProfile,
   upsertWritingStyleProfile,
@@ -116,7 +116,7 @@ export async function generateAutoDraft(
   );
 
   const draft = asEmailHtml(text);
-  await setAiResult(accountId, threadId, AUTO_DRAFT_KIND, draft, { key: mode, fingerprint, model: servedBy.model });
+  await saveAiResult(accountId, threadId, AUTO_DRAFT_KIND, draft, { key: mode, fingerprint, model: servedBy.model });
   return draft;
 }
 

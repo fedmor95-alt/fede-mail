@@ -1,7 +1,9 @@
 import { getDb } from "./connection";
+import { deleteSetting } from "./settings";
 import { encryptValue, decryptValue } from "@/utils/crypto";
 import { notifyAiConfigChanged } from "@/services/ai/configEvents";
-import type { AiAccount, AiAccountKind, AiAccountMeta } from "@/services/ai/types";
+import { textMark } from "@/services/ai/mark";
+import type { AiAccount, AiAccountInfo, AiAccountKind, AiAccountMeta } from "@/services/ai/types";
 
 interface AiAccountRow {
   id: string;
@@ -46,6 +48,42 @@ async function toAccount(row: AiAccountRow): Promise<AiAccount> {
     meta: parseMeta(row.meta),
     createdAt: row.created_at,
   };
+}
+
+/**
+ * Built from the row as stored: the secret enters it only encrypted (and its
+ * ciphertext is different at every save), so the mark gives nothing away.
+ */
+async function toInfo(row: AiAccountRow): Promise<AiAccountInfo> {
+  return {
+    id: row.id,
+    kind: row.kind as AiAccountKind,
+    label: row.label,
+    baseUrl: row.base_url,
+    hasSecret: (await decryptSecret(row.secret)) !== null,
+    meta: parseMeta(row.meta),
+    createdAt: row.created_at,
+    revision: textMark(`${row.kind}\u0000${row.base_url ?? ""}\u0000${row.secret ?? ""}`),
+  };
+}
+
+/** The accounts without their secrets, for screens that only list and edit them. */
+export async function listAiAccountInfos(): Promise<AiAccountInfo[]> {
+  const db = await getDb();
+  const rows = await db.select<AiAccountRow[]>(
+    `SELECT ${COLUMNS} FROM ai_accounts ORDER BY created_at ASC, id ASC`,
+  );
+  return Promise.all(rows.map(toInfo));
+}
+
+export async function getAiAccountInfo(id: string): Promise<AiAccountInfo | null> {
+  const db = await getDb();
+  const rows = await db.select<AiAccountRow[]>(
+    `SELECT ${COLUMNS} FROM ai_accounts WHERE id = $1`,
+    [id],
+  );
+  const row = rows[0];
+  return row ? toInfo(row) : null;
 }
 
 export async function listAiAccounts(): Promise<AiAccount[]> {
@@ -133,8 +171,27 @@ export async function updateAiAccount(id: string, changes: AiAccountChanges): Pr
   notifyAiConfigChanged();
 }
 
+/** The id of the account made from an old single-provider setting. */
+export function legacyAiAccountId(kind: "claude" | "openai" | "gemini" | "ollama"): string {
+  return `legacy-${kind}`;
+}
+
+/** Where the key of each account made from the old settings is still kept. */
+const LEGACY_KEY_SETTINGS: Record<string, string> = {
+  [legacyAiAccountId("claude")]: "claude_api_key",
+  [legacyAiAccountId("openai")]: "openai_api_key",
+  [legacyAiAccountId("gemini")]: "gemini_api_key",
+};
+
+/**
+ * Deletes the account. For an account that came from the old settings the
+ * old copy of its key goes too: deleting an account takes its key off this
+ * computer, and no screen shows the old settings any more.
+ */
 export async function deleteAiAccount(id: string): Promise<void> {
   const db = await getDb();
   await db.execute("DELETE FROM ai_accounts WHERE id = $1", [id]);
+  const legacyKey = LEGACY_KEY_SETTINGS[id];
+  if (legacyKey) await deleteSetting(legacyKey);
   notifyAiConfigChanged();
 }

@@ -1,9 +1,10 @@
 import { onAiConfigChanged } from "./configEvents";
+import { textMark } from "./mark";
 import { createProviderClient } from "./providers/registry";
 import type { AiAccount, AiProviderClient } from "./types";
 
 interface CachedClient {
-  /** What the client was built with: a changed key or address means a new client. */
+  /** A mark of what the client was built with: a changed key or address means a new client. */
   signature: string;
   client: Promise<AiProviderClient>;
 }
@@ -15,7 +16,7 @@ export function getProviderClient(account: AiAccount, model: string): Promise<Ai
   const key = `${account.id}\u0000${model}`;
   // Other windows edit accounts too, and their change notice does not reach
   // this one: comparing what the client was built with catches that.
-  const signature = JSON.stringify([account.kind, account.baseUrl, account.secret, account.meta]);
+  const signature = textMark(JSON.stringify([account.kind, account.baseUrl, account.secret, account.meta]));
   const cached = clients.get(key);
   if (cached && cached.signature === signature) return cached.client;
 

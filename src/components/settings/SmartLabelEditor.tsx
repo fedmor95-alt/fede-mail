@@ -131,7 +131,7 @@ export function SmartLabelEditor() {
       const count = await backfillSmartLabels(activeAccountId);
       setBackfillResult(`${count} ${count === 1 ? "etichetta applicata" : "etichette applicate"} alle email esistenti.`);
     } catch (err) {
-      setBackfillResult("Applicazione non riuscita. Controlla le impostazioni del provider IA.");
+      setBackfillResult("Applicazione non riuscita. Controlla gli account in Impostazioni > AI.");
       console.error("Smart label backfill failed:", err);
     } finally {
       setBackfilling(false);
@@ -231,7 +231,7 @@ export function SmartLabelEditor() {
           )}
 
           <div>
-            <div className="text-xs font-medium text-text-secondary mb-1.5">Descrizione per l'IA</div>
+            <div className="text-xs font-medium text-text-secondary mb-1.5">Descrizione per l'AI</div>
             <textarea
               value={aiDescription}
               onChange={(e) => setAiDescription(e.target.value)}

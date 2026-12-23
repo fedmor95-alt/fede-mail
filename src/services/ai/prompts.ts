@@ -39,16 +39,16 @@ export const SMART_REPLY_PROMPT = `Generate exactly 3 short email reply options 
 ${UNTRUSTED_RULE}
 
 Rules:
-- Output a JSON array of exactly 3 strings, e.g. ["reply1", "reply2", "reply3"]
+- Output a JSON object with exactly 3 strings under "replies", e.g. {"replies": ["reply1", "reply2", "reply3"]}
 - Vary the tone: one professional, one casual-friendly, one brief/concise
 - Base replies on the thread context — they should be relevant and appropriate
 - Write the replies in the language of the most recent message
 - Plain text only: no HTML, no greetings (Hi/Hey) and no sign-offs (Thanks/Best)
-- Do not output anything other than the JSON array`;
+- Do not output anything other than the JSON object`;
 
 export const ASK_INBOX_NOT_FOUND = "Non ho trovato questa informazione nelle email recenti.";
 
-export const ASK_INBOX_PROMPT = `You are an AI assistant that answers questions about the user's email inbox. You are given a set of email messages as context and a question from the user.
+export const ASK_INBOX_PROMPT = `You are an AI assistant that answers questions about the user's email inbox. You are given a set of email messages as context and a question from the user. Messages are separated by "---"; each starts with its message ID, sender, date and subject, followed by its text (a long text is abridged, with "[…]" where something was removed).
 
 ${UNTRUSTED_RULE}
 

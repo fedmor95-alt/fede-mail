@@ -11,7 +11,12 @@ describe("account kinds", () => {
   it("offers the kinds this unit serves, and leaves ChatGPT to the unit that builds it", () => {
     expect(listAiAccountKinds().map((k) => k.kind)).toEqual(["claude", "openai", "gemini", "ollama", "openai_compatible"]);
     expect(getAiAccountKind("chatgpt")).toBeNull();
-    expect(aiAccountKindLabel("chatgpt")).toBe("chatgpt");
+  });
+
+  // An account can outlive the code that registers its kind (a build without that unit).
+  it("names a kind nobody registered in words, never by its internal id", () => {
+    expect(aiAccountKindLabel("chatgpt")).toBe("ChatGPT");
+    expect(aiAccountKindLabel("future_kind" as never)).toBe("Account AI");
   });
 
   it("asks cloud kinds for a key and local kinds for an address", () => {

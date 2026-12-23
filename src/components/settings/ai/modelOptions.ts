@@ -1,9 +1,10 @@
 import { getProviderClient } from "@/services/ai/providerManager";
 import { accountProblem } from "@/services/ai/providers/registry";
-import { DEFAULT_MODELS, PROVIDER_MODELS, type AiAccount, type ModelOption } from "@/services/ai/types";
+import { DEFAULT_MODELS, PROVIDER_MODELS, type AiAccountInfo, type AiAccountKind, type ModelOption } from "@/services/ai/types";
+import { getAiAccount } from "@/services/db/aiAccounts";
 
 /** The curated models of the account's kind, before anything is asked of the provider. */
-export function curatedModelOptions(account: AiAccount): ModelOption[] {
+export function curatedModelOptions(account: { kind: AiAccountKind }): ModelOption[] {
   return PROVIDER_MODELS[account.kind];
 }
 
@@ -26,32 +27,30 @@ export function optionsWithCurrent(options: ModelOption[], current: string): Mod
 }
 
 interface Cached {
-  signature: string;
+  /** The account's revision the list was asked with (it holds no key or address). */
+  revision: string;
   options: Promise<ModelOption[]>;
 }
 
 const cache = new Map<string, Cached>();
 
-function signatureOf(account: AiAccount): string {
-  return JSON.stringify([account.kind, account.baseUrl, account.secret]);
-}
-
 /**
  * The provider's own model list merged with the curated one. Asked once per
  * account and kept in memory until the account's key or address changes; a
- * failed request is not kept, so the next look tries again.
+ * failed request is not kept, so the next look tries again. The account is
+ * read here, by id: its key is in memory only while the list is asked for.
  */
-export function loadModelOptions(account: AiAccount): Promise<ModelOption[]> {
-  const signature = signatureOf(account);
+export function loadModelOptions(account: Pick<AiAccountInfo, "id" | "kind" | "revision">): Promise<ModelOption[]> {
   const cached = cache.get(account.id);
-  if (cached && cached.signature === signature) return cached.options;
+  if (cached && cached.revision === account.revision) return cached.options;
 
   const curated = curatedModelOptions(account);
-  const entry = { signature } as Cached;
+  const entry = { revision: account.revision } as Cached;
   entry.options = (async () => {
-    if (accountProblem(account)) return curated;
     try {
-      const client = await getProviderClient(account, DEFAULT_MODELS[account.kind]);
+      const full = await getAiAccount(account.id);
+      if (!full || accountProblem(full)) return curated;
+      const client = await getProviderClient(full, DEFAULT_MODELS[full.kind]);
       return mergeModelOptions(curated, await client.listModels());
     } catch {
       if (cache.get(account.id) === entry) cache.delete(account.id);

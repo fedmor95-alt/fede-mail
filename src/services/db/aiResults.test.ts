@@ -12,6 +12,7 @@ import {
   getAiResultsForThreads,
   setAiResult,
   deleteAiResult,
+  saveAiResult,
   threadFingerprint,
 } from "./aiResults";
 
@@ -126,6 +127,28 @@ describe("aiResults", () => {
     );
   });
 
+  describe("saveAiResult", () => {
+    it("stores the result like setAiResult", async () => {
+      await saveAiResult("acc", "t1", "summary", "riassunto", { fingerprint: "m1:a" });
+
+      const [sql, params] = mockDb.execute.mock.calls[0] as unknown as [string, unknown[]];
+      expect(sql).toContain("INSERT INTO ai_results");
+      expect(params.slice(0, 6)).toEqual(["acc", "t1", "summary", "", "m1:a", "riassunto"]);
+    });
+
+    // The thread was deleted while the model was answering: the row has nothing to belong to.
+    it("does not fail when the row cannot be written, and logs nothing of its content", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      mockDb.execute.mockRejectedValueOnce(new Error("FOREIGN KEY constraint failed: riassunto segreto") as never);
+
+      await expect(saveAiResult("acc", "gone", "summary", "riassunto segreto")).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("segreto");
+      warn.mockRestore();
+    });
+  });
+
   describe("threadFingerprint", () => {
     it("changes when a message is added", () => {
       const before = threadFingerprint([{ id: "a" }, { id: "b" }]);
@@ -137,6 +160,27 @@ describe("aiResults", () => {
     it("is stable for the same messages and for an empty thread", () => {
       expect(threadFingerprint([{ id: "a" }])).toBe(threadFingerprint([{ id: "a" }]));
       expect(threadFingerprint([])).toBe("m0:");
+    });
+
+    // A failed download leaves only the preview: what is computed from it must not stick.
+    it("says how many messages had no text yet, so it changes when the text arrives", () => {
+      const missing = { body_text: null, body_html: null, body_cached: 0 };
+      const loaded = { body_text: "Testo", body_html: null, body_cached: 1 };
+
+      const none = threadFingerprint([{ id: "a", ...missing }, { id: "b", ...missing }]);
+      const one = threadFingerprint([{ id: "a", ...loaded }, { id: "b", ...missing }]);
+      const all = threadFingerprint([{ id: "a", ...loaded }, { id: "b", ...loaded }]);
+
+      expect(none).toBe("m2:b:nb2");
+      expect(one).toBe("m2:b:nb1");
+      expect(all).toBe("m2:b");
+    });
+
+    it("counts a message as having its text when it was downloaded, even if empty", () => {
+      expect(threadFingerprint([{ id: "a", body_text: null, body_html: null, body_cached: 1 }])).toBe("m1:a");
+      expect(threadFingerprint([{ id: "a", body_text: null, body_html: "<p>x</p>", body_cached: 0 }])).toBe("m1:a");
+      // Callers that only know the ids are not judged on bodies.
+      expect(threadFingerprint([{ id: "a" }])).toBe("m1:a");
     });
 
     it("uses counters for thread rows and changes with either of them", () => {

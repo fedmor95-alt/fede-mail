@@ -74,6 +74,7 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: `<p>${escapeHtml(replyText)}</p>`,
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [messages, openComposer]);

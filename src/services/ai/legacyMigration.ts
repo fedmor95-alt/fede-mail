@@ -1,5 +1,6 @@
-import { getSetting, getSecureSetting, setSetting } from "@/services/db/settings";
-import { createAiAccount } from "@/services/db/aiAccounts";
+import { deleteSetting, getSetting, getSecureSetting, setSetting } from "@/services/db/settings";
+import { createAiAccount, legacyAiAccountId } from "@/services/db/aiAccounts";
+import { isEncrypted } from "@/utils/crypto";
 import { LINE_SETTING_KEYS, type AiLineStep } from "./line";
 import { BACKGROUND_MODELS, DEFAULT_MODELS, resolveModel } from "./types";
 
@@ -16,16 +17,29 @@ const LABELS: Record<LegacyKind, string> = {
   ollama: "Ollama",
 };
 
-/** Fixed ids make a second run (another window, a crash half way) a no-op. */
-function legacyAccountId(kind: LegacyKind): string {
-  return `legacy-${kind}`;
+/**
+ * The old Ollama provider always called `<address>/v1`. The new one adds
+ * `/v1` only to a bare server address, so an address saved with a path (a
+ * server behind a proxy) gets it here and keeps pointing where it did.
+ */
+export function legacyLocalAddress(saved: string): string {
+  const trimmed = saved.trim().replace(/\/+$/, "");
+  const path = trimmed.replace(/^(?:https?:\/\/)?[^/]+/i, "");
+  return path !== "" && !/\/v1$/i.test(path) ? `${trimmed}/v1` : trimmed;
 }
 
 /**
  * Turns the old single-provider settings into AI accounts and the two
- * fallback lines. Runs once, after the database migrations; the old keys are
- * left where they are. Never throws: a failure here must not stop the app
- * from starting, and it is retried at the next start.
+ * fallback lines. Runs once, after the database migrations. Never throws: a
+ * failure here must not stop the app from starting, and it is retried at the
+ * next start.
+ *
+ * Every provider that still has a key becomes an account, but only the one
+ * that was selected goes on the lines: mail must not start going to a
+ * provider the user had stopped using. The others wait in the account list
+ * until the user adds them as steps. The old keys stay where they are (each
+ * goes when its account is deleted); the key of the retired GitHub Models
+ * provider, which no screen can show any more, is removed.
  */
 export async function migrateLegacyAiSettings(): Promise<void> {
   try {
@@ -40,35 +54,31 @@ export async function migrateLegacyAiSettings(): Promise<void> {
     let localModel = DEFAULT_MODELS.ollama;
 
     for (const kind of LEGACY_ORDER) {
+      // Fixed ids make a second run (another window, a crash half way) a no-op.
+      const id = legacyAiAccountId(kind);
       if (kind === "ollama") {
         // The address has no seeded default: it is there only if the user saved it.
         const url = (await getSetting("ollama_server_url"))?.trim();
         if (!url) continue;
         localModel = (await getSetting("ollama_model"))?.trim() || DEFAULT_MODELS.ollama;
-        await createAiAccount({ id: legacyAccountId(kind), kind, label: LABELS[kind], baseUrl: url });
+        await createAiAccount({ id, kind, label: LABELS[kind], baseUrl: legacyLocalAddress(url) });
       } else {
         const key = await getSecureSetting(`${kind}_api_key`);
-        if (!key) continue;
-        await createAiAccount({ id: legacyAccountId(kind), kind, label: LABELS[kind], secret: key });
+        // Still in its encrypted form: it could not be decrypted (the key file
+        // changed). No provider would accept it as a key.
+        if (!key || isEncrypted(key)) continue;
+        await createAiAccount({ id, kind, label: LABELS[kind], secret: key });
       }
       migrated.push(kind);
     }
 
-    if (migrated.length > 0) {
-      const ordered = [...migrated.filter((k) => k === active), ...migrated.filter((k) => k !== active)];
-      const main: AiLineStep[] = [];
-      const background: AiLineStep[] = [];
-      for (const kind of ordered) {
-        const accountId = legacyAccountId(kind);
-        if (kind === "ollama") {
-          main.push({ accountId, model: localModel });
-          background.push({ accountId, model: localModel });
-          continue;
-        }
-        const model = kind === active ? resolveModel(kind, await getSetting(`${kind}_model`)) : DEFAULT_MODELS[kind];
-        main.push({ accountId, model });
-        background.push({ accountId, model: BACKGROUND_MODELS[kind] });
-      }
+    if (migrated.includes(active)) {
+      const accountId = legacyAiAccountId(active);
+      const local = active === "ollama";
+      const main: AiLineStep[] = [
+        { accountId, model: local ? localModel : resolveModel(active, await getSetting(`${active}_model`)) },
+      ];
+      const background: AiLineStep[] = [{ accountId, model: local ? localModel : BACKGROUND_MODELS[active] }];
       if ((await getSetting(LINE_SETTING_KEYS.interactive)) === null) {
         await setSetting(LINE_SETTING_KEYS.interactive, JSON.stringify(main));
       }
@@ -77,6 +87,7 @@ export async function migrateLegacyAiSettings(): Promise<void> {
       }
     }
 
+    await deleteSetting("copilot_api_key");
     await setSetting(MIGRATED_FLAG, "true");
   } catch (err) {
     console.error("Could not move the old AI settings to AI accounts:", err instanceof Error ? err.name : "error");

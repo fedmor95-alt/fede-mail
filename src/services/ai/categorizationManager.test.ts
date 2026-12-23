@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-const { settings } = vi.hoisted(() => ({ settings: new Map<string, string>() }));
+const { settings, results } = vi.hoisted(() => ({
+  settings: new Map<string, string>(),
+  results: new Map<string, { content: string; fingerprint: string; accountId: string }>(),
+}));
 
 vi.mock("./router", () => ({ isAiAvailable: vi.fn() }));
-vi.mock("./aiService", () => ({ categorizeThreads: vi.fn() }));
+vi.mock("./aiService", () => ({ categorizeThreadBatch: vi.fn() }));
 vi.mock("@/services/db/settings", () => ({
   getSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
 }));
@@ -11,29 +14,133 @@ vi.mock("@/services/db/threadCategories", () => ({
   getRecentRuleCategorizedThreadIds: vi.fn(),
   setThreadCategoriesBatch: vi.fn(),
 }));
+vi.mock("@/services/db/aiResults", async () => {
+  const actual = await vi.importActual<typeof import("@/services/db/aiResults")>("@/services/db/aiResults");
+  return {
+    threadFingerprint: actual.threadFingerprint,
+    getAiResultsForThreads: vi.fn(async (accountId: string, threadIds: string[], kind: string) => {
+      const found = new Map<string, { content: string; fingerprint: string; accountId: string }>();
+      for (const id of threadIds) {
+        const row = results.get(`${accountId}|${id}|${kind}`);
+        if (row) found.set(id, row);
+      }
+      return found;
+    }),
+    saveAiResult: vi.fn(
+      async (accountId: string, threadId: string, kind: string, content: string, opts: { fingerprint?: string } = {}) => {
+        results.set(`${accountId}|${threadId}|${kind}`, { content, fingerprint: opts.fingerprint ?? "", accountId });
+      },
+    ),
+  };
+});
 
 import { categorizeNewThreads } from "./categorizationManager";
 import { isAiAvailable } from "./router";
-import { categorizeThreads } from "./aiService";
+import { categorizeThreadBatch } from "./aiService";
 import { AiError } from "./errors";
-import { getRecentRuleCategorizedThreadIds, setThreadCategoriesBatch } from "@/services/db/threadCategories";
+import {
+  getRecentRuleCategorizedThreadIds,
+  setThreadCategoriesBatch,
+  type RecentCategorizedThread,
+} from "@/services/db/threadCategories";
 
-const recent = [{ id: "t1", subject: "Fattura", snippet: null, fromAddress: "a@b.it" }];
+function recentThread(id: string, overrides: Partial<RecentCategorizedThread> = {}): RecentCategorizedThread {
+  return { id, subject: "Fattura", snippet: "", fromAddress: "a@b.it", messageCount: 1, lastMessageAt: 1000, ...overrides };
+}
+
+/** The model is shown every thread it is given and answers "Updates" for each. */
+function modelAnswersAll() {
+  vi.mocked(categorizeThreadBatch).mockImplementation(async (threads) => ({
+    categories: new Map(threads.map((t) => [t.id, "Updates"])),
+    sentIds: threads.map((t) => t.id),
+  }));
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
   settings.clear();
+  results.clear();
   vi.mocked(isAiAvailable).mockResolvedValue(true);
-  vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue(recent as never);
-  vi.mocked(categorizeThreads).mockResolvedValue(new Map([["t1", "Updates"]]));
+  vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([
+    recentThread("t1", { snippet: null as unknown as string }),
+  ]);
+  modelAnswersAll();
 });
 
 describe("categorizeNewThreads", () => {
   it("refines recent threads and stores the result", async () => {
     await categorizeNewThreads("acc1");
 
-    expect(categorizeThreads).toHaveBeenCalledWith([{ id: "t1", subject: "Fattura", snippet: "", fromAddress: "a@b.it" }]);
+    expect(categorizeThreadBatch).toHaveBeenCalledWith([{ id: "t1", subject: "Fattura", snippet: "", fromAddress: "a@b.it" }]);
     expect(setThreadCategoriesBatch).toHaveBeenCalledWith("acc1", new Map([["t1", "Updates"]]));
+  });
+
+  // This runs after every sync that changed anything, reading a message included.
+  it("does not send the same threads again at the next sync", async () => {
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([recentThread("t1"), recentThread("t2")]);
+
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc1");
+
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(1);
+    expect(setThreadCategoriesBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends only what is new: a thread that arrived, or one that got a new message", async () => {
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([recentThread("t1"), recentThread("t2")]);
+    await categorizeNewThreads("acc1");
+
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([
+      recentThread("t3"),
+      recentThread("t1"),
+      recentThread("t2", { messageCount: 2, lastMessageAt: 2000 }),
+    ]);
+    await categorizeNewThreads("acc1");
+
+    expect(vi.mocked(categorizeThreadBatch).mock.calls[1]![0].map((t) => t.id)).toEqual(["t3", "t2"]);
+  });
+
+  it("does not ask again about a thread the model had no category for", async () => {
+    vi.mocked(categorizeThreadBatch).mockResolvedValue({ categories: new Map(), sentIds: ["t1"] });
+
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc1");
+
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(1);
+    expect(setThreadCategoriesBatch).not.toHaveBeenCalled();
+  });
+
+  it("asks again about the threads that did not fit in the request", async () => {
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([recentThread("t1"), recentThread("t2")]);
+    vi.mocked(categorizeThreadBatch).mockResolvedValueOnce({
+      categories: new Map([["t1", "Updates"]]),
+      sentIds: ["t1"],
+    });
+
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc1");
+
+    expect(vi.mocked(categorizeThreadBatch).mock.calls[1]![0].map((t) => t.id)).toEqual(["t2"]);
+  });
+
+  it("tries again after a failed run", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(categorizeThreadBatch).mockRejectedValueOnce(new AiError("NETWORK_ERROR"));
+
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc1");
+
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(2);
+    expect(setThreadCategoriesBatch).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
+
+  it("keeps each mail account's threads apart", async () => {
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc2");
+
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing when the switch is off", async () => {
@@ -42,7 +149,7 @@ describe("categorizeNewThreads", () => {
     await categorizeNewThreads("acc1");
 
     expect(getRecentRuleCategorizedThreadIds).not.toHaveBeenCalled();
-    expect(categorizeThreads).not.toHaveBeenCalled();
+    expect(categorizeThreadBatch).not.toHaveBeenCalled();
   });
 
   it("does nothing when no account is enabled for automatic jobs", async () => {
@@ -51,12 +158,12 @@ describe("categorizeNewThreads", () => {
     await categorizeNewThreads("acc1");
 
     expect(isAiAvailable).toHaveBeenCalledWith("background");
-    expect(categorizeThreads).not.toHaveBeenCalled();
+    expect(categorizeThreadBatch).not.toHaveBeenCalled();
   });
 
   it("never throws: a failed run is logged without the error's details", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(categorizeThreads).mockRejectedValue(new AiError("AUTH_ERROR", undefined, "bad key sk-secret"));
+    vi.mocked(categorizeThreadBatch).mockRejectedValue(new AiError("AUTH_ERROR", undefined, "bad key sk-secret"));
 
     await expect(categorizeNewThreads("acc1")).resolves.toBeUndefined();
 
@@ -67,7 +174,7 @@ describe("categorizeNewThreads", () => {
 
   it("stays silent when the day's limit is reached", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(categorizeThreads).mockRejectedValue(new AiError("QUOTA_EXCEEDED"));
+    vi.mocked(categorizeThreadBatch).mockRejectedValue(new AiError("QUOTA_EXCEEDED"));
 
     await categorizeNewThreads("acc1");
 

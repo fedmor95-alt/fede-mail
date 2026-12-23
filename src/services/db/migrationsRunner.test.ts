@@ -47,6 +47,8 @@ describe("migration runner", () => {
     expect(accounts).toContain("secret TEXT");
     expect(results).toContain("PRIMARY KEY (account_id, thread_id, kind, key)");
     expect(results).toContain("fingerprint TEXT NOT NULL DEFAULT ''");
+    // The rows go with their thread, and so with the mail account.
+    expect(results).toContain("FOREIGN KEY (account_id, thread_id) REFERENCES threads(account_id, id) ON DELETE CASCADE");
     expect(index).toBe(
       "CREATE INDEX IF NOT EXISTS idx_ai_results_kind ON ai_results(account_id, kind, created_at)",
     );

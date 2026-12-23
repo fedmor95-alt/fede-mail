@@ -15,6 +15,9 @@ export interface OpenAiCompatibleOptions {
   fetch?: FetchLike;
 }
 
+const REFUSED_BY_SERVER =
+  "Il server rifiuta le richieste di questa app. Controlla nelle sue impostazioni da dove accetta le richieste.";
+
 /** An HTTP answer that is not a success, with what the body said about it. */
 export class HttpStatusError extends Error {
   status: number;
@@ -194,15 +197,25 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
   const base = normalizeBaseUrl(options.baseUrl);
   const { model } = options;
 
-  const headers = (): Record<string, string> => ({
+  const headers = (viaPlugin: boolean): Record<string, string> => ({
     "Content-Type": "application/json",
     ...(options.apiKey ? { Authorization: `Bearer ${options.apiKey}` } : {}),
+    // The Tauri HTTP plugin adds the app's own origin to every request, and
+    // Ollama turns down origins it does not know (in the installed Windows
+    // app, http://tauri.localhost) with a 403. An empty Origin tells the
+    // plugin to send none (it needs its `unsafe-headers` feature for that).
+    ...(viaPlugin ? { Origin: "" } : {}),
   });
 
   const call = async (path: string, init: RequestInit): Promise<Response> => {
     const doFetch = options.fetch ?? (await tauriFetch());
-    const res = await doFetch(`${base}${path}`, { ...init, headers: headers() });
-    if (!res.ok) throw await statusError(res);
+    const res = await doFetch(`${base}${path}`, { ...init, headers: headers(!options.fetch) });
+    if (!res.ok) {
+      // No key was sent, so this is not a wrong key: the server does not
+      // accept requests from this app at all.
+      if (res.status === 403 && !options.apiKey) throw new AiError("NETWORK_ERROR", REFUSED_BY_SERVER);
+      throw await statusError(res);
+    }
     return res;
   };
 

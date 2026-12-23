@@ -8,24 +8,31 @@ interface Props extends AiAccountFormProps {
   def: AiAccountKindDef;
 }
 
-/** The standard form: a name plus the inputs the kind asks for. */
+/**
+ * The standard form: a name plus the inputs the kind asks for. It belongs to
+ * one account (or to one new account of one kind): whoever shows it for
+ * another one must give it a different `key`, so nothing typed or loaded for
+ * the first is saved onto the second.
+ */
 export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
   const [label, setLabel] = useState(account?.label ?? def.defaults.label);
   const [baseUrl, setBaseUrl] = useState(account?.baseUrl ?? def.defaults.baseUrl ?? "");
   const [secret, setSecret] = useState("");
+  const [dropSecret, setDropSecret] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const values = { baseUrl, secret };
   const setters = { baseUrl: setBaseUrl, secret: setSecret };
+  const hasSavedSecret = !!account?.hasSecret;
 
   const missing = (): string | null => {
     if (!label.trim()) return "Scrivi un nome per questo account.";
     for (const field of def.fields) {
       if (!field.required) continue;
       // When editing, an empty key means "keep the one already saved".
-      if (field.key === "secret" && account?.secret) continue;
-      if (!values[field.key].trim()) return `Manca: ${field.label.toLowerCase()}.`;
+      if (field.key === "secret" && hasSavedSecret) continue;
+      if (!values[field.key].trim()) return `Compila il campo «${field.label}».`;
     }
     return null;
   };
@@ -45,14 +52,10 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
         await updateAiAccount(account.id, {
           label: label.trim(),
           ...(hasUrl ? { baseUrl: baseUrl.trim() } : {}),
-          ...(typedSecret ? { secret: typedSecret } : {}),
+          // A typed key replaces the saved one; otherwise it stays, unless the user asked to remove it.
+          ...(typedSecret ? { secret: typedSecret } : dropSecret ? { secret: null } : {}),
         });
-        onSaved({
-          ...account,
-          label: label.trim(),
-          baseUrl: hasUrl ? baseUrl.trim() : account.baseUrl,
-          secret: typedSecret || account.secret,
-        });
+        onSaved({ id: account.id, kind: account.kind });
       } else {
         const created = await createAiAccount({
           kind: def.kind,
@@ -60,7 +63,7 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
           baseUrl: hasUrl ? baseUrl.trim() : null,
           secret: typedSecret || null,
         });
-        onSaved(created);
+        onSaved({ id: created.id, kind: created.kind });
       }
     } catch {
       setError("Non sono riuscito a salvare l'account. Riprova.");
@@ -78,40 +81,64 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
       }}
     >
       <TextField label="Nome" value={label} onChange={(e) => setLabel(e.target.value)} placeholder={def.defaults.label} />
-      {def.fields.map((field) => (
-        <div key={field.key}>
-          <TextField
-            label={field.label}
-            type={field.key === "secret" ? "password" : "text"}
-            autoComplete="off"
-            spellCheck={false}
-            value={values[field.key]}
-            onChange={(e) => setters[field.key](e.target.value)}
-            placeholder={
-              field.key === "secret" && account?.secret ? "Lascia vuoto per tenere quella salvata" : field.placeholder
-            }
-          />
-          {field.presets && (
-            <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {field.presets.map((preset) => (
+      {def.fields.map((field) => {
+        const isSecret = field.key === "secret";
+        // Only a key the kind can do without can be removed: a required one is replaced.
+        const removable = isSecret && !field.required && hasSavedSecret;
+        return (
+          <div key={field.key}>
+            <TextField
+              label={field.label}
+              type={isSecret ? "password" : "text"}
+              autoComplete="off"
+              spellCheck={false}
+              value={values[field.key]}
+              onChange={(e) => {
+                setters[field.key](e.target.value);
+                if (isSecret) setDropSecret(false);
+              }}
+              placeholder={
+                isSecret && hasSavedSecret
+                  ? dropSecret
+                    ? "La chiave salvata verrà tolta"
+                    : "Lascia vuoto per tenere quella salvata"
+                  : field.placeholder
+              }
+            />
+            {field.presets && (
+              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                {field.presets.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setters[field.key](preset.value)}
+                    className={`px-2 py-0.5 text-xs rounded border transition-colors ${
+                      values[field.key] === preset.value
+                        ? "border-accent text-accent"
+                        : "border-border-primary text-text-secondary hover:text-text-primary"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {removable && !secret && (
+              <p className="text-xs text-text-tertiary mt-1">
+                {dropSecret ? "La chiave salvata verrà tolta quando salvi. " : "C'è una chiave salvata. "}
                 <button
-                  key={preset.label}
                   type="button"
-                  onClick={() => setters[field.key](preset.value)}
-                  className={`px-2 py-0.5 text-xs rounded border transition-colors ${
-                    values[field.key] === preset.value
-                      ? "border-accent text-accent"
-                      : "border-border-primary text-text-secondary hover:text-text-primary"
-                  }`}
+                  onClick={() => setDropSecret(!dropSecret)}
+                  className="text-accent hover:underline"
                 >
-                  {preset.label}
+                  {dropSecret ? "Tienila" : "Togli la chiave"}
                 </button>
-              ))}
-            </div>
-          )}
-          {field.help && <p className="text-xs text-text-tertiary mt-1">{field.help}</p>}
-        </div>
-      ))}
+              </p>
+            )}
+            {field.help && <p className="text-xs text-text-tertiary mt-1">{field.help}</p>}
+          </div>
+        );
+      })}
       {error && <p className="text-xs text-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="secondary" onClick={onCancel} disabled={saving}>

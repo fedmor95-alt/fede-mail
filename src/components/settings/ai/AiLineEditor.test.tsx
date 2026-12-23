@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -7,12 +8,47 @@ vi.mock("./modelOptions", async () => {
   return { ...actual, loadModelOptions };
 });
 
-import { AiLineEditor } from "./AiLineEditor";
-import { createMockAiAccount as aiAccount } from "@/test/mocks";
+import { AiLineEditor, reconcileRows } from "./AiLineEditor";
+import { createMockAiAccountInfo as aiAccount } from "@/test/mocks";
+import type { AiLineStep } from "@/services/ai/line";
+import type { AiAccountInfo, AiTier } from "@/services/ai/types";
 
 const claude = aiAccount();
-const gemini = aiAccount({ id: "g1", kind: "gemini", label: "Gemini" });
-const ollama = aiAccount({ id: "o1", kind: "ollama", label: "Ollama", secret: null, baseUrl: "http://localhost:11434" });
+const gemini = aiAccount({ id: "g1", kind: "gemini", label: "Gemini", revision: "rg" });
+const ollama = aiAccount({ id: "o1", kind: "ollama", label: "Ollama", hasSecret: false, baseUrl: "http://localhost:11434", revision: "ro" });
+
+/** The editor as the settings page uses it: what it reports comes back as its steps. */
+function Editor({
+  accounts,
+  initial,
+  tier = "interactive",
+  onChange,
+}: {
+  accounts: AiAccountInfo[];
+  initial: AiLineStep[];
+  tier?: AiTier;
+  onChange?: (steps: AiLineStep[]) => void;
+}) {
+  const [steps, setSteps] = useState(initial);
+  return (
+    <AiLineEditor
+      tier={tier}
+      accounts={accounts}
+      steps={steps}
+      onChange={(next) => {
+        onChange?.(next);
+        setSteps(next);
+      }}
+    />
+  );
+}
+
+function shownSteps(): AiLineStep[] {
+  return screen.queryAllByLabelText(/^Account del passo \d+$/).map((account, i) => ({
+    accountId: (account as HTMLSelectElement).value,
+    model: (screen.getByLabelText(`Modello del passo ${i + 1}`) as HTMLSelectElement | HTMLInputElement).value,
+  }));
+}
 
 const twoSteps = [
   { accountId: "a1", model: "claude-haiku-5-5" },
@@ -149,5 +185,207 @@ describe("AiLineEditor", () => {
     render(<AiLineEditor tier="interactive" accounts={[]} steps={[]} onChange={vi.fn()} />);
     expect(screen.getByText("Aggiungi prima un account.")).toBeInTheDocument();
     expect(screen.queryByText("Aggiungi passo")).toBeNull();
+  });
+
+  describe("the same account and model twice", () => {
+    // The line keeps only the first of two equal steps: a change that made
+    // two of them used to make one vanish at the next reload.
+    it("gives a step moved onto an account already on the line a model that account is not using yet", () => {
+      const onChange = vi.fn();
+      render(<Editor accounts={[claude, gemini]} initial={twoSteps} onChange={onChange} />);
+
+      // Step 2 becomes Claude, whose default model is step 1.
+      fireEvent.change(screen.getByLabelText("Account del passo 2"), { target: { value: "a1" } });
+
+      expect(onChange).toHaveBeenLastCalledWith([
+        { accountId: "a1", model: "claude-haiku-5-5" },
+        { accountId: "a1", model: "claude-sonnet-5-6" },
+      ]);
+      expect(shownSteps()).toHaveLength(2);
+    });
+
+    it("refuses the account, saying why, when all its models are on the line already", () => {
+      const onChange = vi.fn();
+      const full = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", ""].map((model) => ({ accountId: "a1", model }));
+      render(<Editor accounts={[claude, gemini]} initial={[...full, twoSteps[1]!]} onChange={onChange} />);
+
+      fireEvent.change(screen.getByLabelText("Account del passo 5"), { target: { value: "a1" } });
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole("status")).toHaveTextContent("«Claude» è già nella linea con tutti i suoi modelli.");
+      expect(screen.getByLabelText("Account del passo 5")).toHaveValue("g1");
+      expect(shownSteps()).toHaveLength(5);
+    });
+
+    it("refuses a model that another step of the same account already has, and keeps the step as it was", () => {
+      const onChange = vi.fn();
+      const steps = [
+        { accountId: "a1", model: "claude-haiku-5-5" },
+        { accountId: "a1", model: "claude-sonnet-5-6" },
+      ];
+      render(<Editor accounts={[claude]} initial={steps} onChange={onChange} />);
+
+      fireEvent.change(screen.getByLabelText("Modello del passo 2"), { target: { value: "claude-haiku-5-5" } });
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.getByRole("status")).toHaveTextContent("Questo modello è già in un altro passo della linea.");
+      expect(shownSteps()).toEqual(steps);
+
+      // The note goes with the next change that is accepted.
+      fireEvent.change(screen.getByLabelText("Modello del passo 2"), { target: { value: "claude-opus-5-6" } });
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a typed model that repeats another step, and puts back what was there", () => {
+      const onChange = vi.fn();
+      const steps = [
+        { accountId: "o1", model: "llama3.2" },
+        { accountId: "o1", model: "qwen3:8b" },
+      ];
+      render(<Editor accounts={[ollama]} initial={steps} onChange={onChange} />);
+
+      const input = screen.getByLabelText("Modello del passo 2");
+      fireEvent.change(input, { target: { value: "llama3.2" } });
+      fireEvent.blur(input);
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(input).toHaveValue("qwen3:8b");
+      expect(screen.getByRole("status")).toHaveTextContent("Questo modello è già in un altro passo della linea.");
+    });
+
+    it("never reports a line with two equal steps, whatever is changed", () => {
+      const onChange = vi.fn();
+      render(<Editor accounts={[claude, gemini]} initial={twoSteps} onChange={onChange} />);
+
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "g1" } });
+      fireEvent.change(screen.getByLabelText("Account del passo 2"), { target: { value: "a1" } });
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "a1" } });
+      fireEvent.click(screen.getByText("Aggiungi passo"));
+      fireEvent.click(screen.getByText("Aggiungi passo"));
+
+      for (const [steps] of onChange.mock.calls as [AiLineStep[]][]) {
+        const keys = steps.map((step) => `${step.accountId}|${step.model}`);
+        expect(new Set(keys).size).toBe(keys.length);
+      }
+      expect(shownSteps()).toHaveLength(4);
+    });
+  });
+
+  describe("keyboard focus and what a row has loaded", () => {
+    it("keeps the same controls on screen when a step's model or account changes", () => {
+      render(<Editor accounts={[claude, gemini]} initial={twoSteps} />);
+      const account = screen.getByLabelText("Account del passo 1");
+      const model = screen.getByLabelText("Modello del passo 1");
+
+      model.focus();
+      fireEvent.change(model, { target: { value: "claude-opus-5-6" } });
+      expect(screen.getByLabelText("Modello del passo 1")).toBe(model);
+      expect(document.activeElement).toBe(model);
+
+      account.focus();
+      fireEvent.change(account, { target: { value: "g1" } });
+      expect(screen.getByLabelText("Account del passo 1")).toBe(account);
+      expect(document.activeElement).toBe(account);
+    });
+
+    it("keeps the focus on the field while a local model is typed and saved", () => {
+      render(<Editor accounts={[ollama]} initial={[{ accountId: "o1", model: "llama3.2" }]} />);
+      const input = screen.getByLabelText("Modello del passo 1");
+
+      input.focus();
+      fireEvent.change(input, { target: { value: "qwen3:8b" } });
+      fireEvent.blur(input);
+
+      expect(screen.getByLabelText("Modello del passo 1")).toBe(input);
+      expect(input).toHaveValue("qwen3:8b");
+    });
+
+    it("follows a step that is moved: the focus stays on its arrow, so it can be moved again", () => {
+      const steps = [
+        { accountId: "a1", model: "claude-haiku-5-5" },
+        { accountId: "g1", model: "gemini-3.8-flash" },
+        { accountId: "a1", model: "claude-opus-5-6" },
+      ];
+      render(<Editor accounts={[claude, gemini]} initial={steps} />);
+      const movedAccount = screen.getByLabelText("Account del passo 1");
+
+      const down = screen.getByLabelText("Sposta giù il passo 1");
+      down.focus();
+      fireEvent.click(down);
+
+      // Same row, now second: its own controls moved with it, and the focus too.
+      expect(screen.getByLabelText("Account del passo 2")).toBe(movedAccount);
+      expect(document.activeElement).toBe(screen.getByLabelText("Sposta giù il passo 2"));
+
+      fireEvent.click(document.activeElement!);
+
+      // At the end of the line "down" is disabled: the focus goes to "up" instead of being lost.
+      expect(screen.getByLabelText("Account del passo 3")).toBe(movedAccount);
+      expect(screen.getByLabelText("Sposta giù il passo 3")).toBeDisabled();
+      expect(document.activeElement).toBe(screen.getByLabelText("Sposta su il passo 3"));
+      expect(shownSteps()).toEqual([steps[1], steps[2], steps[0]]);
+    });
+
+    it("moves up the same way", () => {
+      render(<Editor accounts={[claude, gemini]} initial={twoSteps} />);
+
+      const up = screen.getByLabelText("Sposta su il passo 2");
+      up.focus();
+      fireEvent.click(up);
+
+      expect(document.activeElement).toBe(screen.getByLabelText("Sposta giù il passo 1"));
+      expect(shownSteps()).toEqual([twoSteps[1], twoSteps[0]]);
+    });
+
+    it("keeps the provider's model list after a model from it is chosen, without asking again", async () => {
+      loadModelOptions.mockResolvedValue([
+        { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (veloce, economico)" },
+        { id: "claude-new-7", label: "claude-new-7" },
+        { id: "claude-new-8", label: "claude-new-8" },
+      ]);
+      render(<Editor accounts={[claude]} initial={[twoSteps[0]!]} />);
+      const select = screen.getByLabelText("Modello del passo 1");
+
+      fireEvent.focus(select);
+      await waitFor(() => expect(screen.getByRole("option", { name: "claude-new-7" })).toBeInTheDocument());
+      fireEvent.change(select, { target: { value: "claude-new-7" } });
+
+      expect(select).toHaveValue("claude-new-7");
+      expect(screen.getByRole("option", { name: "claude-new-8" })).toBeInTheDocument();
+      expect(loadModelOptions).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the new account's models, not the old one's, when a step changes account", async () => {
+      loadModelOptions.mockImplementation(async (account: { id: string }) =>
+        account.id === "a1" ? [{ id: "claude-only-live", label: "claude-only-live" }] : [{ id: "gemini-only-live", label: "gemini-only-live" }],
+      );
+      render(<Editor accounts={[claude, gemini]} initial={[twoSteps[0]!]} />);
+
+      fireEvent.focus(screen.getByLabelText("Modello del passo 1"));
+      await waitFor(() => expect(screen.getByRole("option", { name: "claude-only-live" })).toBeInTheDocument());
+
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "g1" } });
+
+      await waitFor(() => expect(screen.queryByRole("option", { name: "claude-only-live" })).toBeNull());
+      expect(screen.getByLabelText("Modello del passo 1")).toHaveValue("gemini-3.8-flash");
+      fireEvent.focus(screen.getByLabelText("Modello del passo 1"));
+      await waitFor(() => expect(screen.getByRole("option", { name: "gemini-only-live" })).toBeInTheDocument());
+    });
+
+    it("keeps the rows it has when the line is read again unchanged, or with a step gone", () => {
+      let next = 0;
+      const newId = () => ++next;
+      const first = reconcileRows([], twoSteps, newId);
+      expect(first.map((row) => row.id)).toEqual([1, 2]);
+
+      expect(reconcileRows(first, twoSteps.map((step) => ({ ...step })), newId)).toBe(first);
+
+      const without = reconcileRows(first, [twoSteps[1]!], newId);
+      expect(without).toEqual([{ id: 2, step: twoSteps[1] }]);
+
+      const added = reconcileRows(first, [...twoSteps, { accountId: "a1", model: "claude-opus-5-6" }], newId);
+      expect(added.map((row) => row.id)).toEqual([1, 2, 3]);
+    });
   });
 });

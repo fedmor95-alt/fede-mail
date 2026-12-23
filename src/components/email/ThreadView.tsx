@@ -173,6 +173,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);
@@ -196,6 +197,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);
@@ -208,6 +210,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildForwardQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);

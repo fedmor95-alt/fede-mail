@@ -1,12 +1,12 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { aiErrorMessageForCode } from "@/services/ai/errors";
 import type { AiLineStep } from "@/services/ai/line";
 import type { AiLineStepStatus } from "@/services/ai/router";
-import type { AiAccount, AiTier, ModelOption } from "@/services/ai/types";
+import type { AiAccountInfo, AiTier, ModelOption } from "@/services/ai/types";
 import { getAiAccountKind } from "./accountKinds";
-import { defaultModelFor, nextStep } from "./lineDefaults";
+import { freeModelFor, nextStep } from "./lineDefaults";
 import { curatedModelOptions, loadModelOptions, optionsWithCurrent } from "./modelOptions";
 
 const controlClass =
@@ -14,7 +14,7 @@ const controlClass =
 
 interface Props {
   tier: AiTier;
-  accounts: AiAccount[];
+  accounts: AiAccountInfo[];
   steps: AiLineStep[];
   /** Called with the whole line after every change; the parent saves it. */
   onChange: (steps: AiLineStep[]) => void;
@@ -28,8 +28,38 @@ function stepTrouble(step: AiLineStep, status: AiLineStepStatus[] | undefined): 
   const current = status?.find((s) => s.accountId === step.accountId && s.model === step.model);
   if (!current) return null;
   if (current.problem) return "Questo account non è pronto: controllalo qui sopra.";
-  if (current.cooldown) return `In pausa per poco dopo un errore: ${aiErrorMessageForCode(current.cooldown.code)}`;
+  if (current.cooldown && current.cooldown.until > Date.now()) {
+    return `In pausa per poco dopo un errore: ${aiErrorMessageForCode(current.cooldown.code)}`;
+  }
   return null;
+}
+
+/** A step with the identity its row keeps while the step is edited or moved. */
+interface Row {
+  id: number;
+  step: AiLineStep;
+}
+
+function sameStep(a: AiLineStep, b: AiLineStep): boolean {
+  return a.accountId === b.accountId && a.model === b.model;
+}
+
+/**
+ * The rows for `steps`, keeping the ids of `previous` wherever a step is
+ * still the one it was: in the same place (what follows the editor's own
+ * changes), or the same account and model elsewhere (a line reloaded with
+ * something removed).
+ */
+export function reconcileRows(previous: Row[], steps: AiLineStep[], newId: () => number): Row[] {
+  if (previous.length === steps.length && steps.every((step, i) => sameStep(step, previous[i]!.step))) {
+    return previous;
+  }
+  const unused = [...previous];
+  return steps.map((step) => {
+    const found = unused.findIndex((row) => sameStep(row.step, step));
+    const id = found === -1 ? newId() : unused.splice(found, 1)[0]!.id;
+    return { id, step };
+  });
 }
 
 /** The ordered steps of a line: which account and model to try first, second, and so on. */
@@ -37,16 +67,78 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
   const byId = new Map(accounts.map((a) => [a.id, a]));
   const proposal = nextStep(accounts, steps, tier);
 
-  const replace = (index: number, step: AiLineStep) => onChange(steps.map((s, i) => (i === index ? step : s)));
+  // Rows are keyed by an id of their own, not by what the step says: a row
+  // that changes model or place stays the same element, and so keeps the
+  // keyboard focus and the model list it loaded.
+  const lastId = useRef(0);
+  const rowsRef = useRef<Row[]>([]);
+  rowsRef.current = reconcileRows(rowsRef.current, steps, () => ++lastId.current);
+  const rows = rowsRef.current;
+
+  const [note, setNote] = useState<{ rowId: number; text: string } | null>(null);
+  const items = useRef(new Map<number, HTMLLIElement>());
+  const focusAfterMove = useRef<{ rowId: number; action: "up" | "down" } | null>(null);
+
+  // A moved step keeps the focus on its own arrow (or on the other one, at
+  // either end of the line), so it can be moved again from the keyboard.
+  useLayoutEffect(() => {
+    const wanted = focusAfterMove.current;
+    if (!wanted) return;
+    focusAfterMove.current = null;
+    const item = items.current.get(wanted.rowId);
+    const other = wanted.action === "up" ? "down" : "up";
+    const button =
+      item?.querySelector<HTMLButtonElement>(`button[data-move="${wanted.action}"]:not(:disabled)`) ??
+      item?.querySelector<HTMLButtonElement>(`button[data-move="${other}"]:not(:disabled)`);
+    button?.focus();
+  });
+
+  /** Tells the parent the new line, with each row keeping its id. */
+  const commit = (next: Row[]) => {
+    rowsRef.current = next;
+    setNote(null);
+    onChange(next.map((row) => row.step));
+  };
+
+  const replace = (index: number, step: AiLineStep) =>
+    commit(rows.map((row, i) => (i === index ? { id: row.id, step } : row)));
+
+  const changeAccount = (index: number, picked: AiAccountInfo) => {
+    const row = rows[index];
+    if (!row || picked.id === row.step.accountId) return;
+    // Not blindly the default model: if another step already uses it the two
+    // steps would be the same one, and the line keeps only the first.
+    const model = freeModelFor(picked, steps, tier, index);
+    if (model === null) {
+      setNote({ rowId: row.id, text: `«${picked.label}» è già nella linea con tutti i suoi modelli.` });
+      return;
+    }
+    replace(index, { accountId: picked.id, model });
+  };
+
+  /** False when the model was turned down (another step already is that account and model). */
+  const changeModel = (index: number, model: string): boolean => {
+    const row = rows[index];
+    if (!row) return false;
+    const step = { accountId: row.step.accountId, model };
+    if (steps.some((other, i) => i !== index && sameStep(other, step))) {
+      setNote({ rowId: row.id, text: "Questo modello è già in un altro passo della linea." });
+      return false;
+    }
+    replace(index, step);
+    return true;
+  };
+
   const move = (index: number, by: -1 | 1) => {
     const target = index + by;
-    const moved = steps[index];
-    const other = steps[target];
+    const moved = rows[index];
+    const other = rows[target];
     if (!moved || !other) return;
-    const next = [...steps];
+    const next = [...rows];
     next[index] = other;
     next[target] = moved;
-    onChange(next);
+    focusAfterMove.current = { rowId: moved.id, action: by === -1 ? "up" : "down" };
+    commit(next);
   };
 
   if (accounts.length === 0) {
@@ -63,13 +155,19 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
         </p>
       )}
       <ol className="space-y-1.5">
-        {steps.map((step, index) => {
+        {rows.map(({ id, step }, index) => {
           const account = byId.get(step.accountId);
           if (!account) return null;
           const position = index + 1;
           const trouble = stepTrouble(step, status);
           return (
-            <li key={`${step.accountId}:${step.model}:${index}`}>
+            <li
+              key={id}
+              ref={(element) => {
+                if (element) items.current.set(id, element);
+                else items.current.delete(id);
+              }}
+            >
               <div className="flex items-center gap-1.5">
                 <span className="w-4 text-xs text-text-tertiary text-right shrink-0">{position}</span>
                 <select
@@ -77,7 +175,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   value={step.accountId}
                   onChange={(e) => {
                     const picked = byId.get(e.target.value);
-                    if (picked) replace(index, { accountId: picked.id, model: defaultModelFor(picked, tier) });
+                    if (picked) changeAccount(index, picked);
                   }}
                   className={`${controlClass} w-40`}
                 >
@@ -91,7 +189,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   account={account}
                   model={step.model}
                   label={`Modello del passo ${position}`}
-                  onChange={(model) => replace(index, { accountId: step.accountId, model })}
+                  onChange={(model) => changeModel(index, model)}
                 />
                 <Button
                   variant="ghost"
@@ -100,6 +198,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   icon={<ChevronUp size={14} />}
                   title="Sposta su"
                   aria-label={`Sposta su il passo ${position}`}
+                  data-move="up"
                   disabled={index === 0}
                   onClick={() => move(index, -1)}
                 />
@@ -110,7 +209,8 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   icon={<ChevronDown size={14} />}
                   title="Sposta giù"
                   aria-label={`Sposta giù il passo ${position}`}
-                  disabled={index === steps.length - 1}
+                  data-move="down"
+                  disabled={index === rows.length - 1}
                   onClick={() => move(index, 1)}
                 />
                 <Button
@@ -120,9 +220,14 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   icon={<X size={14} />}
                   title="Togli"
                   aria-label={`Togli il passo ${position}`}
-                  onClick={() => onChange(steps.filter((_, i) => i !== index))}
+                  onClick={() => commit(rows.filter((_, i) => i !== index))}
                 />
               </div>
+              {note?.rowId === id && (
+                <p role="status" className="text-xs text-warning mt-1 ml-5.5">
+                  {note.text}
+                </p>
+              )}
               {trouble && <p className="text-xs text-warning mt-1 ml-5.5">{trouble}</p>}
             </li>
           );
@@ -131,7 +236,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
       <Button
         icon={<Plus size={14} />}
         disabled={!proposal}
-        onClick={() => proposal && onChange([...steps, proposal])}
+        onClick={() => proposal && commit([...rows, { id: ++lastId.current, step: proposal }])}
         className="bg-bg-tertiary text-text-primary border border-border-primary"
       >
         Aggiungi passo
@@ -146,34 +251,37 @@ function ModelControl({
   label,
   onChange,
 }: {
-  account: AiAccount;
+  account: AiAccountInfo;
   model: string;
   label: string;
-  onChange: (model: string) => void;
+  /** Returns false when the model was not accepted. */
+  onChange: (model: string) => boolean;
 }) {
   const [options, setOptions] = useState<ModelOption[]>(() => curatedModelOptions(account));
   const [draft, setDraft] = useState(model);
   const listId = useId();
   const freeText = getAiAccountKind(account.kind)?.freeTextModel ?? false;
 
+  // The list belongs to one account as it is now: a row that is given
+  // another account (or whose key changed) starts again from the curated one.
+  const listFor = `${account.id}\u0000${account.revision}`;
+  const wanted = useRef(listFor);
+  wanted.current = listFor;
+
   useEffect(() => setDraft(model), [model]);
-  useEffect(() => setOptions(curatedModelOptions(account)), [account]);
+  useEffect(() => setOptions(curatedModelOptions({ kind: account.kind })), [listFor, account.kind]);
 
   // The provider's own list is asked for only when the user reaches for the control.
   const loadLive = () => {
-    let current = true;
     void loadModelOptions(account).then((live) => {
-      if (current) setOptions(live);
+      if (wanted.current === listFor) setOptions(live);
     });
-    return () => {
-      current = false;
-    };
   };
 
   if (freeText) {
     const commit = () => {
       const typed = draft.trim();
-      if (typed !== model) onChange(typed);
+      if (typed !== model && !onChange(typed)) setDraft(model);
     };
     return (
       <>
@@ -206,7 +314,9 @@ function ModelControl({
       value={model}
       onFocus={loadLive}
       onMouseDown={loadLive}
-      onChange={(e) => onChange(e.target.value)}
+      onChange={(e) => {
+        onChange(e.target.value);
+      }}
       className={`${controlClass} flex-1`}
     >
       {!model && <option value="">Scegli un modello</option>}

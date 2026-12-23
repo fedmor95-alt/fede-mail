@@ -233,6 +233,52 @@ describe("openaiCompatibleProvider", () => {
     expect(models).toEqual([{ id: "m", label: "m" }]);
     expect(pluginFetch).toHaveBeenCalledWith("http://localhost:1234/v1/models", expect.any(Object));
   });
+
+  // The plugin sends the app's own origin (http://tauri.localhost in the
+  // installed Windows app), which Ollama answers with 403. An empty Origin
+  // header tells the plugin to send none.
+  it("asks the Tauri HTTP plugin to send no Origin, on every kind of request", async () => {
+    pluginFetch.mockImplementation(async () => json({ data: [] }));
+    const viaPlugin = createOpenAiCompatibleProvider({ baseUrl: "http://localhost:11434", model: "m", apiKey: "k" });
+
+    await viaPlugin.listModels();
+    pluginFetch.mockImplementation(async () => json({ choices: [{ message: { content: "ok" } }] }));
+    await viaPlugin.generate({ system: "", messages: [{ role: "user", content: "ciao" }] });
+
+    expect(pluginFetch).toHaveBeenCalledTimes(2);
+    for (const call of pluginFetch.mock.calls) {
+      const headers = (call as [string, { headers: Record<string, string> }])[1].headers;
+      expect(headers.Origin).toBe("");
+      expect(headers.Authorization).toBe("Bearer k");
+    }
+  });
+
+  it("does not touch the Origin of any other fetch", async () => {
+    const fetchImpl = vi.fn<FetchLike>(async () => json({ data: [] }));
+
+    await provider(fetchImpl).listModels();
+
+    const headers = (fetchImpl.mock.calls[0] as [string, { headers: Record<string, string> }])[1].headers;
+    expect("Origin" in headers).toBe(false);
+  });
+
+  it("says the server refuses this app, not that a key is wrong, on a 403 from a server that has no key", async () => {
+    const refused = vi.fn<FetchLike>(async () => new Response("", { status: 403 }));
+
+    const result = await provider(refused).check();
+    expect(result.ok === false && result.error.code).toBe("NETWORK_ERROR");
+    expect(result.ok === false && result.error.message).toBe(
+      "Il server rifiuta le richieste di questa app. Controlla nelle sue impostazioni da dove accetta le richieste.",
+    );
+    await expect(provider(refused).generate({ system: "", messages: [] })).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+      message: expect.stringContaining("rifiuta le richieste di questa app"),
+    });
+
+    // With a key the 403 is about the key.
+    const withKey = await provider(refused, { apiKey: "sk-x" }).check();
+    expect(withKey.ok === false && withKey.error.code).toBe("AUTH_ERROR");
+  });
 });
 
 describe("createThinkFilter", () => {

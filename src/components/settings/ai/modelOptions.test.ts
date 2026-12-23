@@ -1,7 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-const { getProviderClient } = vi.hoisted(() => ({ getProviderClient: vi.fn() }));
+const { getProviderClient, saved } = vi.hoisted(() => ({
+  getProviderClient: vi.fn(),
+  saved: new Map<string, unknown>(),
+}));
 vi.mock("@/services/ai/providerManager", () => ({ getProviderClient }));
+// The list is asked with the account read by id: the page only has it without its key.
+vi.mock("@/services/db/aiAccounts", () => ({ getAiAccount: vi.fn(async (id: string) => saved.get(id) ?? null) }));
 
 import {
   clearModelOptionsCache,
@@ -10,7 +15,23 @@ import {
   optionsWithCurrent,
 } from "./modelOptions";
 import { PROVIDER_MODELS } from "@/services/ai/types";
-import { createMockAiAccount as aiAccount } from "@/test/mocks";
+import { getAiAccount } from "@/services/db/aiAccounts";
+import { createMockAiAccount, createMockAiAccountInfo } from "@/test/mocks";
+import type { AiAccount, AiAccountInfo } from "@/services/ai/types";
+
+/** Saves the account and returns what the settings page holds of it. */
+function aiAccount(overrides: Partial<AiAccount> = {}, revision = "r1"): AiAccountInfo {
+  const account = createMockAiAccount(overrides);
+  saved.set(account.id, account);
+  return createMockAiAccountInfo({
+    id: account.id,
+    kind: account.kind,
+    label: account.label,
+    baseUrl: account.baseUrl,
+    hasSecret: account.secret !== null,
+    revision,
+  });
+}
 
 function client(models: string[] | Error) {
   return {
@@ -26,6 +47,7 @@ function client(models: string[] | Error) {
 beforeEach(() => {
   vi.clearAllMocks();
   clearModelOptionsCache();
+  saved.clear();
 });
 
 describe("model options", () => {
@@ -63,10 +85,21 @@ describe("model options", () => {
     expect(live.listModels).toHaveBeenCalledTimes(1);
   });
 
+  it("builds the client from the saved account, read by id for the call only", async () => {
+    getProviderClient.mockResolvedValue(client(["x"]));
+    const info = aiAccount({ id: "a7", secret: "sk-live" });
+
+    await loadModelOptions(info);
+
+    expect("secret" in info).toBe(false);
+    expect(getAiAccount).toHaveBeenCalledWith("a7");
+    expect(getProviderClient.mock.calls[0]?.[0]).toBe(saved.get("a7"));
+  });
+
   it("asks again when the account's key or address changed", async () => {
     getProviderClient.mockResolvedValue(client(["x"]));
     await loadModelOptions(aiAccount());
-    await loadModelOptions(aiAccount({ secret: "key-2" }));
+    await loadModelOptions(aiAccount({ secret: "key-2" }, "r2"));
     expect(getProviderClient).toHaveBeenCalledTimes(2);
   });
 
@@ -80,8 +113,13 @@ describe("model options", () => {
     expect(await loadModelOptions(account)).toContainEqual({ id: "claude-new-7", label: "claude-new-7" });
   });
 
-  it("does not call a provider for an account without its key", async () => {
+  it("does not call a provider for an account without its key, or one that was deleted meanwhile", async () => {
     expect(await loadModelOptions(aiAccount({ secret: null }))).toEqual(PROVIDER_MODELS.claude);
+
+    const gone = aiAccount({ id: "gone" });
+    saved.delete("gone");
+    expect(await loadModelOptions(gone)).toEqual(PROVIDER_MODELS.claude);
+
     expect(getProviderClient).not.toHaveBeenCalled();
   });
 

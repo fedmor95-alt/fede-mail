@@ -42,6 +42,7 @@ describe("AI feature registry", () => {
         "list_summaries",
         "nl_search",
         "priority_inbox",
+        "smart_labels",
         "smart_replies",
         "thread_summary",
         "translation",
@@ -77,7 +78,14 @@ describe("AI feature registry", () => {
 
   it("sends automatic features to the background line and the rest to the interactive one", () => {
     const background = AI_FEATURES.filter((f) => f.tier === "background").map((f) => f.id).sort();
-    expect(background).toEqual(["auto_categorize", "auto_draft", "list_summaries", "priority_inbox", "writing_style"]);
+    expect(background).toEqual([
+      "auto_categorize",
+      "auto_draft",
+      "list_summaries",
+      "priority_inbox",
+      "smart_labels",
+      "writing_style",
+    ]);
   });
 
   it("is on by default, off when its switch says false", async () => {
@@ -86,6 +94,17 @@ describe("AI feature registry", () => {
     expect(await isAiFeatureEnabled("smart_replies")).toBe(false);
     settings.set("ai_smart_replies", "true");
     expect(await isAiFeatureEnabled("smart_replies")).toBe(true);
+  });
+
+  it("has a switch for smart labels: an automatic job, on until the user turns it off", async () => {
+    const feature = getAiFeature("smart_labels");
+    expect(feature).toMatchObject({ settingKey: "ai_smart_labels", tier: "background", defaultOn: true });
+    expect(feature.label).toBe("Etichette smart");
+
+    expect(await isAiFeatureUsable("smart_labels")).toBe(true);
+    expect(isAiAvailable).toHaveBeenLastCalledWith("background");
+    await setAiFeatureEnabled("smart_labels", false);
+    expect(await isAiFeatureUsable("smart_labels")).toBe(false);
   });
 
   it("is always off when the master switch is off", async () => {

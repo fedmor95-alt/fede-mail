@@ -11,6 +11,13 @@ vi.mock("@/services/db/settings", () => ({
   setSetting: vi.fn(async (key: string, value: string) => {
     settings.set(key, value);
   }),
+  // What the single SQL statement does: one more for the day, or 1 on a new day.
+  bumpDayCounter: vi.fn(async (key: string, day: string) => {
+    const [savedDay, count] = (settings.get(key) ?? "").split(":");
+    settings.set(key, `${day}:${savedDay === day ? Number(count) + 1 : 1}`);
+  }),
+  readDayCounter: (raw: string | null, day: string) =>
+    raw?.startsWith(`${day}:`) ? Number(raw.slice(day.length + 1)) || 0 : 0,
 }));
 
 vi.mock("@/services/db/aiAccounts", () => ({
@@ -30,6 +37,7 @@ import {
   getBackgroundBudget,
   getLineStatus,
   isAiAvailable,
+  onAiCooldownsChanged,
   resetAiRouterState,
   runAi,
   runAiJson,
@@ -513,6 +521,75 @@ describe("router", () => {
 
       expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
     });
+
+    // The settings page of another window saves a new key: its change notice
+    // never reaches this window, only the database does.
+    it("forgets a pause when the account's key was changed from another window", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("AUTH_ERROR"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
+
+      (accounts[0] as AiAccount).secret = "the right key";
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+
+    it("forgets a pause when the line was reordered from another window", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      addAccount("b");
+      addAccount("c");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+
+      setLine("interactive", "a", "c");
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+
+    it("keeps the pause while nothing changes", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("AUTH_ERROR"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+
+      await getLineStatus();
+      await isAiAvailable();
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
+      expect(a).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells who is listening when an account is paused and when it is back before its time", async () => {
+      const changed = vi.fn();
+      const stop = onAiCooldownsChanged(changed);
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      const b = addAccount("b");
+      setLine("interactive", "a", "b");
+
+      await runAi(ask, hello);
+      expect(changed).toHaveBeenCalledTimes(1);
+
+      // b answers again: nothing about the pauses changed.
+      await runAi(ask, hello);
+      expect(changed).toHaveBeenCalledTimes(1);
+
+      // b fails for a reason that pauses nobody, so a is tried anyway, and answers.
+      b.mockImplementationOnce(failing("BAD_RESPONSE"));
+      await runAi(ask, hello);
+      expect(changed).toHaveBeenCalledTimes(2);
+      expect((await getLineStatus())[0]?.cooldown).toBeNull();
+
+      stop();
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      await runAi(ask, hello);
+      expect(changed).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("input budget", () => {
@@ -602,6 +679,34 @@ describe("router", () => {
       setLine("interactive", "a", "b");
 
       expect((await runAiJson(ask, hello, asStrings)).servedBy.accountId).toBe("b");
+    });
+
+    // OpenAI's JSON mode can only write an object: a model asked for a list wraps it.
+    it("accepts a list that came wrapped in an object", async () => {
+      addAccount("a").mockResolvedValue('{"replies": ["uno", "due"]}');
+      addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const result = await runAiJson(ask, hello, asStrings);
+
+      expect(result.value).toEqual(["uno", "due"]);
+      expect(result.servedBy.accountId).toBe("a");
+    });
+
+    it("does not guess which list is meant when an object holds several", async () => {
+      addAccount("a").mockResolvedValue('{"replies": ["uno"], "other": ["due"]}');
+      addAccount("b").mockResolvedValue('["ok"]');
+      setLine("interactive", "a", "b");
+
+      expect((await runAiJson(ask, hello, asStrings)).servedBy.accountId).toBe("b");
+    });
+
+    it("gives the caller the object when that is what it asked for", async () => {
+      const asObject = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as { items: string[] }) : null);
+      addAccount("a").mockResolvedValue('{"items": ["uno"]}');
+      setLine("interactive", "a");
+
+      expect((await runAiJson(ask, hello, asObject)).value).toEqual({ items: ["uno"] });
     });
 
     it("throws BAD_RESPONSE when no step gives valid JSON", async () => {
@@ -748,6 +853,38 @@ describe("router", () => {
       vi.setSystemTime(new Date(2026, 11, 24, 0, 5));
       expect((await getBackgroundBudget()).used).toBe(0);
       await expect(runAi(job, hello)).resolves.toBeDefined();
+    });
+
+    // Every window has its own router: the count they share is the saved one.
+    it("counts together with the jobs of the other windows", async () => {
+      addAccount("a");
+      setLine("background", "a");
+      settings.set("ai_background_daily_cap", "5");
+
+      await runAi(job, hello);
+      await runAi(job, hello);
+      // Meanwhile another window ran two jobs of its own, adding to the same saved count.
+      const [day, count] = (settings.get("ai_background_usage") ?? "").split(":");
+      expect(count).toBe("2");
+      settings.set("ai_background_usage", `${day}:${Number(count) + 2}`);
+
+      expect((await getBackgroundBudget()).used).toBe(4);
+      await runAi(job, hello);
+      expect(settings.get("ai_background_usage")).toBe(`${day}:5`);
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+    });
+
+    it("stops at the cap reached by another window", async () => {
+      const a = addAccount("a");
+      setLine("background", "a");
+      settings.set("ai_background_daily_cap", "3");
+      await runAi(job, hello);
+
+      const [day] = (settings.get("ai_background_usage") ?? "").split(":");
+      settings.set("ai_background_usage", `${day}:3`);
+
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      expect(a).toHaveBeenCalledTimes(1);
     });
   });
 

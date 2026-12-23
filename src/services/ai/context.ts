@@ -13,6 +13,7 @@ const CLOSE = "\n</email_content>";
 const SEPARATOR = "\n---\n";
 const CUT_MARK = "\n[…]\n";
 const SHORTENED_NOTE = "[Note: long thread, shortened to fit. Some messages are abridged or left out.]\n";
+const EXCERPTS_SHORTENED_NOTE = "[Note: shortened to fit. Some messages are abridged or left out.]\n";
 /** Below this a shortened body says nothing useful: it is left out instead. */
 const MIN_BODY_CHARS = 80;
 
@@ -111,35 +112,96 @@ const ATTRIBUTION = [
   /^Il(?: giorno)?\b(?=[^\n]*\d)[^\n]{0,400}(?:\n[^\n]{0,200})?\bha scritto:[ \t]*$/m,
 ];
 
-/** Outlook quotes without ">" marks: everything below these lines is the old message. */
-const OUTLOOK_CUTS = [
-  /^[ \t]*-{2,}[ \t]*(?:Original Message|Messaggio originale)[ \t]*-{2,}[ \t]*$/im,
-  /^[ \t]*_{10,}[ \t]*\n+[ \t]*(?:From|Da):/im,
-  /^[ \t]*(?:From|Da):[^\n]*\n(?:[^\n]*\n){0,3}?[ \t]*(?:Sent|Inviato|Date|Data):[^\n]*\n(?:[^\n]*\n){0,3}?[ \t]*(?:To|A|Subject|Oggetto):/im,
-];
+/** Outlook's line above a quoted message: everything below it is the old message. */
+const ORIGINAL_MESSAGE = /^[ \t]*-{2,}[ \t]*(?:Original Message|Messaggio originale)[ \t]*-{2,}[ \t]*$/im;
+
+/**
+ * The line a mail client puts above a message it forwards (Gmail, Apple Mail,
+ * Thunderbird, Yahoo; English and Italian). Apple Mail quotes the forwarded
+ * message, so the line may carry ">" marks.
+ */
+const FORWARD_MARKER =
+  /^[ \t>]*(?:-{2,}[ \t]*(?:Forwarded message|Messaggio inoltrato)[ \t]*-{2,}|(?:Begin forwarded message|Inizio messaggio inoltrato):)[ \t]*$/im;
+
+/** "Fwd:", "Fw:", Outlook's Italian "I:", "Inoltro:" and the French and German forms. */
+const FORWARD_SUBJECT = /^\s*(?:fwd?|i|inoltr\w*|tr|wg)\s*:/i;
+
+/** Whether a subject says the message forwards another one (a reply to a forward starts with "Re:"). */
+export function isForwardSubject(subject: string | null | undefined): boolean {
+  return !!subject && FORWARD_SUBJECT.test(subject);
+}
+
+const HEADER_FROM = /^[ \t]*(?:From|Da):[ \t]*\S/i;
+const HEADER_DATE = /^[ \t]*(?:Sent|Inviato|Date|Data):[^\n]*\d/i;
+const HEADER_SUBJECT = /^[ \t]*(?:Subject|Oggetto):/i;
+const SEPARATOR_LINE = /^[ \t]*[_-]{5,}[ \t]*$/;
+
+/**
+ * Where the header block Outlook puts above a quoted message starts
+ * ("From: … Sent: … To: … Subject: …", also in Italian), or -1. A lone
+ * "Da: lunedì" in ordinary text is not one: the block must also carry a date
+ * line and a subject line, or follow a separator line and carry one of them.
+ */
+function findQuotedHeaderBlock(text: string): number {
+  const lines = text.split("\n");
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    offsets.push(offset);
+    offset += line.length + 1;
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    if (!HEADER_FROM.test(lines[i] ?? "")) continue;
+
+    let hasDate = false;
+    let hasSubject = false;
+    // Header lines are consecutive; long recipient lists wrap, so a few more are read.
+    for (let j = i + 1; j < lines.length && j <= i + 8; j++) {
+      const line = lines[j] ?? "";
+      if (line.trim() === "") break;
+      if (HEADER_DATE.test(line)) hasDate = true;
+      if (HEADER_SUBJECT.test(line)) hasSubject = true;
+    }
+
+    let above = i - 1;
+    while (above >= 0 && (lines[above] ?? "").trim() === "") above--;
+    const separated = above >= 0 && SEPARATOR_LINE.test(lines[above] ?? "");
+
+    if (hasDate && hasSubject) return offsets[separated ? above : i] ?? -1;
+    if (separated && (hasDate || hasSubject)) return offsets[above] ?? -1;
+  }
+  return -1;
+}
 
 function isQuoteLine(line: string): boolean {
   return /^[ \t]*>/.test(line);
 }
 
 /**
- * The text the sender wrote, without the older messages their mail client
- * pasted below (or interleaved with) it. If nothing else is left, the
- * message was only a quote (a forward, for instance) and it is kept whole.
+ * Removes the older messages a mail client pasted below (or interleaved
+ * with) a reply. `history` says whether any sign of a quoted reply was found.
  */
-export function stripQuotedReply(text: string): string {
-  const original = tidy(text);
-  if (!original) return "";
-  let own = original;
+function stripReplyHistory(text: string): { text: string; history: boolean } {
+  let own = text;
+  let history = false;
 
-  for (const pattern of OUTLOOK_CUTS) {
-    const match = pattern.exec(own);
-    if (match) own = own.slice(0, match.index);
+  const originalMessage = ORIGINAL_MESSAGE.exec(own);
+  if (originalMessage) {
+    own = own.slice(0, originalMessage.index);
+    history = true;
+  }
+
+  const headerBlock = findQuotedHeaderBlock(own);
+  if (headerBlock !== -1) {
+    own = own.slice(0, headerBlock);
+    history = true;
   }
 
   for (const pattern of ATTRIBUTION) {
     const match = pattern.exec(own);
     if (!match) continue;
+    history = true;
     const after = own.slice(match.index + match[0].length);
     const nextLine = after.split("\n").find((line) => line.trim() !== "");
     if (nextLine === undefined || isQuoteLine(nextLine)) {
@@ -157,7 +219,42 @@ export function stripQuotedReply(text: string): string {
       .filter((line) => !isQuoteLine(line))
       .join("\n"),
   );
-  return own || original;
+  return { text: own, history };
+}
+
+export interface StripQuotedReplyOptions {
+  /**
+   * The message forwards another one (its subject says so). Outlook forwards
+   * look exactly like its replies, so without this their content would be
+   * taken for quoted history.
+   */
+  forwarded?: boolean;
+}
+
+/**
+ * The text the sender wrote, without the older messages their mail client
+ * pasted below (or interleaved with) it. A forwarded message is content, not
+ * history: it is kept, with whatever the sender wrote above it. If nothing
+ * else is left, the message was only a quote and it is kept whole.
+ */
+export function stripQuotedReply(text: string, options: StripQuotedReplyOptions = {}): string {
+  const original = tidy(text);
+  if (!original) return "";
+
+  const marker = FORWARD_MARKER.exec(original);
+  if (marker) {
+    const intro = stripReplyHistory(original.slice(0, marker.index));
+    // No reply history starts before the marker: this message is the forward.
+    // (Otherwise the forward is inside what a reply quoted, and goes with it.)
+    if (!intro.history) {
+      const forwarded = original.slice(marker.index);
+      return intro.text ? `${intro.text}\n\n${forwarded}` : forwarded;
+    }
+  } else if (options.forwarded) {
+    return original;
+  }
+
+  return stripReplyHistory(original).text || original;
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +361,7 @@ export function messageOwnText(message: DbMessage): string {
     : message.body_html
       ? htmlToPlainText(message.body_html)
       : "";
-  return stripQuotedReply(raw) || tidy(message.snippet ?? "");
+  return stripQuotedReply(raw, { forwarded: isForwardSubject(message.subject) }) || tidy(message.snippet ?? "");
 }
 
 interface Part {
@@ -398,6 +495,46 @@ export function buildThreadContext(messages: DbMessage[], options: ThreadContext
 
   // Tiny budgets (placeholders and long headers add up): shorten what is
   // inside the envelope, never the envelope.
+  const inner = result.slice(OPEN.length, result.length - CLOSE.length);
+  return `${OPEN}${fitText(inner, Math.max(0, maxChars - OPEN.length - CLOSE.length))}${CLOSE}`;
+}
+
+/** One message out of its thread (a search hit, for instance): what identifies it, and its text. */
+export interface MailExcerpt {
+  /** Lines such as the message id, sender, date and subject. Never shortened. */
+  header: string;
+  text: string;
+}
+
+/**
+ * Separate messages as text for a model, most relevant first. Never longer
+ * than `maxChars`: short texts stay whole and the long ones share what is
+ * left (head and tail of each); when even that is too much the last
+ * messages are left out, and a note says so.
+ */
+export function buildExcerptsContext(excerpts: MailExcerpt[], maxChars: number): string {
+  const parts: Part[] = excerpts.map((e) => ({ header: neutralize(e.header), body: neutralize(tidy(e.text)) }));
+  const join = (list: Part[], note: string) =>
+    `${OPEN}${note}${list.map((p) => `${p.header}\n\n${p.body}`).join(SEPARATOR)}${CLOSE}`;
+
+  const whole = join(parts, "");
+  if (whole.length <= maxChars) return whole;
+
+  const overhead = (list: Part[]) =>
+    OPEN.length + CLOSE.length + EXCERPTS_SHORTENED_NOTE.length +
+    list.reduce((sum, p) => sum + p.header.length + 2, 0) +
+    SEPARATOR.length * Math.max(0, list.length - 1);
+  let kept = parts;
+  while (kept.length > 1 && overhead(kept) + kept.length * MIN_BODY_CHARS > maxChars) kept = kept.slice(0, -1);
+
+  const shares = shareEvenly(
+    kept.map((p) => p.body.length),
+    Math.max(0, maxChars - overhead(kept)),
+  );
+  const fitted = kept.map((part, i) => ({ header: part.header, body: shrinkBody(part.body, shares[i] ?? 0) }));
+
+  const result = join(fitted, EXCERPTS_SHORTENED_NOTE);
+  if (result.length <= maxChars) return result;
   const inner = result.slice(OPEN.length, result.length - CLOSE.length);
   return `${OPEN}${fitText(inner, Math.max(0, maxChars - OPEN.length - CLOSE.length))}${CLOSE}`;
 }

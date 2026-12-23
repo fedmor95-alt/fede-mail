@@ -1,9 +1,12 @@
 import { getDb } from "./connection";
 
 /**
- * AI output kept per thread. `accountId` is the MAIL account. A row is valid
- * only while the fingerprint the caller computes for the thread equals the
- * stored one, so results refresh by themselves when new messages arrive.
+ * AI output kept per thread. `accountId` is the MAIL account and `threadId`
+ * a thread that exists in the database: the rows are deleted with their
+ * thread (and so with the mail account), and writing one for a thread that
+ * is not there fails. A row is valid only while the fingerprint the caller
+ * computes for the thread equals the stored one, so results refresh by
+ * themselves when new messages arrive.
  */
 export interface AiResult {
   content: string;
@@ -123,16 +126,54 @@ export async function deleteAiResult(
   );
 }
 
+/** A message as far as a fingerprint cares: its id, and whether its text is there. */
+export interface FingerprintMessage {
+  id: string;
+  body_html?: string | null;
+  body_text?: string | null;
+  body_cached?: number | boolean | null;
+}
+
+/** A message whose text was never downloaded (only its preview is known). */
+function lacksBody(message: FingerprintMessage): boolean {
+  if (!("body_cached" in message)) return false;
+  return !message.body_cached && message.body_html == null && message.body_text == null;
+}
+
 /**
  * What a result was computed from. The two input shapes give fingerprints in
  * separate namespaces: a feature must always use the same shape for the same
  * result kind (message lists in the thread view, counters in the thread list).
+ *
+ * For a message list the fingerprint also says how many messages had no text
+ * yet (a failed download leaves only the preview): a result computed from
+ * previews stops being valid as soon as the full text is there.
  */
 export function threadFingerprint(
-  input: { id: string }[] | { messageCount: number; lastMessageAt: number | null },
+  input: FingerprintMessage[] | { messageCount: number; lastMessageAt: number | null },
 ): string {
   if (Array.isArray(input)) {
-    return `m${input.length}:${input[input.length - 1]?.id ?? ""}`;
+    const base = `m${input.length}:${input[input.length - 1]?.id ?? ""}`;
+    const withoutBody = input.filter(lacksBody).length;
+    return withoutBody > 0 ? `${base}:nb${withoutBody}` : base;
   }
   return `t${input.messageCount}:${input.lastMessageAt ?? 0}`;
+}
+
+/**
+ * Keeps a result for later, without letting a failed write take away an
+ * answer the model already gave (the thread may have been deleted meanwhile).
+ */
+export async function saveAiResult(
+  accountId: string,
+  threadId: string,
+  kind: string,
+  content: string,
+  opts: { key?: string; fingerprint?: string; model?: string } = {},
+): Promise<void> {
+  try {
+    await setAiResult(accountId, threadId, kind, content, opts);
+  } catch (err) {
+    console.warn(`[ai] Could not save the ${kind} result:`, err instanceof Error ? err.name : "error");
+  }
 }

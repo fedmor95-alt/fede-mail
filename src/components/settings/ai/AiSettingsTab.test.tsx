@@ -1,17 +1,21 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const { state } = vi.hoisted(() => ({
+const { state, refreshWritingStyle } = vi.hoisted(() => ({
   state: {
-    accounts: [] as import("@/services/ai/types").AiAccount[],
+    accounts: [] as import("@/services/ai/types").AiAccountInfo[],
     lines: { interactive: [], background: [] } as Record<string, { accountId: string; model: string }[]>,
     cap: 400,
     settings: new Map<string, string>(),
+    cooldownListeners: new Set<() => void>(),
   },
+  refreshWritingStyle: vi.fn(),
 }));
 
+vi.mock("@/services/ai/writingStyleService", () => ({ refreshWritingStyle }));
 vi.mock("@/services/db/aiAccounts", () => ({
-  listAiAccounts: vi.fn(async () => state.accounts),
+  listAiAccountInfos: vi.fn(async () => state.accounts),
+  getAiAccountInfo: vi.fn(),
   createAiAccount: vi.fn(),
   updateAiAccount: vi.fn(),
   deleteAiAccount: vi.fn(),
@@ -30,6 +34,10 @@ vi.mock("@/services/ai/router", () => ({
   setBackgroundDailyCap: vi.fn(async (cap: number) => {
     state.cap = cap;
   }),
+  onAiCooldownsChanged: vi.fn((listener: () => void) => {
+    state.cooldownListeners.add(listener);
+    return () => state.cooldownListeners.delete(listener);
+  }),
 }));
 vi.mock("@/services/db/settings", () => ({
   getSetting: vi.fn(async (key: string) => state.settings.get(key) ?? null),
@@ -46,11 +54,32 @@ vi.mock("./modelOptions", async () => {
 import { AiSettingsTab } from "./AiSettingsTab";
 import { notifyAiConfigChanged } from "@/services/ai/configEvents";
 import { writeLine } from "@/services/ai/line";
-import { getLineStatus, setBackgroundDailyCap } from "@/services/ai/router";
-import { createMockAiAccount as aiAccount } from "@/test/mocks";
+import { getLineStatus, isAiAvailable, setBackgroundDailyCap, type AiLineStepStatus } from "@/services/ai/router";
+import { AiError } from "@/services/ai/errors";
+import { listAiAccountInfos } from "@/services/db/aiAccounts";
+import { useAccountStore } from "@/stores/accountStore";
+import { createMockAiAccountInfo as aiAccount } from "@/test/mocks";
 
 const claude = aiAccount();
-const gemini = aiAccount({ id: "g1", kind: "gemini", label: "Gemini" });
+const gemini = aiAccount({ id: "g1", kind: "gemini", label: "Gemini", revision: "rg" });
+
+const PAUSED = "In pausa per poco dopo un errore: La chiave non è valida o è scaduta.";
+
+function claudeStep(cooldownUntil: number | null): AiLineStepStatus {
+  return {
+    accountId: "a1",
+    label: "Claude",
+    kind: "claude",
+    model: "claude-haiku-5-5",
+    problem: null,
+    cooldown: cooldownUntil === null ? null : { code: "AUTH_ERROR", until: cooldownUntil },
+  };
+}
+
+function withClaudeOnTheLine() {
+  state.accounts = [claude];
+  state.lines.interactive = [{ accountId: "a1", model: "claude-haiku-5-5" }];
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -58,6 +87,10 @@ beforeEach(() => {
   state.lines = { interactive: [], background: [] };
   state.cap = 400;
   state.settings.clear();
+  state.cooldownListeners.clear();
+  vi.mocked(getLineStatus).mockImplementation(async () => []);
+  vi.mocked(isAiAvailable).mockResolvedValue(true);
+  useAccountStore.setState({ accounts: [] });
 });
 
 describe("AiSettingsTab", () => {
@@ -177,5 +210,135 @@ describe("AiSettingsTab", () => {
     expect(await screen.findByText("Claude (Anthropic)")).toBeInTheDocument();
     expect(screen.queryByText("Nessun account AI")).toBeNull();
     expect(await screen.findByLabelText("Account del passo 1")).toHaveValue("a1");
+  });
+
+  it("holds the accounts without their keys", async () => {
+    state.accounts = [claude];
+    render(<AiSettingsTab />);
+
+    await screen.findByText("Claude (Anthropic)");
+    expect(listAiAccountInfos).toHaveBeenCalled();
+    expect("secret" in state.accounts[0]!).toBe(false);
+  });
+
+  describe("the pause warning", () => {
+    // The page used to read the pauses once, when it opened.
+    it("appears when a request made meanwhile puts an account in pause", async () => {
+      withClaudeOnTheLine();
+      render(<AiSettingsTab />);
+      await screen.findByLabelText("Account del passo 1");
+      expect(screen.queryByText(PAUSED)).toBeNull();
+
+      vi.mocked(getLineStatus).mockImplementation(async (tier) =>
+        tier === "interactive" ? [claudeStep(Date.now() + 60_000)] : [],
+      );
+      act(() => state.cooldownListeners.forEach((listener) => listener()));
+
+      expect(await screen.findByText(PAUSED)).toBeInTheDocument();
+    });
+
+    it("goes away when the account answers again before the pause is over", async () => {
+      withClaudeOnTheLine();
+      vi.mocked(getLineStatus).mockImplementation(async (tier) =>
+        tier === "interactive" ? [claudeStep(Date.now() + 60_000)] : [],
+      );
+      render(<AiSettingsTab />);
+      expect(await screen.findByText(PAUSED)).toBeInTheDocument();
+
+      vi.mocked(getLineStatus).mockImplementation(async (tier) => (tier === "interactive" ? [claudeStep(null)] : []));
+      act(() => state.cooldownListeners.forEach((listener) => listener()));
+
+      await waitFor(() => expect(screen.queryByText(PAUSED)).toBeNull());
+    });
+
+    it("goes away by itself when the pause runs out", async () => {
+      withClaudeOnTheLine();
+      const until = Date.now() + 250;
+      // What the router says: paused until the time comes, then not any more.
+      vi.mocked(getLineStatus).mockImplementation(async (tier) =>
+        tier === "interactive" ? [claudeStep(Date.now() < until ? until : null)] : [],
+      );
+      render(<AiSettingsTab />);
+      expect(await screen.findByText(PAUSED)).toBeInTheDocument();
+      const callsWhilePaused = vi.mocked(getLineStatus).mock.calls.length;
+
+      // Nothing is clicked and no event arrives.
+      await waitFor(() => expect(screen.queryByText(PAUSED)).toBeNull(), { timeout: 3_000 });
+      expect(vi.mocked(getLineStatus).mock.calls.length).toBeGreaterThan(callsWhilePaused);
+    });
+
+    it("stops listening when the page is closed", async () => {
+      withClaudeOnTheLine();
+      const { unmount } = render(<AiSettingsTab />);
+      await screen.findByLabelText("Account del passo 1");
+      expect(state.cooldownListeners.size).toBe(1);
+
+      unmount();
+
+      expect(state.cooldownListeners.size).toBe(0);
+    });
+  });
+
+  describe("the writing style row", () => {
+    function withActiveMailAccount() {
+      useAccountStore.setState({
+        accounts: [{ id: "mail-1", email: "me@example.com", displayName: null, avatarUrl: null, isActive: true }],
+      });
+    }
+
+    it("is not shown without a mail account, or when automatic jobs cannot run", async () => {
+      render(<AiSettingsTab />);
+      await screen.findByRole("switch", { name: "Funzioni AI" });
+      expect(screen.queryByText("Il tuo stile di scrittura")).toBeNull();
+    });
+
+    it("is not shown when the feature cannot be used", async () => {
+      withActiveMailAccount();
+      vi.mocked(isAiAvailable).mockResolvedValue(false);
+      render(<AiSettingsTab />);
+      await screen.findByRole("switch", { name: "Funzioni AI" });
+      expect(screen.queryByText("Il tuo stile di scrittura")).toBeNull();
+    });
+
+    it("says it is working, then that it is done", async () => {
+      withActiveMailAccount();
+      let finish: (value: string | null) => void = () => {};
+      refreshWritingStyle.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+      render(<AiSettingsTab />);
+
+      const button = await screen.findByRole("button", { name: "Rianalizza" });
+      fireEvent.click(button);
+
+      const working = await screen.findByRole("button", { name: "Analisi in corso..." });
+      expect(working).toBeDisabled();
+      expect(refreshWritingStyle).toHaveBeenCalledWith("mail-1");
+
+      await act(async () => finish("stile"));
+
+      const done = await screen.findByRole("button", { name: "Fatto" });
+      expect(done).toBeEnabled();
+    });
+
+    it("says in Italian why it failed, and can be tried again", async () => {
+      withActiveMailAccount();
+      refreshWritingStyle.mockRejectedValueOnce(new AiError("QUOTA_EXCEEDED", undefined, "raw provider text sk-123"));
+      refreshWritingStyle.mockResolvedValueOnce("stile");
+      render(<AiSettingsTab />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rianalizza" }));
+
+      const again = await screen.findByRole("button", { name: "Rianalizza" });
+      await waitFor(() => expect(document.querySelector("p.text-danger")).not.toBeNull());
+      const message = document.querySelector("p.text-danger")!.textContent ?? "";
+      expect(message.length).toBeGreaterThan(10);
+      expect(message).not.toContain("sk-123");
+      expect(message).not.toContain("QUOTA_EXCEEDED");
+      expect(again).toBeEnabled();
+
+      fireEvent.click(again);
+
+      expect(await screen.findByRole("button", { name: "Fatto" })).toBeInTheDocument();
+      expect(document.querySelector("p.text-danger")).toBeNull();
+    });
   });
 });

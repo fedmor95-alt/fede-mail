@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useComposerStore } from "./composerStore";
+import { useAccountStore } from "./accountStore";
 
 describe("composerStore", () => {
   beforeEach(() => {
@@ -12,6 +13,7 @@ describe("composerStore", () => {
       subject: "",
       bodyHtml: "",
       threadId: null,
+      threadAccountId: null,
       inReplyToMessageId: null,
       showCcBcc: false,
       draftId: null,
@@ -23,6 +25,40 @@ describe("composerStore", () => {
       viewMode: "modal",
       signatureHtml: "",
       signatureId: null,
+    });
+  });
+
+  describe("the account of the thread being answered", () => {
+    beforeEach(() => {
+      useAccountStore.setState({ activeAccountId: "acc-work" });
+    });
+
+    it("is the active account when the composer opens for a thread", () => {
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+      expect(useComposerStore.getState().threadAccountId).toBe("acc-work");
+    });
+
+    it("does not follow the active account afterwards", () => {
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+
+      useAccountStore.setState({ activeAccountId: "acc-home" });
+      useComposerStore.getState().setFromEmail("me@home.example");
+
+      expect(useComposerStore.getState().threadAccountId).toBe("acc-work");
+    });
+
+    it("is the one the caller names", () => {
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1", threadAccountId: "acc-home" });
+      expect(useComposerStore.getState().threadAccountId).toBe("acc-home");
+    });
+
+    it("is nothing for a message that answers no thread, and after closing", () => {
+      useComposerStore.getState().openComposer({ mode: "new", threadAccountId: "acc-home" });
+      expect(useComposerStore.getState().threadAccountId).toBeNull();
+
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+      useComposerStore.getState().closeComposer();
+      expect(useComposerStore.getState().threadAccountId).toBeNull();
     });
   });
 
