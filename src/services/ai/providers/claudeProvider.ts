@@ -1,12 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { AiProviderClient, AiCompletionRequest } from "../types";
-import { REASONING_HEADROOM_TOKENS } from "../types";
+import type { AiProviderClient, AiRequest, ModelOption } from "../types";
+import { DEFAULT_MAX_TOKENS, REASONING_HEADROOM_TOKENS } from "../types";
 import { AiError } from "../errors";
-import { createProviderFactory } from "../providerFactory";
-
-const factory = createProviderFactory(
-  (apiKey) => new Anthropic({ apiKey, dangerouslyAllowBrowser: true }),
-);
+import { checkWith, classify } from "./shared";
 
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
@@ -16,49 +12,59 @@ function supportsServerFallback(model: string): boolean {
 }
 
 export function createClaudeProvider(apiKey: string, model: string): AiProviderClient {
-  const client = factory.getClient(apiKey);
+  // No SDK retries: the fallback line is the retry, and a silent retry would
+  // delay the move to the next account.
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 0 });
 
   return {
-    async complete(req: AiCompletionRequest): Promise<string> {
-      const response = await client.beta.messages.create({
-        model,
-        // Thinking is on by default on current models and shares this cap
-        // with the answer.
-        max_tokens: (req.maxTokens ?? 1024) + REASONING_HEADROOM_TOKENS,
-        // Mail chores (summaries, replies, labels) are short and frequent:
-        // low effort keeps them quick and cheap.
-        output_config: { effort: "low" },
-        system: req.systemPrompt,
-        messages: [{ role: "user", content: req.userContent }],
-        ...(supportsServerFallback(model)
-          ? { betas: [FALLBACK_BETA], fallbacks: "default" as const }
-          : {}),
-      });
+    async generate(req: AiRequest): Promise<string> {
+      try {
+        const stream = client.beta.messages.stream(
+          {
+            model,
+            // Thinking is on by default on current models and shares this cap
+            // with the answer.
+            max_tokens: (req.maxTokens ?? DEFAULT_MAX_TOKENS) + REASONING_HEADROOM_TOKENS,
+            // Mail chores (summaries, replies, labels) are short and frequent:
+            // low effort keeps them quick and cheap.
+            output_config: { effort: "low" },
+            system: req.system,
+            messages: req.messages.map((m) => ({ role: m.role, content: m.content })),
+            ...(supportsServerFallback(model)
+              ? { betas: [FALLBACK_BETA], fallbacks: "default" as const }
+              : {}),
+          },
+          { signal: req.signal },
+        );
+        stream.on("streamEvent", () => req.onActivity?.());
+        stream.on("text", (delta) => req.onDelta?.(delta));
 
-      if (response.stop_reason === "refusal") {
-        throw new AiError("REFUSED", "Il modello ha rifiutato la richiesta");
+        const message = await stream.finalMessage();
+        // A refusal can arrive after some text was streamed: the caller must
+        // discard it (the router does, through onRestart).
+        if (message.stop_reason === "refusal") throw new AiError("REFUSED");
+
+        return message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+      } catch (err) {
+        throw classify(err, "claude", req.signal);
       }
-
-      return response.content
-        .flatMap((b) => (b.type === "text" ? [b.text] : []))
-        .join("");
     },
 
-    async testConnection(): Promise<boolean> {
+    async listModels(): Promise<ModelOption[]> {
       try {
-        await client.messages.create({
-          model,
-          max_tokens: 16,
-          messages: [{ role: "user", content: "Say hi" }],
-        });
-        return true;
-      } catch {
-        return false;
+        const models: ModelOption[] = [];
+        for await (const m of client.models.list({ limit: 100 })) {
+          if (m.lifecycle === "retired") continue;
+          models.push({ id: m.id, label: m.display_name || m.id });
+        }
+        return models;
+      } catch (err) {
+        throw classify(err, "claude");
       }
+    },
+
+    check() {
+      return checkWith("claude", () => client.models.list({ limit: 1 }));
     },
   };
-}
-
-export function clearClaudeProvider(): void {
-  factory.clear();
 }

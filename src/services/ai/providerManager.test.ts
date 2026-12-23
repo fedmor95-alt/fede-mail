@@ -1,334 +1,97 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-vi.mock("@/services/db/settings", () => {
-  const fn = vi.fn();
-  return {
-    getSetting: fn,
-    getSecureSetting: fn,
-  };
-});
+const { createProviderClient } = vi.hoisted(() => ({ createProviderClient: vi.fn() }));
+vi.mock("./providers/registry", () => ({ createProviderClient }));
 
+const settings = new Map<string, string>();
+vi.mock("@/services/db/settings", () => ({
+  getSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
+  getSecureSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
+}));
+
+import { clearProviderClients, getActiveProvider, getProviderClient, isAiAvailable } from "./providerManager";
+import { notifyAiConfigChanged } from "./configEvents";
 import { createMockAiProvider } from "@/test/mocks";
+import type { AiAccount } from "./types";
 
-vi.mock("./providers/claudeProvider", () => ({
-  createClaudeProvider: vi.fn(() => createMockAiProvider("claude response")),
-  clearClaudeProvider: vi.fn(),
-}));
-
-vi.mock("./providers/openaiProvider", () => ({
-  createOpenAIProvider: vi.fn(() => createMockAiProvider("openai response")),
-  clearOpenAIProvider: vi.fn(),
-}));
-
-vi.mock("./providers/geminiProvider", () => ({
-  createGeminiProvider: vi.fn(() => createMockAiProvider("gemini response")),
-  clearGeminiProvider: vi.fn(),
-}));
-
-vi.mock("./providers/ollamaProvider", () => ({
-  createOllamaProvider: vi.fn(() => createMockAiProvider("ollama response")),
-  clearOllamaProvider: vi.fn(),
-}));
-
-vi.mock("./providers/copilotProvider", () => ({
-  createCopilotProvider: vi.fn(() => createMockAiProvider("copilot response")),
-  clearCopilotProvider: vi.fn(),
-}));
-
-import { getSetting } from "@/services/db/settings";
-import { createClaudeProvider, clearClaudeProvider } from "./providers/claudeProvider";
-import { createOpenAIProvider } from "./providers/openaiProvider";
-import { createGeminiProvider } from "./providers/geminiProvider";
-import { createOllamaProvider } from "./providers/ollamaProvider";
-import { createCopilotProvider } from "./providers/copilotProvider";
-import {
-  getActiveProvider,
-  getActiveProviderName,
-  isAiAvailable,
-  clearProviderClients,
-} from "./providerManager";
-
-const mockGetSetting = vi.mocked(getSetting);
+function account(id: string): AiAccount {
+  return { id, kind: "claude", label: id, baseUrl: null, secret: "k", meta: {}, createdAt: 0 };
+}
 
 describe("providerManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    settings.clear();
     clearProviderClients();
+    createProviderClient.mockImplementation(async () => createMockAiProvider());
   });
 
-  describe("getActiveProviderName", () => {
-    it("defaults to claude when ai_provider is not set", async () => {
-      mockGetSetting.mockResolvedValue(null);
-      expect(await getActiveProviderName()).toBe("claude");
-    });
+  it("keeps one client per account and model", async () => {
+    const a = await getProviderClient(account("a"), "m1");
+    const again = await getProviderClient(account("a"), "m1");
+    const otherModel = await getProviderClient(account("a"), "m2");
+    const otherAccount = await getProviderClient(account("b"), "m1");
 
-    it("returns openai when ai_provider is openai", async () => {
-      mockGetSetting.mockResolvedValue("openai");
-      expect(await getActiveProviderName()).toBe("openai");
-    });
-
-    it("returns gemini when ai_provider is gemini", async () => {
-      mockGetSetting.mockResolvedValue("gemini");
-      expect(await getActiveProviderName()).toBe("gemini");
-    });
-
-    it("returns ollama when ai_provider is ollama", async () => {
-      mockGetSetting.mockResolvedValue("ollama");
-      expect(await getActiveProviderName()).toBe("ollama");
-    });
-
-    it("returns copilot when ai_provider is copilot", async () => {
-      mockGetSetting.mockResolvedValue("copilot");
-      expect(await getActiveProviderName()).toBe("copilot");
-    });
-
-    it("defaults to claude for unknown provider value", async () => {
-      mockGetSetting.mockResolvedValue("unknown_provider");
-      expect(await getActiveProviderName()).toBe("claude");
-    });
+    expect(again).toBe(a);
+    expect(otherModel).not.toBe(a);
+    expect(otherAccount).not.toBe(a);
+    expect(createProviderClient).toHaveBeenCalledTimes(3);
   });
 
-  describe("getActiveProvider", () => {
-    it("creates claude provider with default model", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "claude";
-        if (key === "claude_api_key") return "sk-ant-test";
-        return null;
-      });
+  it("rebuilds clients after clearProviderClients and after a configuration change", async () => {
+    const first = await getProviderClient(account("a"), "m");
+    clearProviderClients();
+    const second = await getProviderClient(account("a"), "m");
+    notifyAiConfigChanged();
+    const third = await getProviderClient(account("a"), "m");
 
-      await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-haiku-5-5");
-    });
-
-    it("creates openai provider with default model", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "openai";
-        if (key === "openai_api_key") return "sk-test";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createOpenAIProvider).toHaveBeenCalledWith("sk-test", "gpt-6-luna");
-    });
-
-    it("creates gemini provider with default model", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "gemini";
-        if (key === "gemini_api_key") return "AItest";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createGeminiProvider).toHaveBeenCalledWith("AItest", "gemini-3.8-flash");
-    });
-
-    it("uses custom model from settings when configured", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "claude";
-        if (key === "claude_api_key") return "sk-ant-test";
-        if (key === "claude_model") return "claude-sonnet-5-6";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-sonnet-5-6");
-    });
-
-    it("falls back to the default when the saved model was retired", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "claude";
-        if (key === "claude_api_key") return "sk-ant-test";
-        if (key === "claude_model") return "claude-sonnet-4-20250514";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledWith("sk-ant-test", "claude-haiku-5-5");
-    });
-
-    it("invalidates cache when model changes", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "openai";
-        if (key === "openai_api_key") return "sk-test";
-        if (key === "openai_model") return "gpt-6-luna";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createOpenAIProvider).toHaveBeenCalledTimes(1);
-
-      // Change model
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "openai";
-        if (key === "openai_api_key") return "sk-test";
-        if (key === "openai_model") return "gpt-6.2-sol";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createOpenAIProvider).toHaveBeenCalledTimes(2);
-      expect(createOpenAIProvider).toHaveBeenLastCalledWith("sk-test", "gpt-6.2-sol");
-    });
-
-    it("creates copilot provider with default model", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "copilot";
-        if (key === "copilot_api_key") return "ghp_test123";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createCopilotProvider).toHaveBeenCalledWith("ghp_test123", "openai/gpt-4o-mini");
-    });
-
-    it("creates ollama provider with server url and model", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "ollama";
-        if (key === "ollama_server_url") return "http://localhost:11434";
-        if (key === "ollama_model") return "llama3.2";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createOllamaProvider).toHaveBeenCalledWith("http://localhost:11434", "llama3.2");
-    });
-
-    it("uses default ollama url and model when not configured", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "ollama";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createOllamaProvider).toHaveBeenCalledWith("http://localhost:11434", "llama3.2");
-    });
-
-    it("throws NOT_CONFIGURED when API key is missing", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "openai";
-        return null;
-      });
-
-      await expect(getActiveProvider()).rejects.toThrow("openai API key not configured");
-    });
-
-    it("caches provider and reuses on subsequent calls", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "claude";
-        if (key === "claude_api_key") return "sk-ant-test";
-        return null;
-      });
-
-      await getActiveProvider();
-      await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledTimes(1);
-    });
-
-    it("caches ollama provider and reuses on subsequent calls", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "ollama";
-        if (key === "ollama_server_url") return "http://localhost:11434";
-        if (key === "ollama_model") return "llama3.2";
-        return null;
-      });
-
-      await getActiveProvider();
-      await getActiveProvider();
-      expect(createOllamaProvider).toHaveBeenCalledTimes(1);
-    });
+    expect(second).not.toBe(first);
+    expect(third).not.toBe(second);
   });
 
-  describe("isAiAvailable", () => {
-    it("returns false when ai_enabled is false", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_enabled") return "false";
-        return null;
-      });
+  it("does not cache a client that failed to build", async () => {
+    createProviderClient.mockRejectedValueOnce(new Error("no factory"));
+    await expect(getProviderClient(account("a"), "m")).rejects.toThrow("no factory");
+    await expect(getProviderClient(account("a"), "m")).resolves.toBeDefined();
+  });
 
+  describe("single-provider settings (transitional)", () => {
+    it("serves the saved provider through the new clients", async () => {
+      settings.set("ai_provider", "openai");
+      settings.set("openai_api_key", "sk");
+      settings.set("openai_model", "gpt-6.2-sol");
+      const client = createMockAiProvider("risposta");
+      createProviderClient.mockResolvedValue(client);
+
+      const provider = await getActiveProvider();
+      const text = await provider.complete({ systemPrompt: "sys", userContent: "ciao", maxTokens: 10 });
+
+      expect(text).toBe("risposta");
+      expect(createProviderClient).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "openai", secret: "sk" }),
+        "gpt-6.2-sol",
+      );
+      expect(client.generate).toHaveBeenCalledWith({
+        system: "sys",
+        messages: [{ role: "user", content: "ciao" }],
+        maxTokens: 10,
+      });
+      expect(await provider.testConnection()).toBe(true);
+    });
+
+    it("treats the retired copilot provider as not configured", async () => {
+      settings.set("ai_provider", "copilot");
+      settings.set("copilot_api_key", "ghp");
+
+      await expect(getActiveProvider()).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
       expect(await isAiAvailable()).toBe(false);
     });
 
-    it("returns false when active provider API key is missing", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_enabled") return "true";
-        if (key === "ai_provider") return "openai";
-        // openai_api_key not set
-        return null;
-      });
-
+    it("is unavailable when the master switch is off", async () => {
+      settings.set("claude_api_key", "k");
+      expect(await isAiAvailable()).toBe(true);
+      settings.set("ai_enabled", "false");
       expect(await isAiAvailable()).toBe(false);
-    });
-
-    it("returns true when enabled and key exists", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_enabled") return "true";
-        if (key === "ai_provider") return "claude";
-        if (key === "claude_api_key") return "sk-ant-test";
-        return null;
-      });
-
-      expect(await isAiAvailable()).toBe(true);
-    });
-
-    it("returns true when ai_enabled is not set (defaults to enabled)", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return null;
-        if (key === "claude_api_key") return "sk-ant-test";
-        return null;
-      });
-
-      expect(await isAiAvailable()).toBe(true);
-    });
-
-    it("returns true for copilot when API key exists", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_enabled") return "true";
-        if (key === "ai_provider") return "copilot";
-        if (key === "copilot_api_key") return "ghp_test123";
-        return null;
-      });
-
-      expect(await isAiAvailable()).toBe(true);
-    });
-
-    it("returns true for ollama when server url is configured", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_enabled") return "true";
-        if (key === "ai_provider") return "ollama";
-        if (key === "ollama_server_url") return "http://localhost:11434";
-        return null;
-      });
-
-      expect(await isAiAvailable()).toBe(true);
-    });
-
-    it("returns false for ollama when server url is not configured", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_enabled") return "true";
-        if (key === "ai_provider") return "ollama";
-        return null;
-      });
-
-      expect(await isAiAvailable()).toBe(false);
-    });
-  });
-
-  describe("clearProviderClients", () => {
-    it("forces re-creation on next getActiveProvider call", async () => {
-      mockGetSetting.mockImplementation(async (key: string) => {
-        if (key === "ai_provider") return "claude";
-        if (key === "claude_api_key") return "sk-ant-test";
-        return null;
-      });
-
-      await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledTimes(1);
-
-      clearProviderClients();
-      expect(clearClaudeProvider).toHaveBeenCalled();
-
-      await getActiveProvider();
-      expect(createClaudeProvider).toHaveBeenCalledTimes(2);
     });
   });
 });

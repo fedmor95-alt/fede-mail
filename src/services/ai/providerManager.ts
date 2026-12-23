@@ -1,114 +1,93 @@
 import { getSetting, getSecureSetting } from "@/services/db/settings";
+import { onAiConfigChanged } from "./configEvents";
 import { AiError } from "./errors";
-import type { AiProvider, AiProviderClient } from "./types";
-import { MODEL_SETTINGS, resolveModel } from "./types";
+import { createProviderClient } from "./providers/registry";
+import type { AiAccount, AiProviderClient } from "./types";
+import { resolveModel } from "./types";
 
-// The provider SDKs (Anthropic, OpenAI, Google) weigh several hundred KB and
-// most sessions never touch AI: load each one only when it is first used.
-const clearers = new Set<() => void>();
+/** One client per account and model, built on first use. */
+const clients = new Map<string, Promise<AiProviderClient>>();
 
-async function loadProvider(name: AiProvider) {
-  switch (name) {
-    case "claude": {
-      const m = await import("./providers/claudeProvider");
-      clearers.add(m.clearClaudeProvider);
-      return m.createClaudeProvider;
-    }
-    case "openai": {
-      const m = await import("./providers/openaiProvider");
-      clearers.add(m.clearOpenAIProvider);
-      return m.createOpenAIProvider;
-    }
-    case "gemini": {
-      const m = await import("./providers/geminiProvider");
-      clearers.add(m.clearGeminiProvider);
-      return m.createGeminiProvider;
-    }
-    case "copilot": {
-      const m = await import("./providers/copilotProvider");
-      clearers.add(m.clearCopilotProvider);
-      return m.createCopilotProvider;
-    }
-    case "ollama": {
-      const m = await import("./providers/ollamaProvider");
-      clearers.add(m.clearOllamaProvider);
-      return m.createOllamaProvider;
-    }
+export function getProviderClient(account: AiAccount, model: string): Promise<AiProviderClient> {
+  const key = `${account.id}\u0000${model}`;
+  let client = clients.get(key);
+  if (!client) {
+    client = createProviderClient(account, model);
+    clients.set(key, client);
+    client.catch(() => {
+      if (clients.get(key) === client) clients.delete(key);
+    });
   }
+  return client;
 }
 
-const API_KEY_SETTINGS: Record<Exclude<AiProvider, "ollama">, string> = {
-  claude: "claude_api_key",
-  openai: "openai_api_key",
-  gemini: "gemini_api_key",
-  copilot: "copilot_api_key",
-};
+/** Forget every built client (they hold the key they were created with). */
+export function clearProviderClients(): void {
+  clients.clear();
+}
 
-let cachedProvider: { name: AiProvider; key: string; client: AiProviderClient } | null = null;
+onAiConfigChanged(clearProviderClients);
 
-export async function getActiveProviderName(): Promise<AiProvider> {
+// ---------------------------------------------------------------------------
+// Transitional: the single-provider settings, served through the new provider
+// layer until the features move to the router.
+// ---------------------------------------------------------------------------
+
+type LegacyProvider = "claude" | "openai" | "gemini" | "ollama";
+
+export interface LegacyCompletionRequest {
+  systemPrompt: string;
+  userContent: string;
+  maxTokens?: number;
+}
+
+export interface LegacyProviderClient {
+  complete(req: LegacyCompletionRequest): Promise<string>;
+  testConnection(): Promise<boolean>;
+}
+
+export async function getActiveProviderName(): Promise<LegacyProvider> {
   const setting = await getSetting("ai_provider");
-  if (setting === "openai" || setting === "gemini" || setting === "ollama" || setting === "copilot") return setting;
+  if (setting === "openai" || setting === "gemini" || setting === "ollama") return setting;
   return "claude";
 }
 
-export async function getActiveProvider(): Promise<AiProviderClient> {
-  const providerName = await getActiveProviderName();
-
-  if (providerName === "ollama") {
-    const serverUrl = (await getSetting("ollama_server_url")) ?? "http://localhost:11434";
-    const model = (await getSetting("ollama_model")) ?? "llama3.2";
-    const cacheKey = `${serverUrl}|${model}`;
-
-    if (cachedProvider && cachedProvider.name === "ollama" && cachedProvider.key === cacheKey) {
-      return cachedProvider.client;
-    }
-
-    const client = (await loadProvider("ollama"))(serverUrl, model);
-    cachedProvider = { name: "ollama", key: cacheKey, client };
-    return client;
+async function legacyAccount(name: LegacyProvider): Promise<{ account: AiAccount; model: string }> {
+  const base = { id: `legacy-${name}`, kind: name, label: name, meta: {}, createdAt: 0 };
+  if (name === "ollama") {
+    return {
+      account: { ...base, baseUrl: (await getSetting("ollama_server_url")) ?? "http://localhost:11434", secret: null },
+      model: (await getSetting("ollama_model")) ?? "llama3.2",
+    };
   }
+  return {
+    account: { ...base, baseUrl: null, secret: await getSecureSetting(`${name}_api_key`) },
+    model: resolveModel(name, await getSetting(`${name}_model`)),
+  };
+}
 
-  const keySetting = API_KEY_SETTINGS[providerName];
-  const apiKey = await getSecureSetting(keySetting);
-
-  if (!apiKey) {
-    throw new AiError("NOT_CONFIGURED", `${providerName} API key not configured`);
-  }
-
-  const model = resolveModel(providerName, await getSetting(MODEL_SETTINGS[providerName]));
-  const cacheKey = `${apiKey}|${model}`;
-
-  if (cachedProvider && cachedProvider.name === providerName && cachedProvider.key === cacheKey) {
-    return cachedProvider.client;
-  }
-
-  const client: AiProviderClient = (await loadProvider(providerName))(apiKey, model);
-
-  cachedProvider = { name: providerName, key: cacheKey, client };
-  return client;
+export async function getActiveProvider(): Promise<LegacyProviderClient> {
+  const { account, model } = await legacyAccount(await getActiveProviderName());
+  if (account.kind !== "ollama" && !account.secret) throw new AiError("NOT_CONFIGURED");
+  const client = await getProviderClient(account, model);
+  return {
+    complete: (req) =>
+      client.generate({
+        system: req.systemPrompt,
+        messages: [{ role: "user", content: req.userContent }],
+        maxTokens: req.maxTokens,
+      }),
+    testConnection: async () => (await client.check()).ok,
+  };
 }
 
 export async function isAiAvailable(): Promise<boolean> {
   try {
-    const enabled = await getSetting("ai_enabled");
-    if (enabled === "false") return false;
-    const providerName = await getActiveProviderName();
-
-    if (providerName === "ollama") {
-      const serverUrl = await getSetting("ollama_server_url");
-      return !!serverUrl;
-    }
-
-    const keySetting = API_KEY_SETTINGS[providerName];
-    const key = await getSecureSetting(keySetting);
-    return !!key;
+    if ((await getSetting("ai_enabled")) === "false") return false;
+    const name = await getActiveProviderName();
+    if (name === "ollama") return !!(await getSetting("ollama_server_url"));
+    return !!(await getSecureSetting(`${name}_api_key`));
   } catch {
     return false;
   }
-}
-
-export function clearProviderClients(): void {
-  cachedProvider = null;
-  for (const clear of clearers) clear();
 }
