@@ -191,7 +191,8 @@ export default function App() {
     };
   }, []);
 
-  // Tray "Esci": commit any delete/archive still in its undo window, then quit
+  // Tray "Esci" or closing the window: commit any delete/archive still in its
+  // undo window, then quit
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     import("@tauri-apps/api/event").then(({ listen }) => {

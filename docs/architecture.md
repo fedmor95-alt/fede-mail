@@ -131,7 +131,7 @@ The Rust layer (`src-tauri/src/`) handles system integration and performance-cri
 - **SMTP client** (`smtp/`) -- Email sending via `lettre`. Supports TLS/STARTTLS/plain. Parses RFC 2822 envelopes
 - **Splash screen** -- Shown during initialization, closed when ready
 - **Single instance** -- Prevents duplicate app windows, forwards deep link args
-- **Minimize to tray** -- Hides on close instead of quitting
+- **Close** -- Closing the main window quits the app (macOS: hides it; the Dock icon brings it back)
 - **Custom titlebar** -- Overlay on macOS, frameless on Windows/Linux
 - **Windows AUMID** -- Set for proper notification identity
 

@@ -284,11 +284,31 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Minimize to tray on close instead of quitting (main window only)
+            // Closing the main window quits the app: it does not linger in the
+            // tray. macOS keeps the platform habit instead (the window hides
+            // and the Dock icon brings it back).
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     let _ = window.hide();
                     api.prevent_close();
+
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let app = window.app_handle().clone();
+                        // Let the webview flush deferred deletes first; it
+                        // calls `quit_app` when done.
+                        match app.get_webview_window("main") {
+                            Some(webview) if webview.emit("tray-quit", ()).is_ok() => {
+                                // Safety net: quit anyway if the webview
+                                // never answers (it gives up after 4s).
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_secs(6));
+                                    app.exit(0);
+                                });
+                            }
+                            _ => app.exit(0),
+                        }
+                    }
                 }
             }
         })
