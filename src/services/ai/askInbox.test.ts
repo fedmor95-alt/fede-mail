@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-vi.mock("@/services/db/search", () => ({ searchMessages: vi.fn() }));
+vi.mock("./mailboxRetrieval", () => ({ retrieveForQuestion: vi.fn() }));
 vi.mock("./aiService", () => ({ askInbox: vi.fn() }));
 vi.mock("@/services/db/messages", () => ({ getMessagesByIds: vi.fn() }));
 vi.mock("@/services/messageBodies", () => ({ ensureBodies: vi.fn() }));
 
 import { askMyInbox } from "./askInbox";
-import { searchMessages, type SearchResult } from "@/services/db/search";
+import { retrieveForQuestion, type RetrievedThread } from "./mailboxRetrieval";
 import { getMessagesByIds, type DbMessage } from "@/services/db/messages";
 import { ensureBodies } from "@/services/messageBodies";
 import { askInbox } from "./aiService";
@@ -20,36 +20,42 @@ function sentExcerpts(call = 0): MailExcerpt[] {
   return vi.mocked(askInbox).mock.calls[call]![2] as MailExcerpt[];
 }
 
-function hit(overrides: Partial<SearchResult> = {}): SearchResult {
+function found(overrides: Partial<RetrievedThread> = {}): RetrievedThread {
   return {
-    message_id: "m7",
-    account_id: "acc1",
-    thread_id: "t7",
+    accountId: "acc1",
+    threadId: "t7",
+    messageId: "m7",
     subject: "Spedizione ordine",
-    from_name: "Corriere",
-    from_address: "info@corriere.example",
-    snippet: "La consegna è prevista il 12 marzo",
+    from: "Corriere <info@corriere.example>",
     date: new Date(2026, 2, 10).getTime(),
-    rank: 1,
+    excerpt: "La consegna è prevista il 12 marzo",
     ...overrides,
   };
 }
 
+function retrieves(threads: RetrievedThread[], usedQuery = "pacco") {
+  vi.mocked(retrieveForQuestion).mockResolvedValue({ threads, usedQuery });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(searchMessages).mockResolvedValue([hit()]);
+  retrieves([found()]);
   vi.mocked(askInbox).mockResolvedValue("Arriva il 12 marzo [m7].");
   vi.mocked(getMessagesByIds).mockResolvedValue([]);
   vi.mocked(ensureBodies).mockImplementation(async (messages: DbMessage[]) => messages);
 });
 
 describe("askMyInbox", () => {
-  it("searches with the words that matter, in Italian too", async () => {
-    await askMyInbox("Quando arriva il pacco di Amazon?", "acc1");
-    expect(searchMessages).toHaveBeenCalledWith("pacco Amazon", "acc1", 15);
+  it("looks the question up in the account's mail, with the interpretation of the question", async () => {
+    const controller = new AbortController();
+    await askMyInbox("Quando arriva il pacco di Amazon?", "acc1", { signal: controller.signal });
 
-    await askMyInbox("What did Anna say about the invoice?", "acc1");
-    expect(searchMessages).toHaveBeenLastCalledWith("Anna say invoice", "acc1", 15);
+    // The whole question: the retrieval picks its words and asks for its meaning.
+    expect(retrieveForQuestion).toHaveBeenCalledWith("Quando arriva il pacco di Amazon?", "acc1", {
+      signal: controller.signal,
+      limit: 15,
+      interpret: true,
+    });
   });
 
   it("gives the model the text of the matching messages and returns its answer with the sources", async () => {
@@ -66,7 +72,20 @@ describe("askMyInbox", () => {
 
     const result = await askMyInbox("Qual è il codice per il ritiro?", "acc1");
 
-    expect(result).toEqual({ answer: "Arriva il 12 marzo [m7].", sourceMessages: [hit()], aiGenerated: true });
+    expect(result).toEqual({
+      answer: "Arriva il 12 marzo [m7].",
+      sourceMessages: [
+        {
+          messageId: "m7",
+          accountId: "acc1",
+          threadId: "t7",
+          subject: "Spedizione ordine",
+          from: "Corriere <info@corriere.example>",
+          date: new Date(2026, 2, 10).getTime(),
+        },
+      ],
+      aiGenerated: true,
+    });
     const [question, accountId] = vi.mocked(askInbox).mock.calls[0]!;
     expect(question).toBe("Qual è il codice per il ritiro?");
     expect(accountId).toBe("acc1");
@@ -88,7 +107,7 @@ describe("askMyInbox", () => {
     expect(sentExcerpts()[0]?.text).toBe("Il codice è 4471.");
   });
 
-  it("falls back to the preview when a message's text cannot be had", async () => {
+  it("falls back to the excerpt of the search when a message's text cannot be had", async () => {
     // Not in the database any more.
     await askMyInbox("pacco", "acc1");
     expect(sentExcerpts(0)).toEqual([{ header: HEADER, text: "La consegna è prevista il 12 marzo" }]);
@@ -99,37 +118,46 @@ describe("askMyInbox", () => {
     expect(sentExcerpts(1)).toEqual([{ header: HEADER, text: "La consegna è prevista il 12 marzo" }]);
   });
 
-  it("keeps the search order and reads each account's messages from that account", async () => {
-    vi.mocked(searchMessages).mockResolvedValue([
-      hit(),
-      hit({ message_id: "m8", account_id: "acc2", from_name: null, subject: null, snippet: null }),
-      hit({ message_id: "m9" }),
+  it("keeps the order of the retrieval and reads each account's messages from that account", async () => {
+    retrieves([
+      found(),
+      found({ messageId: "m8", threadId: "t8", accountId: "acc2", from: "", subject: "", excerpt: "" }),
+      found({ messageId: "m9", threadId: "t9" }),
     ]);
     vi.mocked(getMessagesByIds).mockImplementation(async (accountId: string, ids: string[]) =>
       ids.map((id) => createMockDbMessage({ id, account_id: accountId, body_text: `testo di ${id} in ${accountId}` })),
     );
 
-    await askMyInbox("pacco", "acc1");
+    const result = await askMyInbox("pacco", "acc1");
 
     expect(getMessagesByIds).toHaveBeenCalledWith("acc1", ["m7", "m9"]);
     expect(getMessagesByIds).toHaveBeenCalledWith("acc2", ["m8"]);
     const excerpts = sentExcerpts();
     expect(excerpts.map((e) => e.text)).toEqual(["testo di m7 in acc1", "testo di m8 in acc2", "testo di m9 in acc1"]);
-    expect(excerpts[1]?.header).toContain("From: info@corriere.example\n");
+    expect(excerpts[1]?.header).toContain("From: unknown\n");
     expect(excerpts[1]?.header).toContain("Subject: (no subject)");
+    expect(result.sourceMessages.map((s) => `${s.accountId}/${s.threadId}/${s.messageId}`)).toEqual([
+      "acc1/t7/m7",
+      "acc2/t8/m8",
+      "acc1/t9/m9",
+    ]);
   });
 
   it("answers in Italian, without a model, when the question has no usable words", async () => {
+    retrieves([], "");
+
     const result = await askMyInbox("che cosa?", "acc1");
 
-    expect(result.answer).toBe("Non ho capito la domanda. Prova a scriverla in un altro modo.");
-    expect(result.aiGenerated).toBe(false);
-    expect(searchMessages).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      answer: "Non ho capito la domanda. Prova a scriverla in un altro modo.",
+      sourceMessages: [],
+      aiGenerated: false,
+    });
     expect(askInbox).not.toHaveBeenCalled();
   });
 
   it("answers in Italian, without a model, when no mail matches", async () => {
-    vi.mocked(searchMessages).mockResolvedValue([]);
+    retrieves([], "fattura idraulico");
 
     const result = await askMyInbox("fattura idraulico", "acc1");
 
@@ -148,5 +176,8 @@ describe("askMyInbox", () => {
 
     vi.mocked(askInbox).mockRejectedValue(new AiError("RATE_LIMITED"));
     await expect(askMyInbox("pacco", "acc1")).rejects.toMatchObject({ code: "RATE_LIMITED" });
+
+    vi.mocked(retrieveForQuestion).mockRejectedValue(new AiError("ABORTED"));
+    await expect(askMyInbox("pacco", "acc1")).rejects.toMatchObject({ code: "ABORTED" });
   });
 });
