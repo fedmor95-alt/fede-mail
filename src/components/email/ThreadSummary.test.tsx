@@ -1,20 +1,18 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-const { settings } = vi.hoisted(() => ({ settings: new Map<string, string>() }));
-
-vi.mock("@/services/ai/router", () => ({ isAiAvailable: vi.fn() }));
-vi.mock("@/services/ai/aiService", () => ({ summarizeThread: vi.fn() }));
-vi.mock("@/services/db/settings", () => ({
-  getSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
+vi.mock("@/services/ai/features", () => ({
+  isAiFeatureUsable: vi.fn(),
+  onAiFeaturesChanged: () => () => {},
 }));
+vi.mock("@/services/ai/aiService", () => ({ summarizeThread: vi.fn() }));
 vi.mock("@/services/db/aiResults", () => ({
   deleteAiResult: vi.fn(),
   threadFingerprint: (messages: { id: string }[]) => `m${messages.length}:${messages[messages.length - 1]?.id ?? ""}`,
 }));
 
 import { ThreadSummary } from "./ThreadSummary";
-import { isAiAvailable } from "@/services/ai/router";
+import { isAiFeatureUsable } from "@/services/ai/features";
 import { summarizeThread } from "@/services/ai/aiService";
 import { deleteAiResult } from "@/services/db/aiResults";
 import { AiError } from "@/services/ai/errors";
@@ -24,8 +22,7 @@ const two = [createMockDbMessage({ id: "m1" }), createMockDbMessage({ id: "m2" }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  settings.clear();
-  vi.mocked(isAiAvailable).mockResolvedValue(true);
+  vi.mocked(isAiFeatureUsable).mockResolvedValue(true);
   vi.mocked(summarizeThread).mockResolvedValue("Anna propone giovedì, Mario conferma.");
 });
 
@@ -37,23 +34,17 @@ describe("ThreadSummary", () => {
     expect(screen.getByTitle("Generato dall'AI: può contenere errori")).toBeInTheDocument();
   });
 
-  it("stays hidden for a single message, when AI is not available, or when the feature is off", async () => {
+  it("stays hidden for a single message, or when the feature is off or has no account", async () => {
     const { container, unmount } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={[two[0]!]} />);
     await act(async () => {});
     expect(container).toBeEmptyDOMElement();
     unmount();
 
-    vi.mocked(isAiAvailable).mockResolvedValue(false);
-    const unavailable = render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
-    await act(async () => {});
-    expect(unavailable.container).toBeEmptyDOMElement();
-    unavailable.unmount();
-
-    vi.mocked(isAiAvailable).mockResolvedValue(true);
-    settings.set("ai_auto_summarize", "false");
+    vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
     const off = render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
     await act(async () => {});
     expect(off.container).toBeEmptyDOMElement();
+    expect(isAiFeatureUsable).toHaveBeenCalledWith("thread_summary");
     expect(summarizeThread).not.toHaveBeenCalled();
   });
 

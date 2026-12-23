@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
-vi.mock("@/services/ai/router", () => ({ isAiAvailable: vi.fn() }));
+vi.mock("@/services/ai/features", () => ({
+  isAiFeatureUsable: vi.fn(),
+  onAiFeaturesChanged: () => () => {},
+}));
 vi.mock("@/services/ai/aiService", () => ({ generateSmartReplies: vi.fn() }));
 vi.mock("@/services/db/aiResults", () => ({
   deleteAiResult: vi.fn(),
@@ -9,7 +12,7 @@ vi.mock("@/services/db/aiResults", () => ({
 }));
 
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
-import { isAiAvailable } from "@/services/ai/router";
+import { isAiFeatureUsable } from "@/services/ai/features";
 import { generateSmartReplies } from "@/services/ai/aiService";
 import { AiError } from "@/services/ai/errors";
 import { useComposerStore } from "@/stores/composerStore";
@@ -21,7 +24,7 @@ const messages = [
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(isAiAvailable).mockResolvedValue(true);
+  vi.mocked(isAiFeatureUsable).mockResolvedValue(true);
   vi.mocked(generateSmartReplies).mockResolvedValue(["Confermo.", "Va bene <b>così</b> & grazie"]);
   useComposerStore.getState().closeComposer();
 });
@@ -47,16 +50,17 @@ describe("SmartReplySuggestions", () => {
     expect(composer.bodyHtml).toBe("<p>Va bene &lt;b&gt;così&lt;/b&gt; &amp; grazie</p>");
   });
 
-  it("asks nothing for a no-reply sender or when AI is not available", async () => {
+  it("asks nothing for a no-reply sender, or when the feature is off or has no account", async () => {
     const noReply = render(<SmartReplySuggestions threadId="t1" accountId="acc1" messages={messages} noReply />);
     await act(async () => {});
     expect(noReply.container).toBeEmptyDOMElement();
     noReply.unmount();
 
-    vi.mocked(isAiAvailable).mockResolvedValue(false);
+    vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
     const unavailable = render(<SmartReplySuggestions threadId="t1" accountId="acc1" messages={messages} />);
     await act(async () => {});
     expect(unavailable.container).toBeEmptyDOMElement();
+    expect(isAiFeatureUsable).toHaveBeenCalledWith("smart_replies");
     expect(generateSmartReplies).not.toHaveBeenCalled();
   });
 

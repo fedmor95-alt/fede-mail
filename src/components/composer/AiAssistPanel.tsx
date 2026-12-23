@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import type { Editor } from "@tiptap/react";
 import { Wand2, ArrowDown, Briefcase } from "lucide-react";
-import { isAiAvailable } from "@/services/ai/router";
 import {
   composeFromPrompt,
   generateReply,
@@ -12,6 +11,7 @@ import { aiErrorMessage, AiError } from "@/services/ai/errors";
 import { loadThreadMessagesForAi } from "@/services/ai/context";
 import { useComposerStore } from "@/stores/composerStore";
 import { AiMark } from "@/components/ui/AiMark";
+import { useAiFeature } from "@/hooks/useAiFeature";
 import type { DbMessage } from "@/services/db/messages";
 
 interface AiAssistPanelProps {
@@ -28,19 +28,13 @@ export function AiAssistPanel({ editor, isReplyMode, threadMessages, accountId, 
   const [prompt, setPrompt] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const available = useAiFeature("inline_writing");
   const setBodyHtml = useComposerStore((s) => s.setBodyHtml);
   const requestRef = useRef<AbortController | null>(null);
-
-  // Check availability on mount
-  useEffect(() => {
-    isAiAvailable().then(setAvailable).catch(() => setAvailable(false));
-  }, []);
 
   // Closing the panel stops a request that is still running.
   useEffect(() => () => requestRef.current?.abort(), []);
 
-  if (available === null) return null;
   if (!available) return null;
 
   const canReply = !!threadMessages?.length || (!!accountId && !!threadId);

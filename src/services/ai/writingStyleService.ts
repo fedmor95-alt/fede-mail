@@ -6,10 +6,10 @@ import {
 } from "@/services/db/writingStyleProfiles";
 import { getRecentSentMessages, type DbMessage } from "@/services/db/messages";
 import { getAccount } from "@/services/db/accounts";
-import { getSetting } from "@/services/db/settings";
 import { asEmailHtml, type AiCallOptions } from "./aiService";
 import { buildThreadContext, fitLines, fitText, messageOwnText, roomFor, wrapEmailContent } from "./context";
-import { isAiAvailable, runAi } from "./router";
+import { isAiFeatureEnabled, isAiFeatureUsable } from "./features";
+import { runAi } from "./router";
 import { WRITING_STYLE_ANALYSIS_PROMPT, AUTO_DRAFT_REPLY_PROMPT } from "./prompts";
 
 const SAMPLE_CHARS = 1000;
@@ -43,14 +43,12 @@ export async function analyzeWritingStyle(samples: DbMessage[]): Promise<string>
  * Get existing style profile or create one by analyzing recent sent emails.
  */
 export async function getOrCreateStyleProfile(accountId: string): Promise<string | null> {
-  const styleEnabled = await getSetting("ai_writing_style_enabled");
-  if (styleEnabled === "false") return null;
-
   // Check for cached profile
   const existing = await getWritingStyleProfile(accountId);
-  if (existing) return existing.profile_text;
+  if (existing) return (await isAiFeatureEnabled("writing_style")) ? existing.profile_text : null;
 
-  if (!(await isAiAvailable("background"))) return null;
+  // The switch is on and an account is enabled for automatic jobs.
+  if (!(await isAiFeatureUsable("writing_style"))) return null;
 
   // Get account email for matching sent messages
   const account = await getAccount(accountId);
@@ -141,7 +139,5 @@ export async function regenerateAutoDraft(
  * is enabled for automatic jobs. Asks nothing of any model.
  */
 export async function isAutoDraftEnabled(): Promise<boolean> {
-  const enabled = await getSetting("ai_auto_draft_enabled");
-  if (enabled === "false") return false;
-  return isAiAvailable("background");
+  return isAiFeatureUsable("auto_draft");
 }

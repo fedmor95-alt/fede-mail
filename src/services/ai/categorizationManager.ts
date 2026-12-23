@@ -1,7 +1,6 @@
-import { isAiAvailable } from "./router";
+import { isAiFeatureUsable } from "./features";
 import { categorizeThreads } from "./aiService";
 import { AiError } from "./errors";
-import { getSetting } from "@/services/db/settings";
 import {
   getRecentRuleCategorizedThreadIds,
   setThreadCategoriesBatch,
@@ -9,11 +8,8 @@ import {
 
 export async function categorizeNewThreads(accountId: string): Promise<void> {
   try {
-    const autoCat = await getSetting("ai_auto_categorize");
-    if (autoCat === "false") return;
-
-    // An automatic job: it needs an account in the background line.
-    if (!(await isAiAvailable("background"))) return;
+    // The switch is on and an account is enabled for automatic jobs.
+    if (!(await isAiFeatureUsable("auto_categorize"))) return;
 
     // Get recently rule-categorized inbox threads (AI refines, not replaces)
     const threads = await getRecentRuleCategorizedThreadIds(accountId, 20);

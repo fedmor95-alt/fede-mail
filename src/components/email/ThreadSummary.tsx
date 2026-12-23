@@ -1,10 +1,9 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
-import { isAiAvailable } from "@/services/ai/router";
 import { summarizeThread } from "@/services/ai/aiService";
 import { aiErrorMessage, AiError } from "@/services/ai/errors";
 import { deleteAiResult, threadFingerprint } from "@/services/db/aiResults";
-import { getSetting } from "@/services/db/settings";
+import { useAiFeature } from "@/hooks/useAiFeature";
 import { AiMark } from "@/components/ui/AiMark";
 import type { DbMessage } from "@/services/db/messages";
 
@@ -19,18 +18,8 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const [available, setAvailable] = useState(false);
-  const checkedRef = useRef(false);
+  const available = useAiFeature("thread_summary");
   const requestRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (checkedRef.current) return;
-    checkedRef.current = true;
-    if (messages.length < 2) return;
-    Promise.all([isAiAvailable(), getSetting("ai_auto_summarize")])
-      .then(([ready, enabled]) => setAvailable(ready && enabled !== "false"))
-      .catch(() => setAvailable(false));
-  }, [messages.length]);
 
   // Leaving the thread stops a summary that is still being written.
   useEffect(() => () => requestRef.current?.abort(), []);

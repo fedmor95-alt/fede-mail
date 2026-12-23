@@ -1,12 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { RefreshCw } from "lucide-react";
-import { isAiAvailable } from "@/services/ai/router";
 import { generateSmartReplies } from "@/services/ai/aiService";
 import { aiErrorMessage, AiError } from "@/services/ai/errors";
 import { deleteAiResult, threadFingerprint } from "@/services/db/aiResults";
 import { useComposerStore } from "@/stores/composerStore";
 import { escapeHtml } from "@/utils/sanitize";
 import { AiMark } from "@/components/ui/AiMark";
+import { useAiFeature } from "@/hooks/useAiFeature";
 import type { DbMessage } from "@/services/db/messages";
 
 interface SmartReplySuggestionsProps {
@@ -20,16 +20,9 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
   const [replies, setReplies] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [available, setAvailable] = useState(false);
-  const checkedRef = useRef(false);
+  const available = useAiFeature("smart_replies");
   const requestRef = useRef<AbortController | null>(null);
   const openComposer = useComposerStore((s) => s.openComposer);
-
-  useEffect(() => {
-    if (checkedRef.current) return;
-    checkedRef.current = true;
-    isAiAvailable().then(setAvailable).catch(() => setAvailable(false));
-  }, []);
 
   useEffect(() => () => requestRef.current?.abort(), []);
 
