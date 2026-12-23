@@ -384,8 +384,7 @@ describe("router over real HTTP", () => {
 
     const result = await runAiJson(task, request, (value) => {
       const replies = (value as { risposte?: unknown }).risposte;
-      if (!Array.isArray(replies)) throw new Error("not a list");
-      return replies as string[];
+      return Array.isArray(replies) ? (replies as string[]) : null;
     });
 
     expect(result.value).toEqual(["Sì", "No"]);

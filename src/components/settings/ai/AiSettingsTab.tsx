@@ -4,7 +4,12 @@ import { useAiFeature } from "@/hooks/useAiFeature";
 import { onAiConfigChanged } from "@/services/ai/configEvents";
 import { aiErrorMessage } from "@/services/ai/errors";
 import { readLine, writeLine, type AiLineStep } from "@/services/ai/line";
-import { getBackgroundBudget, setBackgroundDailyCap } from "@/services/ai/router";
+import {
+  getBackgroundBudget,
+  getLineStatus,
+  setBackgroundDailyCap,
+  type AiLineStepStatus,
+} from "@/services/ai/router";
 import type { AiAccount, AiTier } from "@/services/ai/types";
 import { listAiAccounts } from "@/services/db/aiAccounts";
 import { useAccountStore } from "@/stores/accountStore";
@@ -19,19 +24,23 @@ type Lines = Record<AiTier, AiLineStep[]>;
 export function AiSettingsTab() {
   const [accounts, setAccounts] = useState<AiAccount[] | null>(null);
   const [lines, setLines] = useState<Lines>({ interactive: [], background: [] });
+  const [status, setStatus] = useState<Record<AiTier, AiLineStepStatus[]>>({ interactive: [], background: [] });
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
 
   const reload = useCallback(async () => {
     try {
-      const [list, interactive, background] = await Promise.all([
+      const [list, interactive, background, interactiveStatus, backgroundStatus] = await Promise.all([
         listAiAccounts(),
         readLine("interactive"),
         readLine("background"),
+        getLineStatus("interactive"),
+        getLineStatus("background"),
       ]);
       if (!mounted.current) return;
       setAccounts(list);
       setLines({ interactive, background });
+      setStatus({ interactive: interactiveStatus, background: backgroundStatus });
     } catch {
       if (mounted.current) setError("Non sono riuscito a leggere le impostazioni AI.");
     }
@@ -77,6 +86,7 @@ export function AiSettingsTab() {
           tier="interactive"
           accounts={accounts}
           steps={lines.interactive}
+          status={status.interactive}
           onChange={(steps) => void saveLine("interactive", steps)}
         />
       </Section>
@@ -89,6 +99,7 @@ export function AiSettingsTab() {
           tier="background"
           accounts={accounts}
           steps={lines.background}
+          status={status.background}
           onChange={(steps) => void saveLine("background", steps)}
         />
         {accounts.length > 0 && <BackgroundCapRow />}

@@ -138,6 +138,13 @@ describe("AiLineEditor", () => {
     expect(onChange).toHaveBeenCalledWith([{ accountId: "o1", model: "qwen3:8b" }]);
   });
 
+  it("warns about a step without a model", () => {
+    render(
+      <AiLineEditor tier="interactive" accounts={[ollama]} steps={[{ accountId: "o1", model: "" }]} onChange={vi.fn()} />,
+    );
+    expect(screen.getByText("Scegli un modello: senza, questo passo viene saltato.")).toBeInTheDocument();
+  });
+
   it("asks for an account first when there is none", () => {
     render(<AiLineEditor tier="interactive" accounts={[]} steps={[]} onChange={vi.fn()} />);
     expect(screen.getByText("Aggiungi prima un account.")).toBeInTheDocument();

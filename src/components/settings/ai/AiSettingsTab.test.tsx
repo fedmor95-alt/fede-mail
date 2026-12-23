@@ -25,6 +25,7 @@ vi.mock("@/services/ai/line", () => ({
 }));
 vi.mock("@/services/ai/router", () => ({
   isAiAvailable: vi.fn().mockResolvedValue(true),
+  getLineStatus: vi.fn(async () => []),
   getBackgroundBudget: vi.fn(async () => ({ used: 12, cap: state.cap, remaining: state.cap - 12 })),
   setBackgroundDailyCap: vi.fn(async (cap: number) => {
     state.cap = cap;
@@ -45,7 +46,7 @@ vi.mock("./modelOptions", async () => {
 import { AiSettingsTab } from "./AiSettingsTab";
 import { notifyAiConfigChanged } from "@/services/ai/configEvents";
 import { writeLine } from "@/services/ai/line";
-import { setBackgroundDailyCap } from "@/services/ai/router";
+import { getLineStatus, setBackgroundDailyCap } from "@/services/ai/router";
 import { createMockAiAccount as aiAccount } from "@/test/mocks";
 
 const claude = aiAccount();
@@ -134,6 +135,35 @@ describe("AiSettingsTab", () => {
     fireEvent.blur(cap);
     await waitFor(() => expect(cap).toHaveValue(150));
     expect(setBackgroundDailyCap).toHaveBeenCalledTimes(1);
+  });
+
+  it("says which step the router is skipping, and why", async () => {
+    state.accounts = [claude, gemini];
+    state.lines.interactive = [
+      { accountId: "a1", model: "claude-haiku-5-5" },
+      { accountId: "g1", model: "gemini-3.8-flash" },
+    ];
+    vi.mocked(getLineStatus).mockImplementation(async (tier) =>
+      tier === "interactive"
+        ? [
+            {
+              accountId: "a1",
+              label: "Claude",
+              kind: "claude",
+              model: "claude-haiku-5-5",
+              problem: null,
+              cooldown: { code: "AUTH_ERROR", until: Date.now() + 60_000 },
+            },
+            { accountId: "g1", label: "Gemini", kind: "gemini", model: "gemini-3.8-flash", problem: null, cooldown: null },
+          ]
+        : [],
+    );
+    render(<AiSettingsTab />);
+
+    expect(
+      await screen.findByText("In pausa per poco dopo un errore: La chiave non è valida o è scaduta."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/In pausa/)).toHaveLength(1);
   });
 
   it("follows changes made elsewhere", async () => {
