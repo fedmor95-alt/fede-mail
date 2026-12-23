@@ -815,6 +815,36 @@ const MIGRATIONS = [
       ALTER TABLE contacts ADD COLUMN source TEXT NOT NULL DEFAULT 'local';
     `,
   },
+  {
+    version: 29,
+    // ai_accounts.secret is encrypted in JS before it is written.
+    // ai_results.account_id is the mail account; a row is valid only while
+    // the caller's fingerprint of the thread matches the stored one.
+    description: "AI accounts and AI results keyed by thread fingerprint",
+    sql: `
+      CREATE TABLE IF NOT EXISTS ai_accounts (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        base_url TEXT,
+        secret TEXT,
+        meta TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS ai_results (
+        account_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL DEFAULT '',
+        fingerprint TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        model TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, thread_id, kind, key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_results_kind ON ai_results(account_id, kind, created_at);
+    `,
+  },
 ];
 
 /**

@@ -1,5 +1,26 @@
 export type AiProvider = "claude" | "openai" | "gemini" | "ollama" | "copilot";
 
+export type AiAccountKind = "claude" | "openai" | "gemini" | "ollama" | "openai_compatible" | "chatgpt";
+
+/** Free-form settings of an account; each kind reads the keys it knows. */
+export interface AiAccountMeta {
+  /** Overrides the input budget (characters) the router gives to this account. */
+  maxInputChars?: number;
+  [key: string]: unknown;
+}
+
+export interface AiAccount {
+  id: string;
+  kind: AiAccountKind;
+  label: string;
+  baseUrl: string | null;
+  /** Decrypted: an API key, or a JSON document with OAuth tokens for `chatgpt`. */
+  secret: string | null;
+  meta: AiAccountMeta;
+  /** Milliseconds since the epoch. */
+  createdAt: number;
+}
+
 export interface AiCompletionRequest {
   systemPrompt: string;
   userContent: string;
