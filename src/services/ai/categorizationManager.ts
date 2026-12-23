@@ -1,5 +1,6 @@
-import { isAiAvailable } from "./providerManager";
+import { isAiAvailable } from "./router";
 import { categorizeThreads } from "./aiService";
+import { AiError } from "./errors";
 import { getSetting } from "@/services/db/settings";
 import {
   getRecentRuleCategorizedThreadIds,
@@ -8,18 +9,16 @@ import {
 
 export async function categorizeNewThreads(accountId: string): Promise<void> {
   try {
-    // Check if AI and auto-categorize are enabled
-    const aiAvail = await isAiAvailable();
-    if (!aiAvail) return;
-
     const autoCat = await getSetting("ai_auto_categorize");
     if (autoCat === "false") return;
+
+    // An automatic job: it needs an account in the background line.
+    if (!(await isAiAvailable("background"))) return;
 
     // Get recently rule-categorized inbox threads (AI refines, not replaces)
     const threads = await getRecentRuleCategorizedThreadIds(accountId, 20);
     if (threads.length === 0) return;
 
-    // Categorize via AI (refines rule-based results)
     const categories = await categorizeThreads(
       threads.map((t) => ({
         id: t.id,
@@ -34,7 +33,8 @@ export async function categorizeNewThreads(accountId: string): Promise<void> {
     // Store results (setThreadCategoriesBatch respects manual overrides)
     await setThreadCategoriesBatch(accountId, categories);
   } catch (err) {
-    // Non-blocking — log and continue
-    console.error("Auto-categorization failed:", err);
+    // Non-blocking. Reaching the day's limit is expected, not an error.
+    if (err instanceof AiError && err.code === "QUOTA_EXCEEDED") return;
+    console.error("Auto-categorization failed:", err instanceof AiError ? err.code : err);
   }
 }

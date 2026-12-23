@@ -1,8 +1,11 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { Sparkles, ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
-import { isAiAvailable } from "@/services/ai/providerManager";
+import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
+import { isAiAvailable } from "@/services/ai/router";
 import { summarizeThread } from "@/services/ai/aiService";
-import { deleteAiCache } from "@/services/db/aiCache";
+import { aiErrorMessage, AiError } from "@/services/ai/errors";
+import { deleteAiResult, threadFingerprint } from "@/services/db/aiResults";
+import { getSetting } from "@/services/db/settings";
+import { AiMark } from "@/components/ui/AiMark";
 import type { DbMessage } from "@/services/db/messages";
 
 interface ThreadSummaryProps {
@@ -14,53 +17,65 @@ interface ThreadSummaryProps {
 export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryProps) {
   const [summary, setSummary] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [available, setAvailable] = useState(false);
   const checkedRef = useRef(false);
+  const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (checkedRef.current) return;
     checkedRef.current = true;
     if (messages.length < 2) return;
-    isAiAvailable().then(setAvailable);
+    Promise.all([isAiAvailable(), getSetting("ai_auto_summarize")])
+      .then(([ready, enabled]) => setAvailable(ready && enabled !== "false"))
+      .catch(() => setAvailable(false));
   }, [messages.length]);
 
-  const loadingRef = useRef(false);
+  // Leaving the thread stops a summary that is still being written.
+  useEffect(() => () => requestRef.current?.abort(), []);
+
   const loadSummary = useCallback(async () => {
-    if (loadingRef.current) return;
-    loadingRef.current = true;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
+    setError(null);
     try {
-      const result = await summarizeThread(threadId, accountId, messages);
-      setSummary(result);
+      const result = await summarizeThread(threadId, accountId, messages, {
+        signal: controller.signal,
+        onDelta: (delta) => setSummary((current) => (current ?? "") + delta),
+        onRestart: () => setSummary(null),
+      });
+      if (!controller.signal.aborted) setSummary(result);
     } catch (err) {
-      console.error("Failed to summarize thread:", err);
+      if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
       setSummary(null);
+      setError(aiErrorMessage(err));
     } finally {
-      loadingRef.current = false;
-      setLoading(false);
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setLoading(false);
+      }
     }
   }, [threadId, accountId, messages]);
 
-  // Auto-load summary when available
+  // Load when available, and again when a new message arrives in the thread
+  // (the saved summary no longer matches it).
+  const version = `${threadId}:${threadFingerprint(messages)}`;
+  const loadedVersionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!available || messages.length < 2 || summary !== null || loadingRef.current) return;
-    loadSummary();
-  }, [available, messages.length, summary, loadSummary]);
+    if (!available || messages.length < 2 || loadedVersionRef.current === version) return;
+    loadedVersionRef.current = version;
+    setSummary(null);
+    void loadSummary();
+  }, [available, messages.length, version, loadSummary]);
 
   const handleRefresh = useCallback(async () => {
-    await deleteAiCache(accountId, threadId, "summary");
+    await deleteAiResult(accountId, threadId, "summary");
     setSummary(null);
-    setLoading(true);
-    try {
-      const result = await summarizeThread(threadId, accountId, messages);
-      setSummary(result);
-    } catch (err) {
-      console.error("Failed to refresh summary:", err);
-    } finally {
-      setLoading(false);
-    }
-  }, [threadId, accountId, messages]);
+    await loadSummary();
+  }, [accountId, threadId, loadSummary]);
 
   if (!available || messages.length < 2) return null;
 
@@ -70,18 +85,18 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
         onClick={() => setCollapsed(!collapsed)}
         className="flex items-center gap-2 w-full text-left"
       >
-        <Sparkles size={14} className="text-accent shrink-0" />
-        <span className="text-xs font-medium text-accent flex-1">Riepilogo IA</span>
-        {summary && (
+        <AiMark />
+        <span className="text-xs font-medium text-accent flex-1">Riepilogo</span>
+        {(summary || error) && !loading && (
           <span
             role="button"
             tabIndex={0}
-            onClick={(e) => { e.stopPropagation(); handleRefresh(); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); handleRefresh(); } }}
+            onClick={(e) => { e.stopPropagation(); void handleRefresh(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); void handleRefresh(); } }}
             className="p-0.5 text-text-tertiary hover:text-accent transition-colors cursor-pointer"
-            title="Aggiorna riepilogo"
+            title={error ? "Riprova" : "Aggiorna riepilogo"}
           >
-            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+            <RefreshCw size={12} />
           </span>
         )}
         {collapsed ? <ChevronDown size={14} className="text-text-tertiary" /> : <ChevronUp size={14} className="text-text-tertiary" />}
@@ -94,7 +109,8 @@ export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryPr
               <span className="text-xs">Generazione riepilogo...</span>
             </div>
           )}
-          {summary && <p className="text-xs leading-relaxed">{summary}</p>}
+          {summary && <p className="text-xs leading-relaxed whitespace-pre-wrap">{summary}</p>}
+          {error && !summary && <p className="text-xs text-text-tertiary">{error}</p>}
         </div>
       )}
     </div>

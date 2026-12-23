@@ -1,5 +1,7 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { extractTask } from "./taskExtraction";
-import type { DbMessage } from "@/services/db/messages";
+import { AiError } from "./errors";
+import { createMockDbMessage } from "@/test/mocks";
 
 vi.mock("./aiService", () => ({
   extractTaskFromThread: vi.fn(),
@@ -7,84 +9,80 @@ vi.mock("./aiService", () => ({
 
 const { extractTaskFromThread } = await import("./aiService");
 
-function makeMessage(overrides: Partial<DbMessage> = {}): DbMessage {
-  return {
-    id: "msg1",
-    account_id: "acc1",
-    thread_id: "t1",
-    from_address: "sender@example.com",
-    from_name: "Sender",
-    to_addresses: "user@example.com",
-    cc_addresses: null,
-    bcc_addresses: null,
-    reply_to: null,
-    subject: "Meeting follow-up",
-    snippet: "Please review the attached",
-    date: Date.now(),
-    is_read: 1,
-    is_starred: 0,
-    body_html: null,
-    body_text: "Please review the attached document by Friday.",
-    body_cached: 1,
-    raw_size: null,
-    internal_date: null,
-    list_unsubscribe: null,
-    list_unsubscribe_post: null,
-    auth_results: null,
-    message_id_header: null,
-    references_header: null,
-    in_reply_to_header: null,
-    imap_uid: null,
-    imap_folder: null,
-    ...overrides,
-  };
-}
+const messages = [createMockDbMessage({ subject: "Preventivo impianto" })];
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe("taskExtraction", () => {
-  it("parses valid JSON response", async () => {
+  it("parses a valid answer", async () => {
     vi.mocked(extractTaskFromThread).mockResolvedValue(
-      '{"title": "Review document", "description": "Review the attached doc", "dueDate": 1735689600, "priority": "high"}',
+      '{"title": " Inviare il preventivo ", "description": "Entro venerdì", "dueDate": 1735689600, "priority": "high"}',
     );
-    const result = await extractTask("t1", "acc1", [makeMessage()]);
-    expect(result.title).toBe("Review document");
-    expect(result.description).toBe("Review the attached doc");
-    expect(result.dueDate).toBe(1735689600);
-    expect(result.priority).toBe("high");
+
+    expect(await extractTask("t1", "acc1", messages)).toEqual({
+      title: "Inviare il preventivo",
+      description: "Entro venerdì",
+      dueDate: 1735689600,
+      priority: "high",
+    });
   });
 
-  it("handles JSON wrapped in markdown code fences", async () => {
+  it("fills in what the model left out or got wrong", async () => {
     vi.mocked(extractTaskFromThread).mockResolvedValue(
-      '```json\n{"title": "Review document", "description": null, "dueDate": null, "priority": "medium"}\n```',
+      '{"title": "Chiamare Anna", "description": "", "dueDate": "domani", "priority": "super-urgent"}',
     );
-    const result = await extractTask("t1", "acc1", [makeMessage()]);
-    expect(result.title).toBe("Review document");
-    expect(result.priority).toBe("medium");
+
+    expect(await extractTask("t1", "acc1", messages)).toEqual({
+      title: "Chiamare Anna",
+      description: null,
+      dueDate: null,
+      priority: "medium",
+    });
   });
 
-  it("falls back on invalid JSON", async () => {
+  it("gives an editable follow-up task, in Italian, when no model gave a usable answer", async () => {
+    vi.mocked(extractTaskFromThread).mockRejectedValue(new AiError("BAD_RESPONSE"));
+
+    expect(await extractTask("t1", "acc1", messages)).toEqual({
+      title: "Da seguire: Preventivo impianto",
+      description: null,
+      dueDate: null,
+      priority: "medium",
+    });
+  });
+
+  it("falls back the same way on text that is not JSON or has no title", async () => {
     vi.mocked(extractTaskFromThread).mockResolvedValue("not valid json");
-    const result = await extractTask("t1", "acc1", [makeMessage()]);
-    expect(result.title).toBe("Follow up on: Meeting follow-up");
-    expect(result.priority).toBe("medium");
+    expect((await extractTask("t1", "acc1", messages)).title).toBe("Da seguire: Preventivo impianto");
+
+    vi.mocked(extractTaskFromThread).mockResolvedValue('{"title": "", "priority": "low"}');
+    const task = await extractTask("t1", "acc1", messages);
+    expect(task.title).toBe("Da seguire: Preventivo impianto");
+    expect(task.priority).toBe("low");
   });
 
-  it("falls back on invalid priority", async () => {
-    vi.mocked(extractTaskFromThread).mockResolvedValue(
-      '{"title": "Test", "priority": "super-urgent"}',
-    );
-    const result = await extractTask("t1", "acc1", [makeMessage()]);
-    expect(result.priority).toBe("medium");
+  it("names the task after the mail when the thread has no subject", async () => {
+    vi.mocked(extractTaskFromThread).mockRejectedValue(new AiError("BAD_RESPONSE"));
+    const task = await extractTask("t1", "acc1", [createMockDbMessage({ subject: null })]);
+    expect(task.title).toBe("Da seguire: email");
   });
 
-  it("falls back on empty title", async () => {
-    vi.mocked(extractTaskFromThread).mockResolvedValue(
-      '{"title": "", "priority": "low"}',
-    );
-    const result = await extractTask("t1", "acc1", [makeMessage()]);
-    expect(result.title).toBe("Follow up on: Meeting follow-up");
+  it("lets real failures through, so the user sees why", async () => {
+    vi.mocked(extractTaskFromThread).mockRejectedValue(new AiError("AUTH_ERROR"));
+    await expect(extractTask("t1", "acc1", messages)).rejects.toMatchObject({ code: "AUTH_ERROR" });
+
+    vi.mocked(extractTaskFromThread).mockRejectedValue(new AiError("NOT_CONFIGURED"));
+    await expect(extractTask("t1", "acc1", messages)).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+  });
+
+  it("passes the abort signal on", async () => {
+    vi.mocked(extractTaskFromThread).mockResolvedValue('{"title": "x"}');
+    const controller = new AbortController();
+
+    await extractTask("t1", "acc1", messages, { signal: controller.signal });
+
+    expect(extractTaskFromThread).toHaveBeenCalledWith("t1", "acc1", messages, { signal: controller.signal });
   });
 });

@@ -17,6 +17,7 @@ import {
   regenerateAutoDraft,
   type AutoDraftMode,
 } from "@/services/ai/writingStyleService";
+import { AiMark } from "@/components/ui/AiMark";
 import type { DbMessage } from "@/services/db/messages";
 import type { Thread } from "@/stores/threadStore";
 
@@ -42,6 +43,14 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   const containerRef = useRef<HTMLDivElement>(null);
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoDraftAbortRef = useRef(false);
+  const autoDraftRequestRef = useRef<AbortController | null>(null);
+
+  /** Stops a draft that is still being written (the model is not left working for nothing). */
+  const cancelAutoDraft = useCallback(() => {
+    autoDraftAbortRef.current = true;
+    autoDraftRequestRef.current?.abort();
+    autoDraftRequestRef.current = null;
+  }, []);
 
   const lastMessage = messages[messages.length - 1];
 
@@ -63,30 +72,35 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   const loadAutoDraft = useCallback(async (draftMode: AutoDraftMode) => {
     if (!editor) return;
     autoDraftAbortRef.current = false;
+    const controller = new AbortController();
+    autoDraftRequestRef.current = controller;
     setAutoDraftLoading(true);
     try {
       const enabled = await isAutoDraftEnabled();
-      if (!enabled || autoDraftAbortRef.current) return;
+      if (!enabled || controller.signal.aborted) return;
 
-      const draft = await generateAutoDraft(thread.id, accountId, messages, draftMode);
-      if (autoDraftAbortRef.current || !draft) return;
+      const draft = await generateAutoDraft(thread.id, accountId, messages, draftMode, { signal: controller.signal });
+      if (controller.signal.aborted || !draft) return;
 
       // Only set content if the editor is still empty (user hasn't typed)
       if (editor.isEmpty) {
         editor.commands.setContent(draft);
         setHasAutoDraft(true);
       }
-    } catch (err) {
-      console.warn("Auto-draft generation failed:", err);
+    } catch {
+      // A draft nobody asked for: when it cannot be prepared the reply box simply stays empty.
     } finally {
-      setAutoDraftLoading(false);
+      if (autoDraftRequestRef.current === controller) {
+        autoDraftRequestRef.current = null;
+        setAutoDraftLoading(false);
+      }
     }
   }, [editor, thread.id, accountId, messages]);
 
   const activateMode = useCallback((newMode: ReplyMode) => {
     setMode(newMode);
     setHasAutoDraft(false);
-    autoDraftAbortRef.current = true; // Cancel any in-flight draft
+    cancelAutoDraft(); // Cancel any in-flight draft
     if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
     focusTimerRef.current = setTimeout(() => editor?.commands.focus(), 50);
 
@@ -94,7 +108,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     if (newMode === "reply" || newMode === "replyAll") {
       loadAutoDraft(newMode);
     }
-  }, [editor, loadAutoDraft]);
+  }, [editor, loadAutoDraft, cancelAutoDraft]);
 
   // Load default signature
   useEffect(() => {
@@ -243,19 +257,25 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   const handleRegenerateDraft = useCallback(async () => {
     if (!editor || !mode || mode === "forward") return;
+    cancelAutoDraft();
     autoDraftAbortRef.current = false;
+    const controller = new AbortController();
+    autoDraftRequestRef.current = controller;
     setAutoDraftLoading(true);
     try {
-      const draft = await regenerateAutoDraft(thread.id, accountId, messages, mode);
-      if (autoDraftAbortRef.current || !draft) return;
+      const draft = await regenerateAutoDraft(thread.id, accountId, messages, mode, { signal: controller.signal });
+      if (controller.signal.aborted || !draft) return;
       editor.commands.setContent(draft);
       setHasAutoDraft(true);
-    } catch (err) {
-      console.warn("Auto-draft regeneration failed:", err);
+    } catch {
+      // The draft already in the editor stays as it is.
     } finally {
-      setAutoDraftLoading(false);
+      if (autoDraftRequestRef.current === controller) {
+        autoDraftRequestRef.current = null;
+        setAutoDraftLoading(false);
+      }
     }
-  }, [editor, mode, thread.id, accountId, messages]);
+  }, [editor, mode, thread.id, accountId, messages, cancelAutoDraft]);
 
   const handleClearDraft = useCallback(() => {
     if (!editor) return;
@@ -268,21 +288,22 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   useEffect(() => {
     if (!editor) return;
     const onUpdate = () => {
-      if (autoDraftLoading) {
-        autoDraftAbortRef.current = true;
+      if (autoDraftLoading && !autoDraftAbortRef.current) {
+        cancelAutoDraft();
+        setAutoDraftLoading(false);
       }
     };
     editor.on("update", onUpdate);
     return () => { editor.off("update", onUpdate); };
-  }, [editor, autoDraftLoading]);
+  }, [editor, autoDraftLoading, cancelAutoDraft]);
 
   // Cleanup focus timer on unmount
   useEffect(() => {
     return () => {
       if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-      autoDraftAbortRef.current = true;
+      cancelAutoDraft();
     };
-  }, []);
+  }, [cancelAutoDraft]);
 
   // Handle Ctrl+Enter to send, Escape to close
   useEffect(() => {
@@ -297,12 +318,12 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         editor?.commands.setContent("");
         setMode(null);
         setHasAutoDraft(false);
-        autoDraftAbortRef.current = true;
+        cancelAutoDraft();
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [mode, handleSend, editor]);
+  }, [mode, handleSend, editor, cancelAutoDraft]);
 
   if (!lastMessage) return null;
 
@@ -403,10 +424,11 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
           </button>
           {hasAutoDraft && mode !== "forward" && (
             <>
+              <AiMark className="ml-1" />
               <button
                 onClick={handleRegenerateDraft}
                 disabled={autoDraftLoading}
-                title="Rigenera bozza IA"
+                title="Rigenera la bozza"
                 className="flex items-center gap-1 px-2 py-1 text-xs text-text-tertiary hover:text-accent transition-colors disabled:opacity-50"
               >
                 <RotateCcw size={11} />
@@ -414,7 +436,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
               </button>
               <button
                 onClick={handleClearDraft}
-                title="Elimina bozza IA"
+                title="Elimina la bozza"
                 className="flex items-center gap-1 px-2 py-1 text-xs text-text-tertiary hover:text-danger transition-colors"
               >
                 <X size={11} />

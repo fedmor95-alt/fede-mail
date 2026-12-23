@@ -13,6 +13,7 @@ export {
   createMockImapFolderSyncResult,
   createMockQuickStep,
   createMockSendAsAlias,
+  createMockDbMessage,
 } from "./entities.mock";
 export {
   createMockGmailClient,

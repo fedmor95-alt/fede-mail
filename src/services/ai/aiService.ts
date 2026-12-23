@@ -1,7 +1,12 @@
-import { getActiveProvider } from "./providerManager";
-import { getAiCache, setAiCache } from "@/services/db/aiCache";
-import { AiError } from "./errors";
 import type { DbMessage } from "@/services/db/messages";
+import { getAiResult, setAiResult, threadFingerprint } from "@/services/db/aiResults";
+import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
+import { AiError } from "./errors";
+import { buildThreadContext, fitLines, fitText, roomFor, wrapEmailContent } from "./context";
+import { resolveLine } from "./line";
+import { getProviderClient } from "./providerManager";
+import { accountProblem } from "./providers/registry";
+import { isAiAvailable, runAi, runAiJson, type AiTask } from "./router";
 import {
   SUMMARIZE_PROMPT,
   COMPOSE_PROMPT,
@@ -16,229 +21,355 @@ import {
   EXTRACT_TASK_PROMPT,
 } from "./prompts";
 
-async function callAi(systemPrompt: string, userContent: string): Promise<string> {
-  try {
-    const provider = await getActiveProvider();
-    return await provider.complete({ systemPrompt, userContent });
-  } catch (err) {
-    if (err instanceof AiError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("401") || message.includes("authentication")) {
-      throw new AiError("AUTH_ERROR", "Invalid API key");
-    }
-    if (message.includes("429") || message.includes("rate")) {
-      throw new AiError("RATE_LIMITED", "Rate limited — please try again shortly");
-    }
-    throw new AiError("NETWORK_ERROR", message);
-  }
+/** What a caller that shows the answer as it arrives can pass to any generating function. */
+export interface AiCallOptions {
+  signal?: AbortSignal;
+  /** Called with each piece of text as it arrives. */
+  onDelta?: (text: string) => void;
+  /** The text received so far must be thrown away: another model is starting over. */
+  onRestart?: () => void;
 }
 
-function formatMessageForSummary(msg: DbMessage): string {
-  const from = msg.from_name
-    ? `${msg.from_name} <${msg.from_address}>`
-    : (msg.from_address ?? "Unknown");
-  const date = new Date(msg.date).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  const body = (msg.body_text ?? msg.snippet ?? "").trim();
-  return `<email_content>From: ${from}\nDate: ${date}\n\n${body}</email_content>`;
+function interactive(feature: string): AiTask {
+  return { feature, tier: "interactive" };
+}
+
+function background(feature: string): AiTask {
+  return { feature, tier: "background" };
+}
+
+/**
+ * A model's answer as HTML fit for the editor: code fences removed, plain
+ * text turned into paragraphs, and everything passed through the sanitizer
+ * (the answer is shaped by mail written by strangers).
+ */
+export function asEmailHtml(answer: string): string {
+  let text = answer.trim();
+  const fenced = /^```(?:html)?\s*\n([\s\S]*?)\n?```$/i.exec(text);
+  if (fenced?.[1] !== undefined) text = fenced[1].trim();
+
+  if (!/<(p|br|div|ul|ol|li|h[1-6]|table|blockquote|span|strong|em|b|i|a)\b/i.test(text)) {
+    text = text
+      .split(/\n{2,}/)
+      .map((paragraph) => `<p>${escapeHtml(paragraph.trim()).replace(/\n/g, "<br>")}</p>`)
+      .join("");
+  }
+  return sanitizeHtml(text);
 }
 
 export async function summarizeThread(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
+  options: AiCallOptions = {},
 ): Promise<string> {
-  // Check cache first
-  const cached = await getAiCache(accountId, threadId, "summary");
-  if (cached) return cached;
+  const fingerprint = threadFingerprint(messages);
+  const cached = await getAiResult(accountId, threadId, "summary", "", fingerprint);
+  if (cached) return cached.content;
 
-  const subject = messages[0]?.subject ?? "No subject";
-  const formatted = messages.map(formatMessageForSummary).join("\n---\n");
-  const combined = `Subject: ${subject}\n\n${formatted}`.slice(0, 6000);
-  const summary = await callAi(SUMMARIZE_PROMPT, combined);
+  const { text, servedBy } = await runAi(interactive("thread_summary"), {
+    system: SUMMARIZE_PROMPT,
+    messages: (budget) => [
+      { role: "user", content: buildThreadContext(messages, { maxChars: roomFor(budget, SUMMARIZE_PROMPT) }) },
+    ],
+    maxTokens: 400,
+    ...options,
+  });
 
-  // Cache the result
-  await setAiCache(accountId, threadId, "summary", summary);
+  const summary = text.trim();
+  await setAiResult(accountId, threadId, "summary", summary, { fingerprint, model: servedBy.model });
   return summary;
 }
 
-export async function composeFromPrompt(instructions: string): Promise<string> {
-  return callAi(COMPOSE_PROMPT, instructions);
+export async function composeFromPrompt(instructions: string, options: AiCallOptions = {}): Promise<string> {
+  const { text } = await runAi(interactive("compose"), {
+    system: COMPOSE_PROMPT,
+    messages: (budget) => {
+      // The user's own instructions are never shortened behind their back.
+      if (instructions.length > roomFor(budget, COMPOSE_PROMPT)) throw new AiError("CONTEXT_TOO_LONG");
+      return [{ role: "user", content: instructions }];
+    },
+    maxTokens: 1500,
+    ...options,
+  });
+  return asEmailHtml(text);
 }
 
+/**
+ * A reply to a thread. `thread` is the thread's messages (preferred: quoted
+ * history is removed and long threads are fitted), or already formatted
+ * message texts.
+ */
 export async function generateReply(
-  messagesText: string[],
+  thread: DbMessage[] | string[],
   instructions?: string,
+  options: AiCallOptions = {},
 ): Promise<string> {
-  const combined = messagesText.join("\n---\n").slice(0, 4000);
-  const userContent = instructions
-    ? `<email_content>${combined}</email_content>\n\nInstructions: ${instructions}`
-    : `<email_content>${combined}</email_content>`;
-  return callAi(REPLY_PROMPT, userContent);
+  const request = instructions?.trim() ? `\n\nInstructions from the user: ${instructions.trim()}` : "";
+  const { text } = await runAi(interactive("reply"), {
+    system: REPLY_PROMPT,
+    messages: (budget) => {
+      const room = roomFor(budget, REPLY_PROMPT, request);
+      const isText = (items: DbMessage[] | string[]): items is string[] => typeof items[0] === "string";
+      const context = isText(thread)
+        ? wrapEmailContent(thread.join("\n---\n"), room)
+        : buildThreadContext(thread, { maxChars: room, newestFirstPriority: true });
+      return [{ role: "user", content: `${context}${request}` }];
+    },
+    maxTokens: 1500,
+    ...options,
+  });
+  return asEmailHtml(text);
 }
 
 export type TransformType = "improve" | "shorten" | "formalize";
 
+const TRANSFORM_PROMPTS: Record<TransformType, string> = {
+  improve: IMPROVE_PROMPT,
+  shorten: SHORTEN_PROMPT,
+  formalize: FORMALIZE_PROMPT,
+};
+
 export async function transformText(
   text: string,
   type: TransformType,
+  options: AiCallOptions = {},
 ): Promise<string> {
-  const prompts: Record<TransformType, string> = {
-    improve: IMPROVE_PROMPT,
-    shorten: SHORTEN_PROMPT,
-    formalize: FORMALIZE_PROMPT,
-  };
-  return callAi(prompts[type], text);
+  const system = TRANSFORM_PROMPTS[type];
+  const { text: result } = await runAi(interactive("transform"), {
+    system,
+    messages: (budget) => {
+      const content = wrapEmailContent(text);
+      // Rewriting part of a draft would silently lose the rest of it.
+      if (content.length > roomFor(budget, system)) throw new AiError("CONTEXT_TOO_LONG");
+      return [{ role: "user", content }];
+    },
+    maxTokens: 2000,
+    ...options,
+  });
+  return asEmailHtml(result);
 }
 
+const MAX_SMART_REPLY_CHARS = 300;
+
+function asSmartReplies(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const replies = value
+    .filter((item): item is string => typeof item === "string")
+    .map((reply) => reply.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim())
+    .filter((reply) => reply.length > 0 && reply.length <= MAX_SMART_REPLY_CHARS);
+  return replies.length > 0 ? replies.slice(0, 3) : null;
+}
+
+/** One to three short replies to the latest message (fewer when the model gave fewer usable ones). */
 export async function generateSmartReplies(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
+  options: Pick<AiCallOptions, "signal"> = {},
 ): Promise<string[]> {
-  // Check cache first
-  const cached = await getAiCache(accountId, threadId, "smart_replies");
+  const fingerprint = threadFingerprint(messages);
+  const cached = await getAiResult(accountId, threadId, "smart_replies", "", fingerprint);
   if (cached) {
     try {
-      return JSON.parse(cached) as string[];
+      const replies = asSmartReplies(JSON.parse(cached.content));
+      if (replies) return replies;
     } catch {
-      // Corrupted cache, regenerate
+      // unreadable saved result: generate again
     }
   }
 
-  const formatted = messages.map(formatMessageForSummary).join("\n---\n");
-  const combined = formatted.slice(0, 4000);
-  const result = await callAi(SMART_REPLY_PROMPT, `<email_content>${combined}</email_content>`);
+  const { value: replies, servedBy } = await runAiJson(
+    interactive("smart_replies"),
+    {
+      system: SMART_REPLY_PROMPT,
+      messages: (budget) => [
+        {
+          role: "user",
+          content: buildThreadContext(messages, {
+            maxChars: roomFor(budget, SMART_REPLY_PROMPT),
+            newestFirstPriority: true,
+          }),
+        },
+      ],
+      maxTokens: 300,
+      signal: options.signal,
+    },
+    asSmartReplies,
+  );
 
-  // Parse JSON array from response
-  let replies: string[];
-  try {
-    // Extract JSON array from the response (handle potential markdown wrapping)
-    // Use non-greedy match to avoid capturing extra content
-    const jsonMatch = result.match(/\[[\s\S]*?\]/);
-    replies = jsonMatch ? JSON.parse(jsonMatch[0]) as string[] : [result];
-  } catch {
-    // If parsing fails, split by newlines as fallback
-    replies = result
-      .split("\n")
-      .map((l) => l.replace(/^\d+\.\s*/, "").trim())
-      .filter(Boolean)
-      .slice(0, 3);
-  }
-
-  // Validate and sanitize each reply
-  replies = replies
-    .filter((r): r is string => typeof r === "string")
-    .map((r) => r.replace(/<[^>]*>/g, "").slice(0, 200));
-
-  // Ensure exactly 3 replies
-  while (replies.length < 3) replies.push("Thanks for the update.");
-  replies = replies.slice(0, 3);
-
-  // Cache the result
-  await setAiCache(accountId, threadId, "smart_replies", JSON.stringify(replies));
+  await setAiResult(accountId, threadId, "smart_replies", JSON.stringify(replies), {
+    fingerprint,
+    model: servedBy.model,
+  });
   return replies;
 }
 
+/** Answers a question from the given mail excerpts (`context` is plain text, not yet wrapped). */
 export async function askInbox(
   question: string,
   _accountId: string,
   context: string,
+  options: AiCallOptions = {},
 ): Promise<string> {
-  const userContent = `<email_content>${context}</email_content>\n\nQuestion: ${question}`;
-  return callAi(ASK_INBOX_PROMPT, userContent);
+  const ask = `\n\nQuestion: ${question}`;
+  const { text } = await runAi(interactive("ask_inbox"), {
+    system: ASK_INBOX_PROMPT,
+    messages: (budget) => [
+      { role: "user", content: `${wrapEmailContent(context, roomFor(budget, ASK_INBOX_PROMPT, ask))}${ask}` },
+    ],
+    maxTokens: 800,
+    ...options,
+  });
+  return text.trim();
+}
+
+interface ThreadDigest {
+  id: string;
+  subject: string;
+  snippet: string;
+  fromAddress: string;
+}
+
+function oneLine(text: string, maxChars: number): string {
+  return fitText(text.replace(/\s+/g, " ").trim(), maxChars);
+}
+
+/**
+ * One line per thread, numbered from 1. The model answers with the numbers:
+ * real thread ids are long, may contain ":" and are nothing a model needs.
+ */
+function digestLines(threads: ThreadDigest[]): string[] {
+  return threads.map(
+    (t, i) => `ID:${i + 1} | From:${oneLine(t.fromAddress, 120)} | Subject:${oneLine(t.subject, 200)} | ${oneLine(t.snippet, 300)}`,
+  );
+}
+
+/** Reads "NUMBER:rest" lines, giving back the thread each number stands for. */
+function parseNumberedLines(answer: string, threads: ThreadDigest[], sent: number): [ThreadDigest, string][] {
+  const pairs: [ThreadDigest, string][] = [];
+  for (const line of answer.split("\n")) {
+    const match = /^\s*(?:ID\s*:\s*)?(\d+)\s*:\s*(.+?)\s*$/i.exec(line);
+    if (!match) continue;
+    const index = Number(match[1]) - 1;
+    const thread = index >= 0 && index < sent ? threads[index] : undefined;
+    if (thread && match[2]) pairs.push([thread, match[2]]);
+  }
+  return pairs;
 }
 
 const VALID_CATEGORIES = new Set(["Primary", "Updates", "Promotions", "Social", "Newsletters"]);
 
-export async function categorizeThreads(
-  threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
-): Promise<Map<string, string>> {
-  const input = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
-    .join("\n");
-
-  const validThreadIds = new Set(threads.map((t) => t.id));
-
-  const result = await callAi(CATEGORIZE_PROMPT, input);
+/** An automatic job: runs on the background line. Threads that do not fit the model's input are left for the next run. */
+export async function categorizeThreads(threads: ThreadDigest[]): Promise<Map<string, string>> {
   const categories = new Map<string, string>();
+  if (threads.length === 0) return categories;
 
-  for (const line of result.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const colonIdx = trimmed.indexOf(":");
-    if (colonIdx === -1) continue;
-    const threadId = trimmed.slice(0, colonIdx).trim();
-    const category = trimmed.slice(colonIdx + 1).trim();
-    // Validate: only accept known thread IDs and valid categories
-    if (threadId && category && validThreadIds.has(threadId) && VALID_CATEGORIES.has(category)) {
-      categories.set(threadId, category);
-    }
+  const lines = digestLines(threads);
+  let sent = 0;
+  const { text } = await runAi(background("auto_categorize"), {
+    system: CATEGORIZE_PROMPT,
+    messages: (budget) => {
+      const kept = fitLines(lines, roomFor(budget, CATEGORIZE_PROMPT) - 40);
+      sent = kept.length;
+      return [{ role: "user", content: wrapEmailContent(kept.join("\n")) }];
+    },
+    maxTokens: 100 + threads.length * 20,
+  });
+
+  for (const [thread, category] of parseNumberedLines(text, threads, sent)) {
+    if (VALID_CATEGORIES.has(category)) categories.set(thread.id, category);
   }
-
   return categories;
 }
 
+/**
+ * An automatic job: runs on the background line. Returns no assignments
+ * (rather than failing) when no account is enabled for automatic jobs or the
+ * day's limit is reached, so labels based on plain criteria keep working.
+ */
 export async function classifyThreadsBySmartLabels(
-  threads: { id: string; subject: string; snippet: string; fromAddress: string }[],
+  threads: ThreadDigest[],
   labelRules: { labelId: string; description: string }[],
 ): Promise<Map<string, string[]>> {
-  const labelDefs = labelRules
-    .map((r) => `LABEL_ID:${r.labelId} — ${r.description}`)
-    .join("\n");
-
-  const threadData = threads
-    .map((t) => `<email_content>ID:${t.id} | From:${t.fromAddress} | Subject:${t.subject} | ${t.snippet}</email_content>`)
-    .join("\n");
-
-  const userContent = `Label definitions:\n${labelDefs}\n\nThreads:\n${threadData}`;
-
-  const validThreadIds = new Set(threads.map((t) => t.id));
-  const validLabelIds = new Set(labelRules.map((r) => r.labelId));
-
-  const result = await callAi(SMART_LABEL_PROMPT, userContent);
   const assignments = new Map<string, string[]>();
+  if (threads.length === 0 || labelRules.length === 0) return assignments;
+  if (!(await isAiAvailable("background"))) return assignments;
 
-  for (const line of result.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const colonIdx = trimmed.indexOf(":");
-    if (colonIdx === -1) continue;
-    const threadId = trimmed.slice(0, colonIdx).trim();
-    const labelsPart = trimmed.slice(colonIdx + 1).trim();
-    if (!threadId || !labelsPart || !validThreadIds.has(threadId)) continue;
+  // Short stand-ins for the label ids too: the model copies them back.
+  const labelByAlias = new Map(labelRules.map((rule, i) => [`L${i + 1}`, rule.labelId]));
+  const labelDefs = labelRules.map((rule, i) => `LABEL_ID:L${i + 1} — ${oneLine(rule.description, 400)}`).join("\n");
+  const intro = `Label definitions:\n${labelDefs}\n\nThreads:\n`;
+  const lines = digestLines(threads);
 
-    const labelIds = labelsPart
-      .split(",")
-      .map((l) => l.trim())
-      .filter((l) => validLabelIds.has(l));
-
-    if (labelIds.length > 0) {
-      assignments.set(threadId, labelIds);
-    }
+  let sent = 0;
+  let text: string;
+  try {
+    ({ text } = await runAi(background("smart_labels"), {
+      system: SMART_LABEL_PROMPT,
+      messages: (budget) => {
+        const kept = fitLines(lines, roomFor(budget, SMART_LABEL_PROMPT, intro) - 40);
+        sent = kept.length;
+        return [{ role: "user", content: `${intro}${wrapEmailContent(kept.join("\n"))}` }];
+      },
+      maxTokens: 100 + threads.length * 30,
+    }));
+  } catch (err) {
+    if (err instanceof AiError && (err.code === "NOT_CONFIGURED" || err.code === "QUOTA_EXCEEDED")) return assignments;
+    throw err;
   }
 
+  for (const [thread, labelsPart] of parseNumberedLines(text, threads, sent)) {
+    const labelIds = labelsPart
+      .split(",")
+      .map((alias) => labelByAlias.get(alias.trim().toUpperCase()))
+      .filter((id): id is string => id !== undefined);
+    if (labelIds.length > 0) assignments.set(thread.id, [...new Set(labelIds)]);
+  }
   return assignments;
 }
 
+function asTaskDocument(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const task = value as Record<string, unknown>;
+  return typeof task.title === "string" && task.title.trim() ? task : null;
+}
+
+/** The task found in a thread, as a JSON object in text (see `extractTask` for the parsed form). */
 export async function extractTaskFromThread(
   _threadId: string,
   _accountId: string,
   messages: DbMessage[],
+  options: Pick<AiCallOptions, "signal"> = {},
 ): Promise<string> {
-  const subject = messages[0]?.subject ?? "No subject";
-  const formatted = messages.map(formatMessageForSummary).join("\n---\n");
-  const combined = `<email_content>Subject: ${subject}\n\n${formatted}</email_content>`.slice(0, 6000);
-  return callAi(EXTRACT_TASK_PROMPT, combined);
+  const { value } = await runAiJson(
+    interactive("task_extraction"),
+    {
+      system: EXTRACT_TASK_PROMPT,
+      messages: (budget) => [
+        {
+          role: "user",
+          content: buildThreadContext(messages, {
+            maxChars: roomFor(budget, EXTRACT_TASK_PROMPT),
+            newestFirstPriority: true,
+          }),
+        },
+      ],
+      maxTokens: 400,
+      signal: options.signal,
+    },
+    asTaskDocument,
+  );
+  return JSON.stringify(value);
 }
 
+/** Whether the first usable step of the main line answers (a cheap check: no tokens spent). */
 export async function testConnection(): Promise<boolean> {
   try {
-    const provider = await getActiveProvider();
-    return await provider.testConnection();
+    const step = (await resolveLine("interactive")).find((s) => accountProblem(s.account) === null);
+    if (!step) return false;
+    const client = await getProviderClient(step.account, step.model);
+    return (await client.check()).ok;
   } catch {
     return false;
   }

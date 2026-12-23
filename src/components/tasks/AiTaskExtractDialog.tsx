@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { X, Loader2, Sparkles, Calendar, Flag } from "lucide-react";
 import { extractTask } from "@/services/ai/taskExtraction";
+import { aiErrorMessage, AiError } from "@/services/ai/errors";
+import { AiMark } from "@/components/ui/AiMark";
 import { insertTask, getIncompleteTaskCount } from "@/services/db/tasks";
 import type { TaskPriority } from "@/services/db/tasks";
 import type { DbMessage } from "@/services/db/messages";
@@ -39,9 +41,10 @@ export function AiTaskExtractDialog({
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     async function extract() {
       try {
-        const result = await extractTask(threadId, accountId, messages);
+        const result = await extractTask(threadId, accountId, messages, { signal: controller.signal });
         if (cancelled) return;
         setTitle(result.title);
         setDescription(result.description ?? "");
@@ -51,14 +54,17 @@ export function AiTaskExtractDialog({
           setDueDate(d.toISOString().split("T")[0] ?? "");
         }
       } catch (err) {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Impossibile estrarre l'attività");
+        if (cancelled || (err instanceof AiError && err.code === "ABORTED")) return;
+        setError(aiErrorMessage(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
     extract();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [threadId, accountId, messages]);
 
   const handleCreate = useCallback(async () => {
@@ -97,6 +103,7 @@ export function AiTaskExtractDialog({
           <div className="flex items-center gap-2">
             <Sparkles size={16} className="text-accent" />
             <h3 className="text-sm font-semibold text-text-primary">Crea attività dall'email</h3>
+            <AiMark />
           </div>
           <button onClick={onClose} className="p-1 text-text-tertiary hover:text-text-primary">
             <X size={16} />

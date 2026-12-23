@@ -1,3 +1,4 @@
+import type { DbMessage } from "@/services/db/messages";
 import type { ParsedMessage } from "@/services/gmail/messageParser";
 import type { GmailMessage } from "@/services/gmail/client";
 import type { DbAccount } from "@/services/db/accounts";
@@ -344,6 +345,39 @@ export function createMockSendAsAlias(
     isDefault: false,
     treatAsAlias: true,
     verificationStatus: "accepted",
+    ...overrides,
+  };
+}
+
+export function createMockDbMessage(overrides: Partial<DbMessage> = {}): DbMessage {
+  return {
+    id: "msg-1",
+    account_id: "acc-1",
+    thread_id: "thread-1",
+    from_address: "sender@example.com",
+    from_name: "Sender",
+    to_addresses: "me@example.com",
+    cc_addresses: null,
+    bcc_addresses: null,
+    reply_to: null,
+    subject: "Test subject",
+    snippet: "Snippet text",
+    date: new Date(2026, 2, 3, 10, 15).getTime(),
+    is_read: 0,
+    is_starred: 0,
+    body_html: null,
+    body_text: "Body text",
+    body_cached: 1,
+    raw_size: null,
+    internal_date: null,
+    list_unsubscribe: null,
+    list_unsubscribe_post: null,
+    auth_results: null,
+    message_id_header: null,
+    references_header: null,
+    in_reply_to_header: null,
+    imap_uid: null,
+    imap_folder: null,
     ...overrides,
   };
 }

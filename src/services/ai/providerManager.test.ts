@@ -3,13 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const { createProviderClient } = vi.hoisted(() => ({ createProviderClient: vi.fn() }));
 vi.mock("./providers/registry", () => ({ createProviderClient }));
 
-const settings = new Map<string, string>();
-vi.mock("@/services/db/settings", () => ({
-  getSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
-  getSecureSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
-}));
-
-import { clearProviderClients, getActiveProvider, getProviderClient, isAiAvailable } from "./providerManager";
+import { clearProviderClients, getProviderClient } from "./providerManager";
 import { notifyAiConfigChanged } from "./configEvents";
 import { createMockAiProvider } from "@/test/mocks";
 import type { AiAccount } from "./types";
@@ -21,7 +15,6 @@ function account(id: string): AiAccount {
 describe("providerManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    settings.clear();
     clearProviderClients();
     createProviderClient.mockImplementation(async () => createMockAiProvider());
   });
@@ -49,49 +42,20 @@ describe("providerManager", () => {
     expect(third).not.toBe(second);
   });
 
+  it("rebuilds the client when the account's key or address changed elsewhere", async () => {
+    const first = await getProviderClient(account("a"), "m");
+    const sameAgain = await getProviderClient(account("a"), "m");
+    const newKey = await getProviderClient({ ...account("a"), secret: "other" }, "m");
+    const newAddress = await getProviderClient({ ...account("a"), secret: "other", baseUrl: "http://x:1" }, "m");
+
+    expect(sameAgain).toBe(first);
+    expect(newKey).not.toBe(first);
+    expect(newAddress).not.toBe(newKey);
+  });
+
   it("does not cache a client that failed to build", async () => {
     createProviderClient.mockRejectedValueOnce(new Error("no factory"));
     await expect(getProviderClient(account("a"), "m")).rejects.toThrow("no factory");
     await expect(getProviderClient(account("a"), "m")).resolves.toBeDefined();
-  });
-
-  describe("single-provider settings (transitional)", () => {
-    it("serves the saved provider through the new clients", async () => {
-      settings.set("ai_provider", "openai");
-      settings.set("openai_api_key", "sk");
-      settings.set("openai_model", "gpt-6.2-sol");
-      const client = createMockAiProvider("risposta");
-      createProviderClient.mockResolvedValue(client);
-
-      const provider = await getActiveProvider();
-      const text = await provider.complete({ systemPrompt: "sys", userContent: "ciao", maxTokens: 10 });
-
-      expect(text).toBe("risposta");
-      expect(createProviderClient).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "openai", secret: "sk" }),
-        "gpt-6.2-sol",
-      );
-      expect(client.generate).toHaveBeenCalledWith({
-        system: "sys",
-        messages: [{ role: "user", content: "ciao" }],
-        maxTokens: 10,
-      });
-      expect(await provider.testConnection()).toBe(true);
-    });
-
-    it("treats the retired copilot provider as not configured", async () => {
-      settings.set("ai_provider", "copilot");
-      settings.set("copilot_api_key", "ghp");
-
-      await expect(getActiveProvider()).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
-      expect(await isAiAvailable()).toBe(false);
-    });
-
-    it("is unavailable when the master switch is off", async () => {
-      settings.set("claude_api_key", "k");
-      expect(await isAiAvailable()).toBe(true);
-      settings.set("ai_enabled", "false");
-      expect(await isAiAvailable()).toBe(false);
-    });
   });
 });

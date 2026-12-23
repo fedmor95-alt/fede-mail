@@ -36,6 +36,7 @@ export function Composer() {
   // Individual selectors — only re-render when each specific value changes
   const isOpen = useComposerStore((s) => s.isOpen);
   const mode = useComposerStore((s) => s.mode);
+  const threadId = useComposerStore((s) => s.threadId);
   const to = useComposerStore((s) => s.to);
   const cc = useComposerStore((s) => s.cc);
   const bcc = useComposerStore((s) => s.bcc);
@@ -567,6 +568,8 @@ export function Composer() {
           <AiAssistPanel
             editor={editor}
             isReplyMode={mode === "reply" || mode === "replyAll"}
+            accountId={activeAccountId}
+            threadId={threadId}
           />
         )}
 

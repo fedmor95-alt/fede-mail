@@ -1,7 +1,9 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X, Send, ExternalLink } from "lucide-react";
 import { askMyInbox, type AskInboxResult } from "@/services/ai/askInbox";
+import { aiErrorMessage, AiError } from "@/services/ai/errors";
+import { AiMark } from "@/components/ui/AiMark";
 import { useAccountStore } from "@/stores/accountStore";
 import { navigateToLabel } from "@/router/navigate";
 
@@ -17,20 +19,27 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
 
+  const requestRef = useRef<AbortController | null>(null);
+
+  // Closing the dialog stops a question that is still being answered.
+  useEffect(() => {
+    if (!isOpen) requestRef.current?.abort();
+  }, [isOpen]);
+
   const handleAsk = useCallback(async () => {
     if (!question.trim() || !activeAccountId || loading) return;
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
     setResult(null);
     try {
-      const res = await askMyInbox(question.trim(), activeAccountId);
-      setResult(res);
+      const res = await askMyInbox(question.trim(), activeAccountId, { signal: controller.signal });
+      if (!controller.signal.aborted) setResult(res);
     } catch (err) {
-      console.error("Ask inbox failed:", err);
-      setResult({
-        answer: "Spiacente, qualcosa è andato storto. Controlla la configurazione dell'IA e riprova.",
-        sourceMessages: [],
-      });
+      if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
+      setResult({ answer: aiErrorMessage(err), sourceMessages: [], aiGenerated: false });
     } finally {
+      if (requestRef.current === controller) requestRef.current = null;
       setLoading(false);
     }
   }, [question, activeAccountId, loading]);
@@ -110,6 +119,7 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
             <div className="p-4 space-y-4">
               {/* Answer */}
               <div className="text-sm text-text-primary leading-relaxed whitespace-pre-wrap">
+                {result.aiGenerated && <AiMark className="mr-1.5 align-middle" />}
                 {result.answer}
               </div>
 
@@ -117,7 +127,7 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
               {result.sourceMessages.length > 0 && (
                 <div>
                   <div className="text-xs font-medium text-text-tertiary uppercase tracking-wider mb-2">
-                    Sources ({result.sourceMessages.length})
+                    Fonti ({result.sourceMessages.length})
                   </div>
                   <div className="space-y-1.5">
                     {result.sourceMessages.slice(0, 5).map((msg) => (
