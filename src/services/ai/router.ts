@@ -130,6 +130,12 @@ async function readDailyCap(): Promise<number> {
   return Number.isFinite(cap) && cap >= 0 ? Math.floor(cap) : DEFAULT_BACKGROUND_DAILY_CAP;
 }
 
+/** Sets how many automatic jobs may run each day (0 stops them). */
+export async function setBackgroundDailyCap(cap: number): Promise<void> {
+  const clean = Number.isFinite(cap) && cap >= 0 ? Math.floor(cap) : DEFAULT_BACKGROUND_DAILY_CAP;
+  await setSetting(CAP_KEY, String(clean));
+}
+
 /** How many automatic jobs ran today and how many are left. */
 export async function getBackgroundBudget(): Promise<{ used: number; cap: number; remaining: number }> {
   const [{ count }, cap] = await Promise.all([loadUsage(), readDailyCap()]);

@@ -14,6 +14,7 @@ export {
   createMockQuickStep,
   createMockSendAsAlias,
   createMockDbMessage,
+  createMockAiAccount,
 } from "./entities.mock";
 export {
   createMockGmailClient,

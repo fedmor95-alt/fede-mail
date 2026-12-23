@@ -12,6 +12,7 @@ import type {
 } from "@/services/imap/tauriCommands";
 import type { QuickStep } from "@/services/quickSteps/types";
 import type { SendAsAlias } from "@/services/db/sendAsAliases";
+import type { AiAccount } from "@/services/ai/types";
 
 export function createMockParsedMessage(
   overrides: Partial<ParsedMessage> = {},
@@ -378,6 +379,19 @@ export function createMockDbMessage(overrides: Partial<DbMessage> = {}): DbMessa
     in_reply_to_header: null,
     imap_uid: null,
     imap_folder: null,
+    ...overrides,
+  };
+}
+
+export function createMockAiAccount(overrides: Partial<AiAccount> = {}): AiAccount {
+  return {
+    id: "a1",
+    kind: "claude",
+    label: "Claude",
+    baseUrl: null,
+    secret: "key-1",
+    meta: {},
+    createdAt: 1,
     ...overrides,
   };
 }

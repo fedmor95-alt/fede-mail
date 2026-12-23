@@ -5,7 +5,6 @@ import { useUIStore, type AvatarSize } from "@/stores/uiStore";
 import { navigateToLabel, navigateToSettings } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
 import { getSetting, setSetting, getSecureSetting, setSecureSetting } from "@/services/db/settings";
-import { DEFAULT_MODELS, PROVIDER_MODELS, resolveModel } from "@/services/ai/types";
 import { deleteAccount } from "@/services/db/accounts";
 import { removeClient, reauthorizeAccount } from "@/services/gmail/tokenManager";
 import { triggerSync, forceFullSync, resyncAccount, startBackgroundSync } from "@/services/gmail/syncManager";
@@ -66,6 +65,8 @@ import appIcon from "@/assets/icon.png";
 import { UiZoomSelect } from "./UiZoomSelect";
 import { SyncIntervalSelect } from "./SyncIntervalSelect";
 import { SwipeActionSelect } from "./SwipeActionSelect";
+import { Section, SettingRow, ToggleRow } from "./SettingsControls";
+import { AiSettingsTab } from "./ai/AiSettingsTab";
 
 type SettingsTab = "general" | "notifications" | "composing" | "mail-rules" | "people" | "accounts" | "shortcuts" | "ai" | "about";
 
@@ -77,7 +78,7 @@ const tabs: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "people", label: "Persone", icon: Users },
   { id: "accounts", label: "Account", icon: UserCircle },
   { id: "shortcuts", label: "Scorciatoie", icon: Keyboard },
-  { id: "ai", label: "IA", icon: Sparkles },
+  { id: "ai", label: "AI", icon: Sparkles },
   { id: "about", label: "Info", icon: Info },
 ];
 
@@ -129,25 +130,6 @@ export function SettingsPage() {
   const [phishingDetectionEnabled, setPhishingDetectionEnabled] = useState(true);
   const [phishingSensitivity, setPhishingSensitivity] = useState<"low" | "default" | "high">("default");
   const [autostartEnabled, setAutostartEnabled] = useState(false);
-  const [aiProvider, setAiProvider] = useState<"claude" | "openai" | "gemini" | "ollama">("claude");
-  const [claudeApiKey, setClaudeApiKey] = useState("");
-  const [openaiApiKey, setOpenaiApiKey] = useState("");
-  const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [ollamaServerUrl, setOllamaServerUrl] = useState("http://localhost:11434");
-  const [ollamaModel, setOllamaModel] = useState("llama3.2");
-  const [claudeModel, setClaudeModel] = useState(DEFAULT_MODELS.claude);
-  const [openaiModel, setOpenaiModel] = useState(DEFAULT_MODELS.openai);
-  const [geminiModel, setGeminiModel] = useState(DEFAULT_MODELS.gemini);
-  const [aiEnabled, setAiEnabled] = useState(true);
-  const [aiAutoCategorize, setAiAutoCategorize] = useState(true);
-  const [aiAutoSummarize, setAiAutoSummarize] = useState(true);
-  const [aiKeySaved, setAiKeySaved] = useState(false);
-  const [aiTesting, setAiTesting] = useState(false);
-  const [aiTestResult, setAiTestResult] = useState<"success" | "fail" | null>(null);
-  const [aiAutoDraftEnabled, setAiAutoDraftEnabled] = useState(true);
-  const [aiWritingStyleEnabled, setAiWritingStyleEnabled] = useState(true);
-  const [styleAnalyzing, setStyleAnalyzing] = useState(false);
-  const [styleAnalyzeDone, setStyleAnalyzeDone] = useState(false);
   const [cacheMaxMb, setCacheMaxMb] = useState("500");
   const [cacheSizeMb, setCacheSizeMb] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
@@ -187,36 +169,6 @@ export function SettingsPage() {
       } catch {
         // autostart plugin may not be available in dev
       }
-
-      // Load AI settings
-      const provider = await getSetting("ai_provider");
-      if (provider === "openai" || provider === "gemini" || provider === "ollama") setAiProvider(provider);
-      const ollamaUrl = await getSetting("ollama_server_url");
-      if (ollamaUrl) setOllamaServerUrl(ollamaUrl);
-      const ollamaModelVal = await getSetting("ollama_model");
-      if (ollamaModelVal) setOllamaModel(ollamaModelVal);
-      const claudeModelVal = await getSetting("claude_model");
-      setClaudeModel(resolveModel("claude", claudeModelVal));
-      const openaiModelVal = await getSetting("openai_model");
-      setOpenaiModel(resolveModel("openai", openaiModelVal));
-      const geminiModelVal = await getSetting("gemini_model");
-      setGeminiModel(resolveModel("gemini", geminiModelVal));
-      const aiKey = await getSecureSetting("claude_api_key");
-      setClaudeApiKey(aiKey ?? "");
-      const oaiKey = await getSecureSetting("openai_api_key");
-      setOpenaiApiKey(oaiKey ?? "");
-      const gemKey = await getSecureSetting("gemini_api_key");
-      setGeminiApiKey(gemKey ?? "");
-      const aiEn = await getSetting("ai_enabled");
-      setAiEnabled(aiEn !== "false");
-      const aiCat = await getSetting("ai_auto_categorize");
-      setAiAutoCategorize(aiCat !== "false");
-      const aiSum = await getSetting("ai_auto_summarize");
-      setAiAutoSummarize(aiSum !== "false");
-      const aiDraft = await getSetting("ai_auto_draft_enabled");
-      setAiAutoDraftEnabled(aiDraft !== "false");
-      const aiStyle = await getSetting("ai_writing_style_enabled");
-      setAiWritingStyleEnabled(aiStyle !== "false");
 
       // Load auto-archive categories
       const autoArchive = await getSetting("auto_archive_categories");
@@ -1093,311 +1045,7 @@ export function SettingsPage() {
 
               {activeTab === "ai" && (
                 <>
-                  <Section title="Provider">
-                    <p className="text-xs text-text-tertiary mb-3">
-                      Scegli quale provider IA usare per i riassunti, l'assistenza alla scrittura e la categorizzazione intelligente.
-                    </p>
-                    <SettingRow label="Provider IA">
-                      <select
-                        value={aiProvider}
-                        onChange={async (e) => {
-                          const val = e.target.value as "claude" | "openai" | "gemini" | "ollama";
-                          setAiProvider(val);
-                          setAiTestResult(null);
-                          await setSetting("ai_provider", val);
-                          const { clearProviderClients } = await import("@/services/ai/providerManager");
-                          clearProviderClients();
-                        }}
-                        className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
-                      >
-                        <option value="claude">Claude (Anthropic)</option>
-                        <option value="openai">OpenAI</option>
-                        <option value="gemini">Gemini (Google)</option>
-                        <option value="ollama">IA locale (Ollama / LMStudio)</option>
-                      </select>
-                    </SettingRow>
-                    <p className="text-xs text-text-tertiary">
-                      {aiProvider === "claude" && `Usa ${PROVIDER_MODELS.claude.find((m) => m.id === claudeModel)?.label ?? claudeModel}.`}
-                      {aiProvider === "openai" && `Usa ${PROVIDER_MODELS.openai.find((m) => m.id === openaiModel)?.label ?? openaiModel}.`}
-                      {aiProvider === "gemini" && `Usa ${PROVIDER_MODELS.gemini.find((m) => m.id === geminiModel)?.label ?? geminiModel}.`}
-                      {aiProvider === "ollama" && "Collegati a un server Ollama o LMStudio locale. Nessuna chiave API richiesta."}
-                    </p>
-                  </Section>
-
-                  {aiProvider === "ollama" ? (
-                    <Section title="Server locale">
-                      <div className="space-y-3">
-                        <TextField
-                          label="URL del server"
-                          size="md"
-                          value={ollamaServerUrl}
-                          onChange={(e) => setOllamaServerUrl(e.target.value)}
-                          placeholder="http://localhost:11434"
-                        />
-                        <TextField
-                          label="Nome del modello"
-                          size="md"
-                          value={ollamaModel}
-                          onChange={(e) => setOllamaModel(e.target.value)}
-                          placeholder="llama3.2"
-                        />
-                        <div className="flex items-center gap-2">
-                          <Button
-                            variant="primary"
-                            size="md"
-                            onClick={async () => {
-                              await setSetting("ollama_server_url", ollamaServerUrl.trim());
-                              await setSetting("ollama_model", ollamaModel.trim());
-                              const { clearProviderClients } = await import("@/services/ai/providerManager");
-                              clearProviderClients();
-                              setAiKeySaved(true);
-                              setTimeout(() => setAiKeySaved(false), 2000);
-                            }}
-                            disabled={!ollamaServerUrl.trim() || !ollamaModel.trim()}
-                          >
-                            {aiKeySaved ? "Salvato!" : "Salva"}
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="md"
-                            onClick={async () => {
-                              setAiTesting(true);
-                              setAiTestResult(null);
-                              try {
-                                const { testConnection } = await import("@/services/ai/aiService");
-                                const ok = await testConnection();
-                                setAiTestResult(ok ? "success" : "fail");
-                              } catch {
-                                setAiTestResult("fail");
-                              } finally {
-                                setAiTesting(false);
-                              }
-                            }}
-                            disabled={!ollamaServerUrl.trim() || !ollamaModel.trim() || aiTesting}
-                            className="bg-bg-tertiary text-text-primary border border-border-primary"
-                          >
-                            {aiTesting ? "Verifica in corso..." : "Verifica connessione"}
-                          </Button>
-                          {aiTestResult === "success" && (
-                            <span className="text-xs text-success">Connesso!</span>
-                          )}
-                          {aiTestResult === "fail" && (
-                            <span className="text-xs text-danger">Connessione non riuscita</span>
-                          )}
-                        </div>
-                      </div>
-                    </Section>
-                  ) : (
-                    <Section title="Chiave API">
-                      <div className="space-y-3">
-                        <TextField
-                          label={
-                            aiProvider === "claude" ? "Chiave API Anthropic"
-                            : aiProvider === "openai" ? "Chiave API OpenAI"
-                            : "Chiave API Google AI"
-                          }
-                          size="md"
-                          type="password"
-                          value={
-                            aiProvider === "claude" ? claudeApiKey
-                            : aiProvider === "openai" ? openaiApiKey
-                            : geminiApiKey
-                          }
-                          onChange={(e) => {
-                            if (aiProvider === "claude") setClaudeApiKey(e.target.value);
-                            else if (aiProvider === "openai") setOpenaiApiKey(e.target.value);
-                            else setGeminiApiKey(e.target.value);
-                          }}
-                          placeholder={
-                            aiProvider === "claude" ? "sk-ant-..."
-                            : aiProvider === "openai" ? "sk-..."
-                            : "AI..."
-                          }
-                        />
-                        <SettingRow label="Modello">
-                          <select
-                            value={
-                              aiProvider === "claude" ? claudeModel
-                              : aiProvider === "openai" ? openaiModel
-                              : geminiModel
-                            }
-                            onChange={async (e) => {
-                              const val = e.target.value;
-                              const modelSettingMap = {
-                                claude: "claude_model",
-                                openai: "openai_model",
-                                gemini: "gemini_model",
-                              } as const;
-                              if (aiProvider === "claude") setClaudeModel(val);
-                              else if (aiProvider === "openai") setOpenaiModel(val);
-                              else setGeminiModel(val);
-                              await setSetting(modelSettingMap[aiProvider], val);
-                              const { clearProviderClients } = await import("@/services/ai/providerManager");
-                              clearProviderClients();
-                            }}
-                            className="w-48 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
-                          >
-                            {PROVIDER_MODELS[aiProvider].map((m) => (
-                              <option key={m.id} value={m.id}>{m.label}</option>
-                            ))}
-                          </select>
-                        </SettingRow>
-                        <div className="flex items-center gap-2">
-                          <Button
-                            variant="primary"
-                            size="md"
-                            onClick={async () => {
-                              const keySettingMap = {
-                                claude: "claude_api_key",
-                                openai: "openai_api_key",
-                                gemini: "gemini_api_key",
-                              } as const;
-                              const keyValue =
-                                aiProvider === "claude" ? claudeApiKey.trim()
-                                : aiProvider === "openai" ? openaiApiKey.trim()
-                                : geminiApiKey.trim();
-                              if (keyValue) {
-                                await setSecureSetting(keySettingMap[aiProvider], keyValue);
-                                const { clearProviderClients } = await import("@/services/ai/providerManager");
-                                clearProviderClients();
-                              }
-                              setAiKeySaved(true);
-                              setTimeout(() => setAiKeySaved(false), 2000);
-                            }}
-                            disabled={
-                              !(aiProvider === "claude" ? claudeApiKey.trim()
-                              : aiProvider === "openai" ? openaiApiKey.trim()
-                              : geminiApiKey.trim())
-                            }
-                          >
-                            {aiKeySaved ? "Salvata!" : "Salva chiave"}
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="md"
-                            onClick={async () => {
-                              setAiTesting(true);
-                              setAiTestResult(null);
-                              try {
-                                const { testConnection } = await import("@/services/ai/aiService");
-                                const ok = await testConnection();
-                                setAiTestResult(ok ? "success" : "fail");
-                              } catch {
-                                setAiTestResult("fail");
-                              } finally {
-                                setAiTesting(false);
-                              }
-                            }}
-                            disabled={
-                              !(aiProvider === "claude" ? claudeApiKey.trim()
-                              : aiProvider === "openai" ? openaiApiKey.trim()
-                              : geminiApiKey.trim()) || aiTesting
-                            }
-                            className="bg-bg-tertiary text-text-primary border border-border-primary"
-                          >
-                            {aiTesting ? "Verifica in corso..." : "Verifica connessione"}
-                          </Button>
-                          {aiTestResult === "success" && (
-                            <span className="text-xs text-success">Connesso!</span>
-                          )}
-                          {aiTestResult === "fail" && (
-                            <span className="text-xs text-danger">Connessione non riuscita</span>
-                          )}
-                        </div>
-                      </div>
-                    </Section>
-                  )}
-
-                  <Section title="Funzionalità">
-                    <ToggleRow
-                      label="Attiva funzioni IA"
-                      description="Interruttore generale per tutte le funzioni IA"
-                      checked={aiEnabled}
-                      onToggle={async () => {
-                        const newVal = !aiEnabled;
-                        setAiEnabled(newVal);
-                        await setSetting("ai_enabled", newVal ? "true" : "false");
-                      }}
-                    />
-                    <ToggleRow
-                      label="Categorizza automaticamente la posta in arrivo"
-                      description="Usa l'IA per affinare la categorizzazione basata su regole"
-                      checked={aiAutoCategorize}
-                      onToggle={async () => {
-                        const newVal = !aiAutoCategorize;
-                        setAiAutoCategorize(newVal);
-                        await setSetting("ai_auto_categorize", newVal ? "true" : "false");
-                      }}
-                    />
-                    <ToggleRow
-                      label="Riassumi automaticamente le conversazioni"
-                      description="Mostra i riassunti IA nelle conversazioni con più messaggi"
-                      checked={aiAutoSummarize}
-                      onToggle={async () => {
-                        const newVal = !aiAutoSummarize;
-                        setAiAutoSummarize(newVal);
-                        await setSetting("ai_auto_summarize", newVal ? "true" : "false");
-                      }}
-                    />
-                  </Section>
-
-                  <Section title="Bozze di risposta automatiche">
-                    <ToggleRow
-                      label="Bozze di risposta automatiche"
-                      description="Precompila l'editor di risposta con una bozza generata dall'IA"
-                      checked={aiAutoDraftEnabled}
-                      onToggle={async () => {
-                        const newVal = !aiAutoDraftEnabled;
-                        setAiAutoDraftEnabled(newVal);
-                        await setSetting("ai_auto_draft_enabled", newVal ? "true" : "false");
-                      }}
-                    />
-                    <ToggleRow
-                      label="Impara lo stile di scrittura"
-                      description="Analizza le email inviate per adattarsi al tuo tono e al tuo stile"
-                      checked={aiWritingStyleEnabled}
-                      onToggle={async () => {
-                        const newVal = !aiWritingStyleEnabled;
-                        setAiWritingStyleEnabled(newVal);
-                        await setSetting("ai_writing_style_enabled", newVal ? "true" : "false");
-                      }}
-                    />
-                    {aiWritingStyleEnabled && (
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <span className="text-sm text-text-secondary">Profilo dello stile di scrittura</span>
-                          <p className="text-xs text-text-tertiary mt-0.5">
-                            Rianalizza il tuo stile di scrittura dalle email inviate di recente
-                          </p>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          size="md"
-                          onClick={async () => {
-                            setStyleAnalyzing(true);
-                            setStyleAnalyzeDone(false);
-                            try {
-                              const activeId = accounts.find((a) => a.isActive)?.id;
-                              if (activeId) {
-                                const { refreshWritingStyle } = await import("@/services/ai/writingStyleService");
-                                await refreshWritingStyle(activeId);
-                                setStyleAnalyzeDone(true);
-                                setTimeout(() => setStyleAnalyzeDone(false), 3000);
-                              }
-                            } catch (err) {
-                              console.error("Style analysis failed:", err);
-                            } finally {
-                              setStyleAnalyzing(false);
-                            }
-                          }}
-                          disabled={styleAnalyzing}
-                          className="bg-bg-tertiary text-text-primary border border-border-primary"
-                        >
-                          {styleAnalyzing ? "Analisi in corso..." : styleAnalyzeDone ? "Fatto!" : "Rianalizza"}
-                        </Button>
-                      </div>
-                    )}
-                  </Section>
+                  <AiSettingsTab />
 
                   <Section title="Categorie">
                     <p className="text-xs text-text-tertiary mb-1">
@@ -2188,38 +1836,6 @@ function SidebarNavEditor() {
   );
 }
 
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <h3 className="text-xs font-semibold uppercase tracking-wider text-text-tertiary mb-3">
-        {title}
-      </h3>
-      <div className="space-y-3">{children}</div>
-    </div>
-  );
-}
-
-function SettingRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between">
-      <label className="text-sm text-text-secondary">{label}</label>
-      {children}
-    </div>
-  );
-}
-
 const DAY_NAMES = ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"];
 
 function BundleSettings() {
@@ -2332,41 +1948,6 @@ function BundleSettings() {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function ToggleRow({
-  label,
-  description,
-  checked,
-  onToggle,
-}: {
-  label: string;
-  description?: string;
-  checked: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between">
-      <div>
-        <span className="text-sm text-text-secondary">{label}</span>
-        {description && (
-          <p className="text-xs text-text-tertiary mt-0.5">{description}</p>
-        )}
-      </div>
-      <button
-        onClick={onToggle}
-        className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ml-4 ${
-          checked ? "bg-accent" : "bg-bg-tertiary"
-        }`}
-      >
-        <span
-          className={`absolute top-0.5 left-0.5 w-4 h-4 bg-white rounded-full transition-transform shadow ${
-            checked ? "translate-x-5" : ""
-          }`}
-        />
-      </button>
     </div>
   );
 }

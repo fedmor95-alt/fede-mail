@@ -1,0 +1,202 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/Button";
+import { useAiFeature } from "@/hooks/useAiFeature";
+import { onAiConfigChanged } from "@/services/ai/configEvents";
+import { aiErrorMessage } from "@/services/ai/errors";
+import { readLine, writeLine, type AiLineStep } from "@/services/ai/line";
+import { getBackgroundBudget, setBackgroundDailyCap } from "@/services/ai/router";
+import type { AiAccount, AiTier } from "@/services/ai/types";
+import { listAiAccounts } from "@/services/db/aiAccounts";
+import { useAccountStore } from "@/stores/accountStore";
+import { Section } from "../SettingsControls";
+import { AiAccountsSection } from "./AiAccountsSection";
+import { AiFeatureToggles } from "./AiFeatureToggles";
+import { AiLineEditor } from "./AiLineEditor";
+
+type Lines = Record<AiTier, AiLineStep[]>;
+
+/** The AI tab of the settings: accounts, the two fallback lines and the feature switches. */
+export function AiSettingsTab() {
+  const [accounts, setAccounts] = useState<AiAccount[] | null>(null);
+  const [lines, setLines] = useState<Lines>({ interactive: [], background: [] });
+  const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  const reload = useCallback(async () => {
+    try {
+      const [list, interactive, background] = await Promise.all([
+        listAiAccounts(),
+        readLine("interactive"),
+        readLine("background"),
+      ]);
+      if (!mounted.current) return;
+      setAccounts(list);
+      setLines({ interactive, background });
+    } catch {
+      if (mounted.current) setError("Non sono riuscito a leggere le impostazioni AI.");
+    }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    void reload();
+    // Accounts and lines also change from elsewhere (another section, a sign-in that completes).
+    const stop = onAiConfigChanged(() => void reload());
+    return () => {
+      mounted.current = false;
+      stop();
+    };
+  }, [reload]);
+
+  const saveLine = async (tier: AiTier, steps: AiLineStep[]) => {
+    setLines((prev) => ({ ...prev, [tier]: steps }));
+    setError(null);
+    try {
+      await writeLine(tier, steps);
+    } catch {
+      setError("Non sono riuscito a salvare. Riprova.");
+      void reload();
+    }
+  };
+
+  if (!accounts) {
+    return error ? <p className="text-xs text-danger">{error}</p> : null;
+  }
+
+  return (
+    <>
+      <Section title="Account AI">
+        <AiAccountsSection accounts={accounts} onChanged={() => void reload()} />
+      </Section>
+
+      <Section title="Linea di fallback">
+        <p className="text-xs text-text-tertiary">
+          Per quello che chiedi tu: riassunti, risposte, aiuto a scrivere. Si prova il primo; se non risponde si passa al successivo.
+        </p>
+        <AiLineEditor
+          tier="interactive"
+          accounts={accounts}
+          steps={lines.interactive}
+          onChange={(steps) => void saveLine("interactive", steps)}
+        />
+      </Section>
+
+      <Section title="Lavori automatici">
+        <p className="text-xs text-text-tertiary">
+          Riassunti nell'elenco, priorità, categorie ed etichette lavorano da soli mentre arriva la posta, e usano solo gli account messi qui. Conviene un modello economico.
+        </p>
+        <AiLineEditor
+          tier="background"
+          accounts={accounts}
+          steps={lines.background}
+          onChange={(steps) => void saveLine("background", steps)}
+        />
+        {accounts.length > 0 && <BackgroundCapRow />}
+      </Section>
+
+      {error && <p className="text-xs text-danger">{error}</p>}
+
+      <Section title="Funzioni">
+        <AiFeatureToggles />
+        <WritingStyleRow />
+      </Section>
+    </>
+  );
+}
+
+/** How many automatic jobs may run in a day, with today's count. */
+function BackgroundCapRow() {
+  const [cap, setCap] = useState("");
+  const [used, setUsed] = useState<number | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    getBackgroundBudget()
+      .then((budget) => {
+        if (!current) return;
+        setCap(String(budget.cap));
+        setUsed(budget.used);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  const save = async () => {
+    const value = Number(cap);
+    if (cap.trim() === "" || !Number.isFinite(value) || value < 0) {
+      const budget = await getBackgroundBudget();
+      setCap(String(budget.cap));
+      return;
+    }
+    await setBackgroundDailyCap(value);
+    setCap(String(Math.floor(value)));
+  };
+
+  return (
+    <div className="flex items-center justify-between">
+      <div>
+        <label htmlFor="ai-background-cap" className="text-sm text-text-secondary">
+          Limite al giorno
+        </label>
+        <p className="text-xs text-text-tertiary mt-0.5">
+          Quanti lavori automatici al massimo ogni giorno.{used !== null ? ` Oggi: ${used}.` : ""}
+        </p>
+      </div>
+      <input
+        id="ai-background-cap"
+        type="number"
+        min={0}
+        step={50}
+        value={cap}
+        onChange={(e) => setCap(e.target.value)}
+        onBlur={() => void save()}
+        className="w-24 bg-bg-tertiary text-text-primary text-sm px-3 py-1.5 rounded-md border border-border-primary focus:border-accent outline-none"
+      />
+    </div>
+  );
+}
+
+/** Lets the user have their writing style worked out again from recent sent mail. */
+function WritingStyleRow() {
+  const usable = useAiFeature("writing_style");
+  const activeId = useAccountStore((s) => s.accounts.find((a) => a.isActive)?.id);
+  const [state, setState] = useState<"idle" | "running" | "done">("idle");
+  const [error, setError] = useState<string | null>(null);
+
+  if (!usable || !activeId) return null;
+
+  const run = async () => {
+    setState("running");
+    setError(null);
+    try {
+      const { refreshWritingStyle } = await import("@/services/ai/writingStyleService");
+      await refreshWritingStyle(activeId);
+      setState("done");
+    } catch (err) {
+      setError(aiErrorMessage(err));
+      setState("idle");
+    }
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between">
+        <div>
+          <span className="text-sm text-text-secondary">Il tuo stile di scrittura</span>
+          <p className="text-xs text-text-tertiary mt-0.5">Lo ricava di nuovo dalle email che hai inviato di recente.</p>
+        </div>
+        <Button
+          size="md"
+          onClick={() => void run()}
+          disabled={state === "running"}
+          className="bg-bg-tertiary text-text-primary border border-border-primary shrink-0 ml-4"
+        >
+          {state === "running" ? "Analisi in corso..." : state === "done" ? "Fatto" : "Rianalizza"}
+        </Button>
+      </div>
+      {error && <p className="text-xs text-danger mt-1">{error}</p>}
+    </div>
+  );
+}
