@@ -15,6 +15,7 @@ import type { DbMessage } from "@/services/db/messages";
 import { insertFollowUpReminder, getFollowUpForThread, cancelFollowUpForThread } from "@/services/db/followUpReminders";
 import { Button } from "@/components/ui/Button";
 import { ASSISTANT_SHORTCUT, formatShortcut } from "@/constants/shortcuts";
+import { useShortcutStore } from "@/stores/shortcutStore";
 
 interface ActionBarProps {
   thread: Thread;
@@ -42,6 +43,8 @@ function Separator() {
 
 export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, assistantPanelVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar, onToggleAssistantPanel }: ActionBarProps) {
   const updateThread = useThreadStore((s) => s.updateThread);
+  // The binding the user has now, not only the one the app starts with.
+  const assistantShortcut = useShortcutStore((s) => s.keyMap["app.toggleAssistant"]) ?? ASSISTANT_SHORTCUT;
   const removeThread = useThreadStore((s) => s.removeThread);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const activeLabel = useActiveLabel();
@@ -334,7 +337,7 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
             iconOnly
             icon={<span aria-hidden="true" className={`block w-[15px] text-[15px] leading-[15px] text-center ${assistantPanelVisible ? "text-accent" : ""}`}>✦</span>}
             onClick={onToggleAssistantPanel}
-            title={`${assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"} (${formatShortcut(ASSISTANT_SHORTCUT)})`}
+            title={`${assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"} (${formatShortcut(assistantShortcut)})`}
             aria-label={assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"}
             aria-pressed={!!assistantPanelVisible}
           />

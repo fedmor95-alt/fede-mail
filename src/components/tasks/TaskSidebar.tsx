@@ -96,7 +96,7 @@ export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
   }, [threadTasks]);
 
   return (
-    <div className="w-72 border-l border-border-primary bg-bg-primary flex flex-col shrink-0">
+    <div className="w-full border-l border-border-primary bg-bg-primary flex flex-col shrink-0">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border-secondary">
         <h3 className="text-sm font-semibold text-text-primary">Attività</h3>

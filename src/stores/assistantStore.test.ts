@@ -160,3 +160,66 @@ describe("limits", () => {
     expect(Object.keys(store().chats)).toEqual([a, b]);
   });
 });
+
+describe("what was typed and not sent", () => {
+  it("is kept per chat, and forgotten when it is emptied", () => {
+    store().setInput("a::t-1", "Quanto costa");
+    store().setInput("a::t-2", "Quando scade");
+    expect(store().inputs).toEqual({ "a::t-1": "Quanto costa", "a::t-2": "Quando scade" });
+
+    store().setInput("a::t-1", "");
+    expect(store().inputs).toEqual({ "a::t-2": "Quando scade" });
+
+    // Writing the same text again changes nothing.
+    const before = store().inputs;
+    store().setInput("a::t-2", "Quando scade");
+    expect(store().inputs).toBe(before);
+  });
+
+  it("keeps only the most recent ones", () => {
+    for (let i = 1; i <= MAX_CHATS + 2; i++) store().setInput(`a::t-${i}`, `Testo ${i}`);
+    // The first is written again: it is now the most recent.
+    store().setInput("a::t-3", "Testo 3 bis");
+    const kept = Object.keys(store().inputs);
+    expect(kept).toHaveLength(MAX_CHATS);
+    expect(kept).not.toContain("a::t-1");
+    expect(kept).not.toContain("a::t-2");
+    expect(kept[kept.length - 1]).toBe("a::t-3");
+  });
+});
+
+describe("the way back to an answer", () => {
+  const trail = {
+    from: { accountId: "a", threadId: "t-1" },
+    turnId: "turn-1",
+    at: { accountId: "a", threadId: "t-9" },
+  };
+
+  it("is set and cleared", () => {
+    store().setTrail(trail);
+    expect(store().trail).toEqual(trail);
+    store().setTrail(null);
+    expect(store().trail).toBeNull();
+  });
+
+  it("goes with the chat it leads to, not with any other", () => {
+    store().ask(assistantChatKey("a", "t-1"), "Prima", "answer");
+    store().ask(assistantChatKey("a", "t-2"), "Seconda", "answer");
+    store().setTrail(trail);
+
+    store().clearChat(assistantChatKey("a", "t-2"));
+    expect(store().trail).toEqual(trail);
+    store().clearChat(assistantChatKey("a", "t-1"));
+    expect(store().trail).toBeNull();
+  });
+
+  it("goes when the chat it leads to is forgotten for being the oldest", () => {
+    for (let i = 1; i <= MAX_CHATS + 1; i++) {
+      const key = assistantChatKey("a", `t-${i}`);
+      store().patchTurn(key, store().ask(key, `Domanda ${i}`, "answer"), { status: "done" });
+      if (i === 1) store().setTrail(trail);
+    }
+    expect(store().chats[assistantChatKey("a", "t-1")]).toBeUndefined();
+    expect(store().trail).toBeNull();
+  });
+});

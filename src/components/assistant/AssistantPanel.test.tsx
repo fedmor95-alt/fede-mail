@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-const { answerAssistant, openMailThread } = vi.hoisted(() => ({
+const { answerAssistant, openMailThread, closeMailThread, isThreadWindow } = vi.hoisted(() => ({
   answerAssistant: vi.fn(),
   openMailThread: vi.fn(),
+  closeMailThread: vi.fn(),
+  isThreadWindow: vi.fn(() => false),
 }));
 
 // Only the model is faked: the chat runner and the store are the real ones.
@@ -13,7 +15,7 @@ vi.mock("@/services/ai/assistant", async (importOriginal) => ({
 }));
 vi.mock("@/services/db/sendAsAliases", () => ({ getAliasesForAccount: vi.fn(async () => []) }));
 vi.mock("@/services/db/settings", () => ({ getSetting: vi.fn(async () => null), setSetting: vi.fn(async () => {}) }));
-vi.mock("./openMailThread", () => ({ openMailThread }));
+vi.mock("./openMailThread", () => ({ openMailThread, closeMailThread, isThreadWindow }));
 
 import type { AssistantAnswer, AssistantCallOptions, AssistantRequest, AssistantSource } from "@/services/ai/assistant";
 import { AiError } from "@/services/ai/errors";
@@ -67,7 +69,7 @@ function pending() {
 }
 
 const onClose = vi.fn();
-const onUseDraft = vi.fn();
+const onUseDraft = vi.fn<(text: string) => string | null>(() => null);
 
 function renderPanel(threadId: string | null = "t-1") {
   return render(
@@ -96,13 +98,15 @@ beforeEach(() => {
   resetAssistantSessions();
   resetAssistantStore();
   resetAssistantPanelFocus();
-  useUIStore.setState({ assistantFocusRequest: 0 });
+  useUIStore.setState({ assistantFocusRequest: 0, sidePanelFront: "tasks" });
   useAccountStore.setState({
     accounts: [{ id: "acc-1", email: "federico@example.com", displayName: "Federico Rossi", avatarUrl: null, isActive: true }],
     activeAccountId: "acc-1",
   });
   answerAssistant.mockResolvedValue(answer());
   openMailThread.mockResolvedValue(true);
+  isThreadWindow.mockReturnValue(false);
+  onUseDraft.mockReturnValue(null);
 });
 
 describe("an empty chat", () => {
@@ -166,6 +170,51 @@ describe("the input", () => {
     expect(answerAssistant).not.toHaveBeenCalled();
   });
 
+  // The inline reply listens on the window: Ctrl+Enter sends its mail, Escape empties it.
+  it.each([
+    ["Enter", {}],
+    ["Enter", { ctrlKey: true }],
+    ["Enter", { metaKey: true }],
+    ["Enter", { shiftKey: true }],
+    ["Escape", {}],
+  ])("keeps %s %o to itself: nothing listening on the window hears it", (key, modifiers) => {
+    const heard = vi.fn();
+    window.addEventListener("keydown", heard);
+    try {
+      renderPanel();
+      fireEvent.change(input(), { target: { value: "Riassumi" } });
+      fireEvent.keyDown(input(), { key, ...modifiers });
+      expect(heard).not.toHaveBeenCalled();
+      // Any other key still reaches the app.
+      fireEvent.keyDown(input(), { key: "a" });
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", heard);
+    }
+  });
+
+  it("keeps what was typed and not sent when the panel is rebuilt, each chat its own", () => {
+    const first = renderPanel("t-1");
+    fireEvent.change(input(), { target: { value: "Quanto costa il" } });
+    first.unmount();
+
+    const second = renderPanel("t-2");
+    expect(input().value).toBe("");
+    second.unmount();
+
+    renderPanel("t-1");
+    expect(input().value).toBe("Quanto costa il");
+  });
+
+  it("forgets the text once it is sent", async () => {
+    const first = renderPanel();
+    await ask("Quanto costa?");
+    await screen.findByText("Giulia manda un preventivo.");
+    first.unmount();
+    renderPanel();
+    expect(input().value).toBe("");
+  });
+
   it("takes the focus when the assistant is asked for, not when the panel is merely rebuilt", () => {
     const first = renderPanel();
     expect(document.activeElement).not.toBe(input());
@@ -202,13 +251,15 @@ describe("an answer", () => {
     });
     expect(screen.getByText("Giulia manda")).toBeInTheDocument();
     expect(screen.queryByRole("status")).toBeNull();
-    // Nothing to copy or redo while it is being written.
+    // Marked as written by the AI from its first words; nothing to copy or redo while it is being written.
+    expect(screen.getByText(/AI · può contenere errori/)).toHaveAttribute("title", "Generato dall'AI: può contenere errori");
     expect(screen.queryByRole("button", { name: "Rigenera" })).toBeNull();
-    expect(screen.queryByText(/può contenere errori/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copia" })).toBeNull();
 
-    // Another model takes over: the text shown so far is discarded.
+    // Another model takes over: the text shown so far is discarded, and its mark with it.
     act(() => options.onRestart?.());
     expect(screen.queryByText("Giulia manda")).toBeNull();
+    expect(screen.queryByText(/può contenere errori/)).toBeNull();
 
     await act(async () => request.resolve(answer({ text: "Giulia manda un **preventivo**." })));
 
@@ -244,6 +295,65 @@ describe("an answer", () => {
     await ask("Riassumi");
     expect(await screen.findByText(/ciao/)).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();
+  });
+});
+
+describe("the focus after a click on one of its buttons", () => {
+  // The button clicked goes away with the click: with the focus on the page,
+  // the next letters typed would be the mail shortcuts (e archives, c composes…).
+  it("is in the input after a suggestion", async () => {
+    const request = pending();
+    renderPanel();
+    const chip = screen.getByRole("button", { name: "Riassumi" });
+    chip.focus();
+    fireEvent.click(chip);
+    await waitFor(() => expect(request.calls).toHaveLength(1));
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("is in the input after stopping an answer", async () => {
+    const request = pending();
+    renderPanel();
+    await ask("Riassumi");
+    act(() => request.calls[0]!.options.onDelta?.("Giulia manda"));
+    input().blur();
+    const stop = screen.getByRole("button", { name: "Interrompi" });
+    stop.focus();
+    fireEvent.click(stop);
+    await screen.findByText("Risposta interrotta.");
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("is in the input after \"Rigenera\"", async () => {
+    renderPanel();
+    await ask("Riassumi");
+    const again = await screen.findByRole("button", { name: "Rigenera" });
+    input().blur();
+    again.focus();
+    fireEvent.click(again);
+    await waitFor(() => expect(answerAssistant).toHaveBeenCalledTimes(2));
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("is in the input after \"Riprova\"", async () => {
+    answerAssistant.mockRejectedValueOnce(new AiError("NETWORK_ERROR"));
+    renderPanel();
+    await ask("Riassumi");
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Riprova" });
+    input().blur();
+    retry.focus();
+    fireEvent.click(retry);
+    await waitFor(() => expect(answerAssistant).toHaveBeenCalledTimes(2));
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("is in the input after the chat is emptied", async () => {
+    renderPanel();
+    await ask("Riassumi");
+    await screen.findByText("Giulia manda un preventivo.");
+    input().blur();
+    fireEvent.click(screen.getByRole("button", { name: "Svuota la chat" }));
+    expect(document.activeElement).toBe(input());
   });
 });
 
@@ -382,6 +492,21 @@ describe("a draft of a reply", () => {
     expect(screen.getByText(/AI · può contenere errori/)).toBeInTheDocument();
   });
 
+  it("says why when the draft cannot be used, and stops saying it once it can", async () => {
+    onUseDraft.mockReturnValueOnce("Stai già scrivendo un messaggio.");
+    answerAssistant.mockResolvedValue(answer({ text: DRAFT, intent: "draft" }));
+    renderPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Prepara una risposta" }));
+    const block = await screen.findByTestId("assistant-draft");
+
+    fireEvent.click(within(block).getByRole("button", { name: "Usa come risposta" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Stai già scrivendo un messaggio.");
+
+    fireEvent.click(within(block).getByRole("button", { name: "Usa come risposta" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onUseDraft).toHaveBeenCalledTimes(2);
+  });
+
   it("copies the draft from its block", async () => {
     const writeText = vi.fn(async () => {});
     Object.assign(navigator, { clipboard: { writeText } });
@@ -452,6 +577,31 @@ describe("the chat of each conversation", () => {
     expect(screen.getByText("Arrivata dopo.")).toBeInTheDocument();
   });
 
+  // Closing the panel is not "stop": the answer asked for is still wanted.
+  it("goes on writing an answer while the panel is closed, and shows it whole when it is opened again", async () => {
+    const request = pending();
+    const open = renderPanel("t-1");
+    await ask("Riassumi");
+    act(() => request.calls[0]!.options.onDelta?.("Giulia manda "));
+    open.unmount();
+
+    expect(request.calls[0]!.options.signal?.aborted).toBe(false);
+    act(() => request.calls[0]!.options.onDelta?.("un preventivo"));
+    expect(turnsOf()[0]).toMatchObject({ status: "working", answer: "Giulia manda un preventivo" });
+
+    // Opened again while it is still being written: the text so far, and the way to stop it.
+    const again = renderPanel("t-1");
+    expect(screen.getByText("Giulia manda un preventivo")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Interrompi" })).toBeInTheDocument();
+    again.unmount();
+
+    await act(async () => request.resolve(answer({ text: "Giulia manda un preventivo di 4.200 euro." })));
+    renderPanel("t-1");
+    expect(screen.getByText("Giulia manda un preventivo di 4.200 euro.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rigenera" })).toBeInTheDocument();
+    expect(answerAssistant).toHaveBeenCalledTimes(1);
+  });
+
   it("is emptied on request, stopping what is on its way", async () => {
     const request = pending();
     renderPanel();
@@ -467,6 +617,120 @@ describe("the chat of each conversation", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "Chiudi l'assistente" }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the way back from a source that was opened", () => {
+  const sources = [source(1), source(2), source(3)];
+  const found = () => answer({ text: "Sono tre [1] [2] [3].", sources, cited: [1, 2, 3], searchedMailbox: true });
+  const trail = () => useAssistantStore.getState().trail;
+
+  /** Asks in the chat of `from`, opens the source `n` and shows what the reading pane then shows: that conversation. */
+  async function openSourceFrom(from: string | null, n: number) {
+    answerAssistant.mockResolvedValue(found());
+    const origin = renderPanel(from);
+    await ask("Ci sono altre fatture?");
+    fireEvent.click(await screen.findByRole("button", { name: `Apri: Fattura ${n}` }));
+    await waitFor(() => expect(openMailThread).toHaveBeenCalledWith("acc-1", `t-src-${n}`));
+    origin.unmount();
+    openMailThread.mockClear();
+    return renderPanel(`t-src-${n}`);
+  }
+
+  it("is offered in the chat of the conversation that was opened, with the other mail of that answer", async () => {
+    await openSourceFrom("t-1", 2);
+
+    const strip = screen.getByTestId("assistant-came-from");
+    expect(within(strip).getByRole("button", { name: "Torna alla risposta" })).toBeInTheDocument();
+    // The assistant is the panel in front next to the conversation that opened.
+    expect(useUIStore.getState().sidePanelFront).toBe("assistant");
+    // The one that is open is marked, the others are one click away.
+    expect(within(strip).getByRole("button", { name: "Aperta: Fattura 2" })).toBeDisabled();
+    expect(within(strip).getByRole("button", { name: "Aperta: Fattura 2" })).toHaveAttribute("aria-current", "true");
+
+    fireEvent.click(within(strip).getByRole("button", { name: "Apri: Fattura 3" }));
+    await waitFor(() => expect(openMailThread).toHaveBeenCalledWith("acc-1", "t-src-3"));
+    // Still the same answer to go back to.
+    expect(trail()).toMatchObject({ from: { accountId: "acc-1", threadId: "t-1" }, at: { threadId: "t-src-3" } });
+  });
+
+  it("goes back to the conversation the answer is in, where the answer still is", async () => {
+    const opened = await openSourceFrom("t-1", 2);
+    fireEvent.click(screen.getByRole("button", { name: "Torna alla risposta" }));
+    await waitFor(() => expect(openMailThread).toHaveBeenCalledWith("acc-1", "t-1"));
+    expect(closeMailThread).not.toHaveBeenCalled();
+
+    opened.unmount();
+    renderPanel("t-1");
+    expect(screen.getByText("Ci sono altre fatture?")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Apri: / })).toHaveLength(3);
+    // Back at the answer, there is nowhere to go back to.
+    expect(screen.queryByTestId("assistant-came-from")).toBeNull();
+    expect(trail()).toBeNull();
+  });
+
+  it("goes back to the chat about the mailbox by closing the conversation", async () => {
+    await openSourceFrom(null, 1);
+    fireEvent.click(screen.getByRole("button", { name: "Torna alla risposta" }));
+    expect(closeMailThread).toHaveBeenCalledTimes(1);
+    expect(openMailThread).not.toHaveBeenCalled();
+  });
+
+  it("is not offered in a conversation the user opened from the list", async () => {
+    const opened = await openSourceFrom("t-1", 2);
+    opened.unmount();
+    renderPanel("t-9");
+    expect(screen.queryByTestId("assistant-came-from")).toBeNull();
+    expect(trail()).toBeNull();
+  });
+
+  it("is not left behind when the source could not be opened", async () => {
+    openMailThread.mockResolvedValue(false);
+    answerAssistant.mockResolvedValue(found());
+    renderPanel();
+    await ask("Ci sono altre fatture?");
+    fireEvent.click(await screen.findByRole("button", { name: "Apri: Fattura 1" }));
+    expect(await screen.findByText("Non trovo più questa conversazione.")).toBeInTheDocument();
+    expect(trail()).toBeNull();
+  });
+
+  it("is not left behind in the window of one conversation, where the source opens in a window of its own", async () => {
+    isThreadWindow.mockReturnValue(true);
+    answerAssistant.mockResolvedValue(found());
+    renderPanel();
+    await ask("Ci sono altre fatture?");
+    fireEvent.click(await screen.findByRole("button", { name: "Apri: Fattura 1" }));
+    await waitFor(() => expect(openMailThread).toHaveBeenCalledWith("acc-1", "t-src-1"));
+    expect(trail()).toBeNull();
+  });
+
+  it("is not left behind by a source that is the conversation the chat is about", async () => {
+    answerAssistant.mockResolvedValue(found());
+    renderPanel("t-src-2");
+    await ask("Ci sono altre fatture?");
+    fireEvent.click(await screen.findByRole("button", { name: "Apri: Fattura 2" }));
+    await waitFor(() => expect(openMailThread).toHaveBeenCalledWith("acc-1", "t-src-2"));
+    expect(trail()).toBeNull();
+    expect(screen.queryByTestId("assistant-came-from")).toBeNull();
+  });
+
+  it("goes when the chat it leads to is emptied", async () => {
+    const opened = await openSourceFrom("t-1", 2);
+    act(() => useAssistantStore.getState().clearChat(assistantChatKey("acc-1", "t-1")));
+    expect(screen.queryByTestId("assistant-came-from")).toBeNull();
+    opened.unmount();
+  });
+
+  it("shows only the way back when the answer had one mail", async () => {
+    answerAssistant.mockResolvedValue(answer({ text: "Vedi [1].", sources: [source(1)], cited: [1], searchedMailbox: true }));
+    const origin = renderPanel("t-1");
+    await ask("Ci sono altre fatture?");
+    fireEvent.click(await screen.findByRole("button", { name: "Apri: Fattura 1" }));
+    await waitFor(() => expect(openMailThread).toHaveBeenCalled());
+    origin.unmount();
+    renderPanel("t-src-1");
+    const strip = screen.getByTestId("assistant-came-from");
+    expect(within(strip).getAllByRole("button")).toHaveLength(1);
   });
 });
 

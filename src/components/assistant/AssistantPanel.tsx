@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, Copy, CornerUpLeft, RefreshCw, Square, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Check, Copy, CornerUpLeft, RefreshCw, Square, Trash2, X } from "lucide-react";
 import { ASSISTANT_SUGGESTIONS, type AssistantPhase, type AssistantSource } from "@/services/ai/assistant";
 import { askAssistant, regenerateAssistant, stopAssistant } from "@/services/ai/assistantSession";
 import type { DbMessage } from "@/services/db/messages";
 import { useAccountStore } from "@/stores/accountStore";
-import { assistantChatKey, assistantTurns, useAssistantStore, type AssistantTurn } from "@/stores/assistantStore";
+import {
+  assistantChatKey,
+  assistantTurns,
+  useAssistantStore,
+  type AssistantTrail,
+  type AssistantTurn,
+} from "@/stores/assistantStore";
 import { useUIStore } from "@/stores/uiStore";
 import { AI_MARK_TOOLTIP } from "@/components/ui/AiMark";
 import { AssistantText } from "./AssistantText";
-import { openMailThread } from "./openMailThread";
+import { closeMailThread, isThreadWindow, openMailThread } from "./openMailThread";
 
 interface AssistantPanelProps {
   accountId: string;
@@ -17,8 +23,11 @@ interface AssistantPanelProps {
   /** The open conversation's messages, already loaded by the reader. */
   messages?: DbMessage[];
   onClose: () => void;
-  /** Puts a draft in the reply editor of the open conversation. */
-  onUseDraft?: (text: string) => void;
+  /**
+   * Puts a draft in the reply editor of the open conversation. Returns null
+   * when it did, or the sentence that says why it could not.
+   */
+  onUseDraft?: (text: string) => string | null;
 }
 
 const PHASE_TEXT: Record<AssistantPhase, string> = {
@@ -70,6 +79,16 @@ function CopyButton({ text, label = "Copia" }: { text: string; label?: string })
   );
 }
 
+function citedSourcesOf(turn: AssistantTurn): AssistantSource[] {
+  return turn.cited.map((n) => turn.sources.find((s) => s.n === n)).filter((s): s is AssistantSource => s !== undefined);
+}
+
+/** The mail listed under an answer: what it cites, or everything that was read when it cites nothing after a search. */
+function listedSources(turn: AssistantTurn): AssistantSource[] {
+  const cited = citedSourcesOf(turn);
+  return cited.length > 0 ? cited : turn.searchedMailbox ? turn.sources : [];
+}
+
 function SourceChips({
   turn,
   onOpen,
@@ -77,11 +96,8 @@ function SourceChips({
   turn: AssistantTurn;
   onOpen: (source: AssistantSource) => void;
 }) {
-  const cited = turn.cited
-    .map((n) => turn.sources.find((s) => s.n === n))
-    .filter((s): s is AssistantSource => s !== undefined);
-  // Nothing cited after a search: the mail that was read is still worth a click.
-  const shown = cited.length > 0 ? cited : turn.searchedMailbox ? turn.sources : [];
+  const cited = citedSourcesOf(turn);
+  const shown = listedSources(turn);
   if (shown.length === 0) return null;
 
   return (
@@ -201,15 +217,15 @@ function TurnView({
           </div>
         )}
 
-        {/* Under every answer: the mark, and what can be done with it */}
-        {(turn.status === "done" || turn.status === "stopped") && (
+        {/* Under every answer, from its first words: the mark, and then what can be done with it */}
+        {(hasAnswer || turn.status === "done" || turn.status === "stopped") && turn.status !== "error" && (
           <div className="mt-2 flex items-center gap-3 flex-wrap">
             {hasAnswer && (
               <span className="text-[0.6875rem] text-text-tertiary cursor-help" title={AI_MARK_TOOLTIP}>
                 <span aria-hidden="true">✦</span> AI · può contenere errori
               </span>
             )}
-            {hasAnswer && !isDraft && <CopyButton text={turn.answer} />}
+            {hasAnswer && !isDraft && !working && <CopyButton text={turn.answer} />}
             {canRegenerate && (
               <button
                 type="button"
@@ -233,6 +249,63 @@ function TurnView({
 }
 
 /**
+ * Shown in the chat of a conversation that was opened from an answer: the
+ * way back to that answer, and its other mail one click away.
+ */
+function CameFrom({
+  trail,
+  onBack,
+  onOpenSource,
+}: {
+  trail: AssistantTrail;
+  onBack: () => void;
+  onOpenSource: (source: AssistantSource) => void;
+}) {
+  const fromKey = assistantChatKey(trail.from.accountId, trail.from.threadId);
+  const turn = useAssistantStore((s) => assistantTurns(s, fromKey).find((t) => t.id === trail.turnId) ?? null);
+  const sources = turn ? listedSources(turn) : [];
+
+  return (
+    <div className="px-4 py-2 border-b border-border-secondary bg-bg-secondary shrink-0" data-testid="assistant-came-from">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+      >
+        <ArrowLeft size={12} />
+        Torna alla risposta
+      </button>
+      {sources.length > 1 && (
+        <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <span className="text-[0.6875rem] text-text-tertiary mr-0.5">Le mail di quella risposta:</span>
+          {sources.map((source) => {
+            const here = source.accountId === trail.at.accountId && source.threadId === trail.at.threadId;
+            return (
+              <button
+                key={source.n}
+                type="button"
+                onClick={() => onOpenSource(source)}
+                disabled={here}
+                aria-current={here ? "true" : undefined}
+                title={here ? `Aperta: ${source.subject || "(senza oggetto)"}` : `Apri: ${source.subject || "(senza oggetto)"}`}
+                aria-label={`${here ? "Aperta" : "Apri"}: ${source.subject || "(senza oggetto)"}`}
+                className={`inline-flex items-center justify-center px-1 min-w-5 h-5 rounded text-[0.6875rem] font-medium transition-colors ${
+                  here ? "bg-accent text-white cursor-default" : "bg-accent/10 text-accent hover:bg-accent/20"
+                }`}
+              >
+                {source.n}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SOURCE_GONE = "Non trovo più questa conversazione.";
+
+/**
  * The chat with the assistant: about the open conversation, or about the
  * account's mailbox when none is open. Its history lives in a store, so the
  * panel can be rebuilt (it is, at every change of conversation) without
@@ -241,9 +314,11 @@ function TurnView({
 export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDraft }: AssistantPanelProps) {
   const key = assistantChatKey(accountId, threadId);
   const turns = useAssistantStore((s) => assistantTurns(s, key));
+  const trail = useAssistantStore((s) => s.trail);
   const focusRequest = useUIStore((s) => s.assistantFocusRequest);
   const accountEmail = useAccountStore((s) => s.accounts.find((a) => a.id === accountId)?.email ?? null);
-  const [input, setInput] = useState("");
+  // What was typed and not sent is kept with the chat: the panel is rebuilt at every change of conversation or tab.
+  const [input, setInputText] = useState(() => useAssistantStore.getState().inputs[key] ?? "");
   const [notice, setNotice] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -251,6 +326,26 @@ export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDr
   const last = turns[turns.length - 1];
   const busy = last?.status === "working";
   const chat = { accountId, threadId, messages };
+  // This conversation was opened from an answer in another chat.
+  const cameFrom =
+    trail && threadId !== null && trail.at.accountId === accountId && trail.at.threadId === threadId ? trail : null;
+
+  const setInput = useCallback(
+    (text: string) => {
+      setInputText(text);
+      useAssistantStore.getState().setInput(key, text);
+    },
+    [key],
+  );
+
+  // The way back to an answer is for the conversation opened from it: any
+  // other chat that comes into view (the answer's own included) ends it.
+  useEffect(() => {
+    const current = useAssistantStore.getState().trail;
+    if (current && assistantChatKey(current.at.accountId, current.at.threadId) !== key) {
+      useAssistantStore.getState().setTrail(null);
+    }
+  }, [key]);
 
   // The input takes the focus when the user asks for the assistant, not
   // every time the panel is rebuilt for another conversation.
@@ -267,31 +362,75 @@ export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDr
     if (el) el.scrollTop = el.scrollHeight;
   }, [turns.length, lastAnswerLength, last?.status]);
 
+  // The button just clicked (a suggestion, "Rigenera", stop) goes away with
+  // the click: without this the focus would fall on the page, where the
+  // next letters typed are the mail shortcuts (e archives, c composes…).
+  const backToInput = () => inputRef.current?.focus();
+
   const send = useCallback(
     (question: string) => {
       if (!question.trim() || busy) return;
       setNotice(null);
       setInput("");
+      inputRef.current?.focus();
       void askAssistant({ accountId, threadId, messages }, question);
     },
-    [accountId, threadId, messages, busy],
+    [accountId, threadId, messages, busy, setInput],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      send(input);
+    // Enter and Escape end here: listeners on the window (the inline reply
+    // sends on Ctrl+Enter and empties itself on Escape, wherever the key
+    // was pressed) must not act on what is typed in this field.
+    if (e.key === "Enter") {
+      e.stopPropagation();
+      if (!e.shiftKey && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        send(input);
+      }
     } else if (e.key === "Escape") {
+      e.stopPropagation();
       // Back to the conversation: the app's own keys work again.
       e.currentTarget.blur();
     }
   };
 
-  const handleOpenSource = useCallback(async (source: AssistantSource) => {
+  /** Opens a source of an answer of the chat `from`; in the reading pane it leaves the way back to that answer. */
+  const openSource = useCallback(async (source: AssistantSource, origin: Pick<AssistantTrail, "from" | "turnId">) => {
     setNotice(null);
+    const { trail: before, setTrail } = useAssistantStore.getState();
+    // In the window of one conversation the source opens in a window of its own, and the answer stays in view;
+    // so it does when the source is the very conversation the chat is about.
+    const sameConversation = origin.from.accountId === source.accountId && origin.from.threadId === source.threadId;
+    const leavesChat = !isThreadWindow() && !sameConversation;
+    if (leavesChat) {
+      setTrail({ ...origin, at: { accountId: source.accountId, threadId: source.threadId } });
+      // The way back is shown in the assistant: it must not end up behind the tab of another panel.
+      useUIStore.getState().setSidePanelFront("assistant");
+    }
     const opened = await openMailThread(source.accountId, source.threadId);
-    if (!opened) setNotice("Non trovo più questa conversazione.");
+    if (!opened) {
+      if (leavesChat) setTrail(before);
+      setNotice(SOURCE_GONE);
+    }
   }, []);
+
+  const handleBack = async () => {
+    if (!cameFrom) return;
+    setNotice(null);
+    const { from } = cameFrom;
+    if (from.threadId === null) {
+      closeMailThread();
+    } else if (!(await openMailThread(from.accountId, from.threadId))) {
+      setNotice(SOURCE_GONE);
+    }
+  };
+
+  const handleUseDraft = onUseDraft
+    ? (text: string) => {
+        setNotice(onUseDraft(text));
+      }
+    : undefined;
 
   const handleClear = () => {
     if (busy) stopAssistant(chat);
@@ -302,7 +441,7 @@ export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDr
 
   return (
     <div
-      className="w-72 @[860px]:w-80 @[1040px]:w-96 h-full border-l border-border-primary bg-bg-primary flex flex-col shrink-0"
+      className="w-full h-full border-l border-border-primary bg-bg-primary flex flex-col min-w-0"
       data-testid="assistant-panel"
     >
       {/* Header */}
@@ -332,6 +471,14 @@ export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDr
           <X size={16} />
         </button>
       </div>
+
+      {cameFrom && (
+        <CameFrom
+          trail={cameFrom}
+          onBack={() => void handleBack()}
+          onOpenSource={(source) => void openSource(source, cameFrom)}
+        />
+      )}
 
       {/* The chat */}
       <div ref={scrollRef} role="log" aria-label="Chat con l'assistente" className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
@@ -367,9 +514,12 @@ export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDr
             turn={turn}
             isLast={index === turns.length - 1}
             busy={busy}
-            onRegenerate={() => void regenerateAssistant(chat)}
-            onOpenSource={handleOpenSource}
-            onUseDraft={threadId !== null ? onUseDraft : undefined}
+            onRegenerate={() => {
+              backToInput();
+              void regenerateAssistant(chat);
+            }}
+            onOpenSource={(source) => void openSource(source, { from: { accountId, threadId }, turnId: turn.id })}
+            onUseDraft={threadId !== null ? handleUseDraft : undefined}
           />
         ))}
       </div>
@@ -396,7 +546,10 @@ export function AssistantPanel({ accountId, threadId, messages, onClose, onUseDr
           {busy ? (
             <button
               type="button"
-              onClick={() => stopAssistant(chat)}
+              onClick={() => {
+                backToInput();
+                stopAssistant(chat);
+              }}
               title="Interrompi"
               aria-label="Interrompi"
               className="p-1.5 rounded-md text-white bg-accent hover:bg-accent-hover transition-colors shrink-0"

@@ -48,6 +48,8 @@ interface UIState {
   assistantPanelVisible: boolean;
   /** The panel the user asked for last: the one in front when several are open. */
   sidePanelFront: SidePanelId | null;
+  /** The panels on screen right now, as the reading pane reports them (none when it shows no panel). */
+  sidePanelsShown: readonly SidePanelId[];
   /** Grows each time the assistant is asked for: its input then takes the focus. */
   assistantFocusRequest: number;
   sidebarNavConfig: SidebarNavItem[] | null;
@@ -76,9 +78,11 @@ interface UIState {
   setTaskSidebarVisible: (visible: boolean) => void;
   /**
    * Opens or closes the assistant from anywhere (command palette, shortcut);
-   * open behind another panel, it comes to the front instead of closing.
+   * on screen behind another panel, it comes to the front instead of closing.
    */
   toggleAssistantPanel: () => void;
+  /** Opens the assistant (if it is not open), in front, with the focus in its input. Never closes it. */
+  showAssistantPanel: () => void;
   /**
    * A panel's button in the reading pane. `shown` are the panels on screen
    * right now: one that is open behind another comes to the front instead
@@ -89,6 +93,9 @@ interface UIState {
   /** Hides a panel of the right slot (its own close button). */
   closeSidePanel: (panel: SidePanelId) => void;
   setSidePanelFront: (panel: SidePanelId) => void;
+  setSidePanelsShown: (shown: readonly SidePanelId[]) => void;
+  /** Puts back the panel that was in front, from its saved setting; anything else is ignored. Writes nothing. */
+  restoreSidePanelFront: (saved: string | null) => void;
   setSidebarNavConfig: (config: SidebarNavItem[]) => void;
   restoreSidebarNavConfig: (config: SidebarNavItem[]) => void;
   setReduceMotion: (reduce: boolean) => void;
@@ -96,6 +103,9 @@ interface UIState {
   setPendingOpsCount: (count: number) => void;
   setSyncingFolder: (folder: string | null) => void;
 }
+
+/** The setting that remembers which panel was in front. */
+export const SIDE_PANEL_FRONT_SETTING = "side_panel_front";
 
 const SIDE_PANEL_SETTING: Record<SidePanelId, string> = {
   assistant: "assistant_panel_visible",
@@ -145,7 +155,9 @@ function toggledSidePanel(
       ? { sidePanelFront: panel, assistantFocusRequest: state.assistantFocusRequest + 1 }
       : { sidePanelFront: panel };
   const isOpen = isSidePanelOpen(state, panel);
-  if (isOpen && open.includes(panel) && frontSidePanel(open, state.sidePanelFront) !== panel) return asked;
+  const toFront = isOpen && open.includes(panel) && frontSidePanel(open, state.sidePanelFront) !== panel;
+  if (toFront || !isOpen) setSetting(SIDE_PANEL_FRONT_SETTING, panel).catch(() => {});
+  if (toFront) return asked;
   setSetting(SIDE_PANEL_SETTING[panel], String(!isOpen)).catch(() => {});
   return isOpen ? sidePanelVisibility(panel, false) : { ...sidePanelVisibility(panel, true), ...asked };
 }
@@ -170,6 +182,7 @@ export const useUIStore = create<UIState>((set) => ({
   taskSidebarVisible: false,
   assistantPanelVisible: false,
   sidePanelFront: null,
+  sidePanelsShown: [],
   assistantFocusRequest: 0,
   sidebarNavConfig: null,
   reduceMotion: false,
@@ -237,14 +250,17 @@ export const useUIStore = create<UIState>((set) => ({
   },
   toggleTaskSidebar: () => set((state) => toggledSidePanel(state, "tasks", null)),
   setTaskSidebarVisible: (taskSidebarVisible) => set({ taskSidebarVisible }),
-  toggleAssistantPanel: () =>
-    set((state) =>
-      toggledSidePanel(
-        state,
-        "assistant",
-        SIDE_PANELS.filter((panel) => isSidePanelOpen(state, panel)),
-      ),
-    ),
+  toggleAssistantPanel: () => set((state) => toggledSidePanel(state, "assistant", state.sidePanelsShown)),
+  showAssistantPanel: () =>
+    set((state) => {
+      if (!state.assistantPanelVisible) setSetting(SIDE_PANEL_SETTING.assistant, "true").catch(() => {});
+      setSetting(SIDE_PANEL_FRONT_SETTING, "assistant").catch(() => {});
+      return {
+        assistantPanelVisible: true,
+        sidePanelFront: "assistant",
+        assistantFocusRequest: state.assistantFocusRequest + 1,
+      };
+    }),
   toggleSidePanel: (panel, shown) => set((state) => toggledSidePanel(state, panel, shown)),
   setAssistantPanelVisible: (assistantPanelVisible) => set({ assistantPanelVisible }),
   closeSidePanel: (panel) =>
@@ -253,7 +269,20 @@ export const useUIStore = create<UIState>((set) => ({
       setSetting(SIDE_PANEL_SETTING[panel], "false").catch(() => {});
       return sidePanelVisibility(panel, false);
     }),
-  setSidePanelFront: (sidePanelFront) => set({ sidePanelFront }),
+  setSidePanelFront: (sidePanelFront) => {
+    setSetting(SIDE_PANEL_FRONT_SETTING, sidePanelFront).catch(() => {});
+    set({ sidePanelFront });
+  },
+  restoreSidePanelFront: (saved) => {
+    const panel = SIDE_PANELS.find((id) => id === saved);
+    if (panel) set({ sidePanelFront: panel });
+  },
+  setSidePanelsShown: (shown) =>
+    set((state) =>
+      state.sidePanelsShown.length === shown.length && state.sidePanelsShown.every((panel, i) => panel === shown[i])
+        ? state
+        : { sidePanelsShown: [...shown] },
+    ),
   setSidebarNavConfig: (sidebarNavConfig) => {
     setSetting("sidebar_nav_config", JSON.stringify(sidebarNavConfig)).catch(() => {});
     set({ sidebarNavConfig });

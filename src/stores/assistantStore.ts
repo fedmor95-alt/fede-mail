@@ -45,10 +45,26 @@ export function assistantChatKey(accountId: string, threadId: string | null): st
   return `${accountId}\u0000${threadId ?? MAILBOX}`;
 }
 
+/**
+ * Left behind when a source of an answer is opened in the reading pane: the
+ * chat the answer is in goes out of view, and this is the way back to it.
+ */
+export interface AssistantTrail {
+  /** The chat the answer is in. */
+  from: { accountId: string; threadId: string | null };
+  /** The answer whose source was opened. */
+  turnId: string;
+  /** The conversation that was opened from it. */
+  at: { accountId: string; threadId: string };
+}
+
 let nextTurn = 0;
 
 interface AssistantStoreState {
   chats: Record<string, AssistantTurn[]>;
+  /** What was typed in a chat and not sent yet: the panel is rebuilt at every change of conversation or tab. */
+  inputs: Record<string, string>;
+  trail: AssistantTrail | null;
   /** Adds a question to a chat (which becomes the most recent one) and returns the new turn's id. */
   ask: (key: string, question: string, intent: AssistantIntent) => string;
   /** Changes a turn; nothing happens when the turn is no longer there. */
@@ -57,6 +73,8 @@ interface AssistantStoreState {
   appendAnswer: (key: string, turnId: string, delta: string) => void;
   removeTurn: (key: string, turnId: string) => void;
   clearChat: (key: string) => void;
+  setInput: (key: string, text: string) => void;
+  setTrail: (trail: AssistantTrail | null) => void;
 }
 
 function isWorking(turns: AssistantTurn[] | undefined): boolean {
@@ -79,8 +97,15 @@ function withTurn(
   return { ...chats, [key]: next };
 }
 
+/** The trail, unless it leads back to a chat that is gone. */
+function trailWithout(trail: AssistantTrail | null, key: string): AssistantTrail | null {
+  return trail && assistantChatKey(trail.from.accountId, trail.from.threadId) === key ? null : trail;
+}
+
 export const useAssistantStore = create<AssistantStoreState>((set) => ({
   chats: {},
+  inputs: {},
+  trail: null,
 
   ask: (key, question, intent) => {
     const id = `turn-${++nextTurn}`;
@@ -105,14 +130,16 @@ export const useAssistantStore = create<AssistantStoreState>((set) => ({
       // Written last, so the chats used longest ago are the first keys.
       const chats = { ...others, [key]: turns.slice(Math.max(0, turns.length - MAX_TURNS_PER_CHAT)) };
       let extra = Object.keys(chats).length - MAX_CHATS;
+      let trail = state.trail;
       for (const old of Object.keys(chats)) {
         if (extra <= 0) break;
         // Never the one being written, or one whose answer is on its way.
         if (old === key || isWorking(chats[old])) continue;
         delete chats[old];
+        trail = trailWithout(trail, old);
         extra--;
       }
-      return { chats };
+      return { chats, trail };
     });
     return id;
   },
@@ -144,8 +171,22 @@ export const useAssistantStore = create<AssistantStoreState>((set) => ({
     set((state) => {
       if (!(key in state.chats)) return state;
       const { [key]: _removed, ...chats } = state.chats;
-      return { chats };
+      return { chats, trail: trailWithout(state.trail, key) };
     }),
+
+  setInput: (key, text) =>
+    set((state) => {
+      if ((state.inputs[key] ?? "") === text) return state;
+      const { [key]: _previous, ...others } = state.inputs;
+      if (!text) return { inputs: others };
+      // Written last: the texts left longest ago are the first keys, and the first to go.
+      const inputs = { ...others, [key]: text };
+      const keys = Object.keys(inputs);
+      for (const old of keys.slice(0, Math.max(0, keys.length - MAX_CHATS))) delete inputs[old];
+      return { inputs };
+    }),
+
+  setTrail: (trail) => set({ trail }),
 }));
 
 const NO_TURNS: AssistantTurn[] = [];
@@ -158,5 +199,5 @@ export function assistantTurns(state: Pick<AssistantStoreState, "chats">, key: s
 /** Empties the store (tests). */
 export function resetAssistantStore(): void {
   nextTurn = 0;
-  useAssistantStore.setState({ chats: {} });
+  useAssistantStore.setState({ chats: {}, inputs: {}, trail: null });
 }

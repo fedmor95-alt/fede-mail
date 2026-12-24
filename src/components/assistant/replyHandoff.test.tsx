@@ -31,24 +31,27 @@ vi.mock("@/services/db/templates", () => ({ getTemplatesForAccount: vi.fn().mock
 vi.mock("@/services/composer/draftAutoSave", () => ({ startAutoSave: vi.fn(), stopAutoSave: vi.fn() }));
 
 import { Composer } from "@/components/composer/Composer";
-import { draftAsHtml } from "@/services/ai/draftHtml";
 import { sendEmail } from "@/services/emailActions";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { createMockDbMessage } from "@/test/mocks";
+import { COMPOSER_BUSY, replyWithDraft } from "./replyHandoff";
 
 const QUOTE = '<br><br><div style="border-left:2px solid #ccc">Il 20/12/2026, Sarah ha scritto:<br>Ci vediamo giovedì?</div>';
 
+const lastMessage = (threadId: string) =>
+  createMockDbMessage({
+    id: "m1",
+    thread_id: threadId,
+    account_id: "acc-1",
+    from_address: "sarah@example.com",
+    reply_to: null,
+    subject: "Riunione",
+  });
+
 /** What ThreadView does with a draft the assistant wrote. */
 function useAsReply(draft: string, threadId: string) {
-  useComposerStore.getState().openComposer({
-    mode: "reply",
-    to: ["sarah@example.com"],
-    subject: "Re: Riunione",
-    bodyHtml: `${draftAsHtml(draft)}${QUOTE}`,
-    threadId,
-    threadAccountId: "acc-1",
-    inReplyToMessageId: "m1",
-  });
+  return replyWithDraft(lastMessage(threadId), draft, QUOTE);
 }
 
 const editor = () => document.querySelector(".ProseMirror");
@@ -73,9 +76,27 @@ beforeEach(() => {
 });
 
 describe("a draft used as a reply", () => {
+  it("opens a reply to the last message of the conversation", () => {
+    expect(useAsReply("Va bene giovedì.", "t1")).toBeNull();
+    expect(useComposerStore.getState()).toMatchObject({
+      isOpen: true,
+      mode: "reply",
+      to: ["sarah@example.com"],
+      subject: "Re: Riunione",
+      threadId: "t1",
+      inReplyToMessageId: "m1",
+    });
+    expect(useComposerStore.getState().bodyHtml).toBe(`<p>Va bene giovedì.</p>${QUOTE}`);
+  });
+
+  it("answers the address the sender asked replies for", () => {
+    replyWithDraft({ ...lastMessage("t1"), reply_to: "ufficio@example.com" }, "Va bene.", QUOTE);
+    expect(useComposerStore.getState().to).toEqual(["ufficio@example.com"]);
+  });
+
   it("is in the editor at the first opening, as text that can be changed", async () => {
     // The composer is loaded the first time it is asked for, already open.
-    useAsReply("Gentile Sarah,\n\nva bene giovedì.", "t1");
+    expect(useAsReply("Gentile Sarah,\n\nva bene giovedì.", "t1")).toBeNull();
     render(<Composer />);
     await editorShown();
 
@@ -106,6 +127,51 @@ describe("a draft used as a reply", () => {
     act(() => useComposerStore.getState().openComposer());
     await editorShown();
     await waitFor(() => expect(editorText()).toBe(""));
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  // The editor takes its text only when the composer opens: a draft handed to
+  // an open composer would leave the old text under the new recipients and subject.
+  it("never replaces a message that is being written: it says so and leaves it alone", async () => {
+    act(() =>
+      useComposerStore.getState().openComposer({
+        mode: "new",
+        to: ["commercialista@example.com"],
+        subject: "Documenti per la dichiarazione",
+        bodyHtml: "<p>Buongiorno, le mando i documenti.</p>",
+      }),
+    );
+    render(<Composer />);
+    await editorShown();
+    await waitFor(() => expect(editorText()).toContain("Buongiorno, le mando i documenti."));
+
+    let said: string | null = null;
+    act(() => {
+      said = useAsReply("Gentile Sarah, va bene giovedì.", "t1");
+    });
+
+    expect(said).toBe(COMPOSER_BUSY);
+    expect(COMPOSER_BUSY).toMatch(/^Stai già scrivendo un messaggio/);
+    expect(useComposerStore.getState()).toMatchObject({
+      isOpen: true,
+      mode: "new",
+      to: ["commercialista@example.com"],
+      subject: "Documenti per la dichiarazione",
+      threadId: null,
+      inReplyToMessageId: null,
+    });
+    expect(editorText()).toContain("Buongiorno, le mando i documenti.");
+    expect(editorText()).not.toContain("Gentile Sarah");
+
+    // Once that message is closed, the same draft goes in.
+    await closeComposer();
+    act(() => {
+      said = useAsReply("Gentile Sarah, va bene giovedì.", "t1");
+    });
+    expect(said).toBeNull();
+    await editorShown();
+    await waitFor(() => expect(editorText()).toContain("Gentile Sarah, va bene giovedì."));
+    expect(useComposerStore.getState().to).toEqual(["sarah@example.com"]);
     expect(sendEmail).not.toHaveBeenCalled();
   });
 

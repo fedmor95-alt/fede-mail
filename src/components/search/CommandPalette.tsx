@@ -3,6 +3,7 @@ import { CSSTransition } from "react-transition-group";
 import { useUIStore } from "@/stores/uiStore";
 import { ASSISTANT_SHORTCUT, formatShortcut } from "@/constants/shortcuts";
 import { useAiFeature } from "@/hooks/useAiFeature";
+import { useShortcutStore } from "@/stores/shortcutStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
@@ -38,6 +39,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   // The assistant sits in the reading pane: it is not offered where it cannot be shown.
   const assistantEnabled = useAiFeature("assistant_panel");
   const assistantUsable = useUIStore((s) => s.readingPanePosition !== "hidden") && assistantEnabled;
+  const assistantShortcut = useShortcutStore((s) => s.keyMap["app.toggleAssistant"]) ?? ASSISTANT_SHORTCUT;
 
   useEffect(() => {
     if (!isOpen || !activeAccountId) return;
@@ -93,7 +95,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     // AI
     { id: "ask-ai", label: "Chiedi all'AI sulla tua posta", category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-ask-inbox")); } },
     ...(assistantUsable
-      ? [{ id: "assistant", label: "Assistente", shortcut: ASSISTANT_SHORTCUT, category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-assistant")); } }]
+      ? [{ id: "assistant", label: "Assistente", shortcut: assistantShortcut, category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-assistant")); } }]
       : []),
 
     // Settings
@@ -117,7 +119,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         onClose();
       },
     })),
-  ], [onClose, openComposer, activeLabel, toggleSidebar, setTheme, templates, assistantUsable]);
+  ], [onClose, openComposer, activeLabel, toggleSidebar, setTheme, templates, assistantUsable, assistantShortcut]);
 
   const filtered = query
     ? commands.filter(

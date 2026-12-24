@@ -16,9 +16,15 @@ const { thread, ai } = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: (id: string) => id === "assistant_panel" && ai.assistant }));
 vi.mock("@/components/assistant/AssistantPanel", () => ({
-  AssistantPanel: (props: { accountId: string; threadId: string | null; messages?: DbMessage[]; onClose: () => void; onUseDraft?: (text: string) => void }) => (
+  AssistantPanel: (props: { accountId: string; threadId: string | null; messages?: DbMessage[]; onClose: () => void; onUseDraft?: (text: string) => string | null }) => (
     <div data-testid="assistant" data-account={props.accountId} data-thread={props.threadId ?? ""} data-messages={props.messages?.length ?? 0}>
-      <button onClick={() => props.onUseDraft?.("Gentile Sarah,\n\nva bene <b>giovedì</b>.\n\nFederico")}>use draft</button>
+      <button
+        onClick={(e) => {
+          e.currentTarget.dataset.said = props.onUseDraft?.("Gentile Sarah,\n\nva bene <b>giovedì</b>.\n\nFederico") ?? "";
+        }}
+      >
+        use draft
+      </button>
       <button onClick={props.onClose}>close assistant</button>
     </div>
   ),
@@ -67,6 +73,8 @@ vi.mock("@/components/tasks/AiTaskExtractDialog", () => ({ AiTaskExtractDialog: 
 import { setSetting } from "@/services/db/settings";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { getDefaultKeyMap } from "@/constants/shortcuts";
+import { useShortcutStore } from "@/stores/shortcutStore";
 import type { Thread } from "@/stores/threadStore";
 import { useUIStore } from "@/stores/uiStore";
 import { createMockDbMessage } from "@/test/mocks/entities.mock";
@@ -122,11 +130,40 @@ beforeEach(() => {
     contactSidebarVisible: false,
     taskSidebarVisible: false,
     sidePanelFront: null,
+    sidePanelsShown: [],
     assistantFocusRequest: 0,
   });
+  useShortcutStore.setState({ keyMap: getDefaultKeyMap() });
 });
 
 describe("the assistant's button in the action bar", () => {
+  it("shows the shortcut the user has now, not only the one the app starts with", async () => {
+    useShortcutStore.setState({ keyMap: { ...getDefaultKeyMap(), "app.toggleAssistant": "Ctrl+Shift+U" } });
+    await showThread();
+    expect(assistantButton()).toHaveAttribute("title", "Mostra assistente (Ctrl+Shift+U)");
+  });
+
+  // This view is rebuilt for every conversation, and its own check of the AI
+  // settings answers a moment later: until then the hook says no.
+  it("is there from the first render, with the panel, when the reading pane already knows the assistant can be used", async () => {
+    ai.assistant = false;
+    useUIStore.setState({ assistantPanelVisible: true, contactSidebarVisible: true });
+    render(<ThreadView thread={openThread} assistantUsable />);
+    await screen.findByTestId("message");
+    expect(assistantButton("Nascondi assistente")).not.toBeNull();
+    expect(screen.getByTestId("assistant")).toBeInTheDocument();
+    expect(screen.queryByTestId("contact")).toBeNull();
+    expect(tabs()).toEqual(["✦Assistente*", "Contatto"]);
+  });
+
+  it("is not there when the reading pane knows the assistant cannot be used, whatever its own check says", async () => {
+    useUIStore.setState({ assistantPanelVisible: true });
+    render(<ThreadView thread={openThread} assistantUsable={false} />);
+    await screen.findByTestId("message");
+    expect(assistantButton()).toBeNull();
+    expect(screen.queryByTestId("assistant")).toBeNull();
+  });
+
   it("opens the panel next to the conversation, with its messages, and remembers it", async () => {
     await showThread();
     expect(screen.queryByTestId("assistant")).toBeNull();
@@ -219,6 +256,29 @@ describe("a draft from the assistant", () => {
     expect(composer.bodyHtml).toContain("ha scritto:");
     expect(composer.bodyHtml).toContain("Ci vediamo giovedì?");
     expect(composer.bodyHtml.indexOf("Federico</p>")).toBeLessThan(composer.bodyHtml.indexOf("ha scritto:"));
+  });
+
+  it("leaves alone a message that is already being written, and says why", async () => {
+    useUIStore.setState({ assistantPanelVisible: true });
+    await showThread();
+    useComposerStore.getState().openComposer({
+      mode: "new",
+      to: ["commercialista@example.com"],
+      subject: "Documenti",
+      bodyHtml: "<p>Buongiorno.</p>",
+    });
+
+    fireEvent.click(screen.getByText("use draft"));
+
+    expect(screen.getByText("use draft").dataset.said).toMatch(/^Stai già scrivendo un messaggio/);
+    expect(useComposerStore.getState()).toMatchObject({
+      isOpen: true,
+      mode: "new",
+      to: ["commercialista@example.com"],
+      subject: "Documenti",
+      bodyHtml: "<p>Buongiorno.</p>",
+      threadId: null,
+    });
   });
 
   it("replies to the Reply-To address when the message has one", async () => {

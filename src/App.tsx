@@ -363,6 +363,9 @@ export default function App() {
           ui.setAssistantPanelVisible(true);
         }
 
+        // Restore which side panel was in front
+        ui.restoreSidePanelFront(await getSetting("side_panel_front"));
+
         // Restore sidebar nav config
         const savedNavConfig = await getSetting("sidebar_nav_config");
         if (savedNavConfig) {

@@ -36,6 +36,8 @@ vi.mock("./services/db/threads", () => ({
 vi.mock("@/hooks/translationShared", () => ({ useTranslationUsable: () => true }));
 
 import ThreadWindow from "./ThreadWindow";
+import { getSetting } from "./services/db/settings";
+import { useUIStore } from "./stores/uiStore";
 import { TRANSLATE_MESSAGE_EVENT } from "./hooks/useMessageTranslation";
 import { useContextMenuStore } from "./stores/contextMenuStore";
 
@@ -47,6 +49,21 @@ beforeEach(() => {
 });
 
 describe("a thread in its own window", () => {
+  it("opens with the assistant as it was left in the main window", async () => {
+    useUIStore.setState({ assistantPanelVisible: false });
+    vi.mocked(getSetting).mockImplementation(async (key: string) => (key === "assistant_panel_visible" ? "true" : null));
+    const { unmount } = render(<ThreadWindow />);
+    await screen.findByTestId("thread-view");
+    expect(useUIStore.getState().assistantPanelVisible).toBe(true);
+    unmount();
+
+    useUIStore.setState({ assistantPanelVisible: false });
+    vi.mocked(getSetting).mockResolvedValue(null);
+    render(<ThreadWindow />);
+    await screen.findByTestId("thread-view");
+    expect(useUIStore.getState().assistantPanelVisible).toBe(false);
+  });
+
   it("has the message menu, with «Traduci messaggio»", async () => {
     const heard: unknown[] = [];
     const listener = (event: Event) => heard.push((event as CustomEvent).detail);

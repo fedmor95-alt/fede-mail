@@ -11,6 +11,8 @@ vi.mock("@/services/db/templates", () => ({ getTemplatesForAccount: vi.fn(async 
 vi.mock("@/services/db/settings", () => ({ getSetting: vi.fn(async () => null), setSetting: vi.fn(async () => {}) }));
 vi.mock("@/utils/platform", () => ({ isMac: () => false }));
 
+import { getDefaultKeyMap } from "@/constants/shortcuts";
+import { useShortcutStore } from "@/stores/shortcutStore";
 import { useUIStore } from "@/stores/uiStore";
 import { CommandPalette } from "./CommandPalette";
 
@@ -20,6 +22,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   ai.assistant = true;
   useUIStore.setState({ readingPanePosition: "right" });
+  useShortcutStore.setState({ keyMap: getDefaultKeyMap() });
 });
 
 describe("the assistant in the command palette", () => {
@@ -30,6 +33,14 @@ describe("the assistant in the command palette", () => {
     expect(within(entry).getByText("Ctrl+Shift+Y")).toBeInTheDocument();
     // Ask Inbox is still there, as it was.
     expect(screen.getByRole("button", { name: /Chiedi all'AI sulla tua posta/ })).toBeInTheDocument();
+  });
+
+  it("shows the shortcut the user has now, not only the one the app starts with", () => {
+    useShortcutStore.setState({ keyMap: { ...getDefaultKeyMap(), "app.toggleAssistant": "Ctrl+Shift+U" } });
+    render(<CommandPalette isOpen onClose={onClose} />);
+    const entry = screen.getByRole("button", { name: /^Assistente/ });
+    expect(within(entry).getByText("Ctrl+Shift+U")).toBeInTheDocument();
+    expect(within(entry).queryByText("Ctrl+Shift+Y")).toBeNull();
   });
 
   it("closes the palette and asks for the assistant", () => {

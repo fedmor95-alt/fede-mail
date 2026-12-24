@@ -222,6 +222,7 @@ describe("the panels on the right of the conversation", () => {
       contactSidebarVisible: false,
       taskSidebarVisible: false,
       sidePanelFront: null,
+      sidePanelsShown: [],
       assistantFocusRequest: 0,
     });
   });
@@ -247,11 +248,60 @@ describe("the panels on the right of the conversation", () => {
     expect(useUIStore.getState().assistantFocusRequest).toBe(1);
   });
 
-  it("brings the assistant forward when it is open behind another panel", () => {
+  it("brings the assistant forward when it is on screen behind another panel", () => {
     useUIStore.setState({ assistantPanelVisible: true, taskSidebarVisible: true, sidePanelFront: "tasks" });
+    useUIStore.getState().setSidePanelsShown(["assistant", "tasks"]);
     useUIStore.getState().toggleAssistantPanel();
-    expect(useUIStore.getState()).toMatchObject({ assistantPanelVisible: true, sidePanelFront: "assistant" });
+    expect(useUIStore.getState()).toMatchObject({ assistantPanelVisible: true, sidePanelFront: "assistant", assistantFocusRequest: 1 });
+    // Nothing was opened or closed; only what is in front is remembered.
+    expect(setSetting).toHaveBeenCalledTimes(1);
+    expect(setSetting).toHaveBeenCalledWith("side_panel_front", "assistant");
+  });
+
+  it("closes the assistant at the first press when it is the only panel on screen, whatever was in front before", () => {
+    // No conversation open: the tasks are switched on and were asked for last,
+    // but only the chat about the mailbox is on screen.
+    useUIStore.setState({ assistantPanelVisible: true, taskSidebarVisible: true, sidePanelFront: "tasks" });
+    useUIStore.getState().setSidePanelsShown(["assistant"]);
+    useUIStore.getState().toggleAssistantPanel();
+    expect(useUIStore.getState().assistantPanelVisible).toBe(false);
+    expect(setSetting).toHaveBeenCalledWith("assistant_panel_visible", "false");
+    expect(useUIStore.getState().taskSidebarVisible).toBe(true);
+  });
+
+  it("shows the assistant without ever closing it", () => {
+    useUIStore.getState().showAssistantPanel();
+    expect(useUIStore.getState()).toMatchObject({ assistantPanelVisible: true, sidePanelFront: "assistant", assistantFocusRequest: 1 });
+    expect(setSetting).toHaveBeenCalledWith("assistant_panel_visible", "true");
+
+    vi.mocked(setSetting).mockClear();
+    useUIStore.setState({ sidePanelFront: "tasks" });
+    useUIStore.getState().showAssistantPanel();
+    expect(useUIStore.getState()).toMatchObject({ assistantPanelVisible: true, sidePanelFront: "assistant", assistantFocusRequest: 2 });
+    expect(setSetting).not.toHaveBeenCalledWith("assistant_panel_visible", expect.anything());
+  });
+
+  it("puts back the panel that was in front without writing it again, and ignores anything else", () => {
+    useUIStore.getState().restoreSidePanelFront("tasks");
+    expect(useUIStore.getState().sidePanelFront).toBe("tasks");
+    for (const junk of [null, "", "settings", "TASKS"]) {
+      useUIStore.getState().restoreSidePanelFront(junk);
+      expect(useUIStore.getState().sidePanelFront).toBe("tasks");
+    }
     expect(setSetting).not.toHaveBeenCalled();
+  });
+
+  it("remembers the panel in front when a tab is chosen, and keeps the list of what is on screen as it is told", () => {
+    useUIStore.getState().setSidePanelFront("contact");
+    expect(useUIStore.getState().sidePanelFront).toBe("contact");
+    expect(setSetting).toHaveBeenCalledWith("side_panel_front", "contact");
+
+    useUIStore.getState().setSidePanelsShown(["assistant", "contact"]);
+    const shown = useUIStore.getState().sidePanelsShown;
+    expect(shown).toEqual(["assistant", "contact"]);
+    // The same list again changes nothing (no needless render).
+    useUIStore.getState().setSidePanelsShown(["assistant", "contact"]);
+    expect(useUIStore.getState().sidePanelsShown).toBe(shown);
   });
 
   it("restores the assistant's state without writing it back", () => {

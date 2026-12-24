@@ -1,4 +1,4 @@
-import { navigateToThread } from "@/router/navigate";
+import { navigateBack, navigateToThread } from "@/router/navigate";
 import { getThreadById, getThreadLabelIds } from "@/services/db/threads";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 
@@ -79,4 +79,9 @@ export async function openMailThread(accountId: string, threadId: string): Promi
     console.error("Failed to open the conversation:", err);
     return false;
   }
+}
+
+/** Closes the open conversation and goes back to the list it was opened from. */
+export function closeMailThread(): void {
+  navigateBack();
 }

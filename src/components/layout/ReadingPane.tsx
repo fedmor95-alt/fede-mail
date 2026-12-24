@@ -9,6 +9,10 @@ import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { AssistantPanel } from "../assistant/AssistantPanel";
 import { useUIStore } from "@/stores/uiStore";
 import { useAiFeature } from "@/hooks/useAiFeature";
+import { SIDE_SLOT_WIDTH, useShownSidePanels } from "../email/ThreadSidePanels";
+
+const MAILBOX_PANELS = ["assistant"] as const;
+const NO_PANELS = [] as const;
 
 export function ReadingPane() {
   const selectedThreadId = useSelectedThreadId();
@@ -29,21 +33,26 @@ export function ReadingPane() {
   }, [selectedThread, accountMismatch]);
 
   // No conversation open: the assistant, when asked for, talks about the
-  // mailbox of the active account.
-  if (!selectedThread && assistantPanelVisible && assistantUsable && activeAccountId) {
+  // mailbox of the active account. It is then the only panel on screen.
+  const mailboxAssistant = !selectedThread && assistantPanelVisible && assistantUsable && !!activeAccountId;
+  useShownSidePanels(mailboxAssistant ? MAILBOX_PANELS : NO_PANELS);
+
+  if (mailboxAssistant && activeAccountId) {
     return (
       <div className="flex-1 min-w-0 flex bg-bg-primary glass-panel @container">
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <EmptyState illustration={ReadingPaneIllustration} title="Velo Fedmor" subtitle="Seleziona un'email da leggere" />
         </div>
-        <ErrorBoundary name="AssistantPanel">
-          <AssistantPanel
-            key={activeAccountId}
-            accountId={activeAccountId}
-            threadId={null}
-            onClose={() => closeSidePanel("assistant")}
-          />
-        </ErrorBoundary>
+        <div className={`${SIDE_SLOT_WIDTH} shrink-0 flex`}>
+          <ErrorBoundary name="AssistantPanel">
+            <AssistantPanel
+              key={activeAccountId}
+              accountId={activeAccountId}
+              threadId={null}
+              onClose={() => closeSidePanel("assistant")}
+            />
+          </ErrorBoundary>
+        </div>
       </div>
     );
   }
@@ -60,7 +69,11 @@ export function ReadingPane() {
 
   return (
     <div className="flex-1 bg-bg-primary overflow-hidden glass-panel">
-      <ThreadView key={`${selectedThread.accountId}:${selectedThread.id}`} thread={selectedThread} />
+      <ThreadView
+        key={`${selectedThread.accountId}:${selectedThread.id}`}
+        thread={selectedThread}
+        assistantUsable={assistantUsable}
+      />
     </div>
   );
 }

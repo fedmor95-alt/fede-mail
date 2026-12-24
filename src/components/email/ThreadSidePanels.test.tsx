@@ -24,10 +24,10 @@ vi.mock("@/services/db/settings", () => ({ setSetting: vi.fn(async () => {}) }))
 import { setSetting } from "@/services/db/settings";
 import { useUIStore, type SidePanelId } from "@/stores/uiStore";
 import { createMockDbMessage } from "@/test/mocks";
-import { ThreadSidePanels, shownSidePanels } from "./ThreadSidePanels";
+import { SIDE_SLOT_WIDTH, ThreadSidePanels, shownSidePanels } from "./ThreadSidePanels";
 
 const MESSAGES = [createMockDbMessage()];
-const onUseDraft = vi.fn();
+const onUseDraft = vi.fn<(text: string) => string | null>(() => null);
 
 function open(panels: Partial<Record<SidePanelId, boolean>>) {
   useUIStore.setState({
@@ -59,7 +59,7 @@ const tabs = () => screen.queryAllByRole("tab").map((t) => `${t.textContent}${t.
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useUIStore.setState({ sidePanelFront: null, assistantFocusRequest: 0 });
+  useUIStore.setState({ sidePanelFront: null, sidePanelsShown: [], assistantFocusRequest: 0 });
   open({});
 });
 
@@ -103,8 +103,36 @@ describe("the slot on the right of the conversation", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Attività" }));
     expect(shownIds()).toEqual(["tasks"]);
-    // Choosing a tab changes what is in front, not what is open.
-    expect(setSetting).not.toHaveBeenCalled();
+    // Choosing a tab changes what is in front (and that is remembered), not what is open.
+    expect(setSetting).toHaveBeenLastCalledWith("side_panel_front", "tasks");
+    expect(vi.mocked(setSetting).mock.calls.every(([key]) => key === "side_panel_front")).toBe(true);
+  });
+
+  it("keeps one width whatever panel is in front, so that the tabs and the mail do not move", () => {
+    open({ assistant: true, contact: true, tasks: true });
+    render(<Slot />);
+    const slot = screen.getByTestId("thread-side-panels");
+    const width = slot.className.split(" ").filter((c) => /(^|:)w-/.test(c));
+    expect(width).toEqual(["w-72", "@[860px]:w-80", "@[1040px]:w-96"]);
+    expect(SIDE_SLOT_WIDTH).toBe(width.join(" "));
+    expect(slot.className).toContain("shrink-0");
+
+    for (const tab of ["Contatto", "Attività", "Assistente"]) {
+      fireEvent.click(screen.getByRole("tab", { name: new RegExp(tab) }));
+      expect(screen.getByTestId("thread-side-panels").className).toBe(slot.className);
+    }
+  });
+
+  it("tells the store which panels are on screen, and that none is when it goes", () => {
+    open({ assistant: true, contact: true, tasks: true });
+    const first = render(<Slot hasSender={false} />);
+    expect(useUIStore.getState().sidePanelsShown).toEqual(["assistant", "tasks"]);
+    first.unmount();
+    expect(useUIStore.getState().sidePanelsShown).toEqual([]);
+
+    open({});
+    render(<Slot />);
+    expect(useUIStore.getState().sidePanelsShown).toEqual([]);
   });
 
   it("keeps the contact panel as before when the assistant is closed", () => {
@@ -136,19 +164,39 @@ describe("the slot on the right of the conversation", () => {
     expect(setSetting).toHaveBeenCalledWith("contact_sidebar_visible", "false");
   });
 
-  it("lies over the conversation in a narrow pane, where a click outside closes the panel in front", () => {
-    open({ assistant: true, tasks: true });
+  it("sits beside the conversation from a pane of 600px: the default window leaves 636px", () => {
+    open({ assistant: true });
     render(<Slot />);
     const slot = screen.getByTestId("thread-side-panels");
-    // Over the conversation by default, in the row from 640px of pane width.
+    // Over the conversation by default, in the row from 600px of pane width.
     expect(slot.className).toContain("absolute");
-    expect(slot.className).toContain("@[640px]:relative");
+    expect(slot.className).toContain("@[600px]:relative");
+    expect(slot.className).toContain("@[600px]:shadow-none");
+    const threshold = Number(/@\[(\d+)px\]:relative/.exec(slot.className)?.[1]);
+    // The window the app opens with (tauri.conf.json: 1200px), minus the folder
+    // list (w-60), the mail list (320px) and its resize handle (w-1).
+    expect(1200 - 240 - 320 - 4).toBeGreaterThanOrEqual(threshold);
+  });
+
+  it("lies over the conversation in a narrow pane, where a click outside closes the contact or the tasks", () => {
+    open({ assistant: true, tasks: true });
+    useUIStore.setState({ sidePanelFront: "tasks" });
+    render(<Slot />);
     const backdrop = screen.getByTestId("side-panels-backdrop");
-    expect(backdrop.className).toContain("@[640px]:hidden");
+    expect(backdrop.className).toContain("@[600px]:hidden");
 
     fireEvent.click(backdrop);
-    expect(useUIStore.getState().assistantPanelVisible).toBe(false);
-    expect(shownIds()).toEqual(["tasks"]);
+    expect(useUIStore.getState().taskSidebarVisible).toBe(false);
+    expect(shownIds()).toEqual(["assistant"]);
+  });
+
+  it("puts nothing over the mail while the assistant is in front: it is read and scrolled next to the chat", () => {
+    open({ assistant: true, tasks: true });
+    render(<Slot />);
+    expect(shownIds()).toEqual(["assistant"]);
+    // No dimming layer to swallow the wheel and the clicks, and no click that closes the chat.
+    expect(screen.queryByTestId("side-panels-backdrop")).toBeNull();
+    expect(useUIStore.getState().assistantPanelVisible).toBe(true);
   });
 
   it("hands a draft from the assistant to the reader", () => {
@@ -184,7 +232,8 @@ describe("the buttons of the panels", () => {
     useUIStore.setState({ sidePanelFront: "assistant" });
     toggle("contact");
     expect(useUIStore.getState()).toMatchObject({ contactSidebarVisible: true, sidePanelFront: "contact" });
-    expect(setSetting).not.toHaveBeenCalled();
+    expect(setSetting).toHaveBeenCalledTimes(1);
+    expect(setSetting).toHaveBeenCalledWith("side_panel_front", "contact");
 
     // Now it is in front: the same button closes it.
     toggle("contact");

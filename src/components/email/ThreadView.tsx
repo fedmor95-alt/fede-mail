@@ -18,7 +18,7 @@ import { ThreadSummary } from "./ThreadSummary";
 import { ThreadSubjectText } from "./ThreadSubjectText";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
 import { ThreadSidePanels, shownSidePanels } from "./ThreadSidePanels";
-import { draftAsHtml } from "@/services/ai/draftHtml";
+import { replyWithDraft } from "@/components/assistant/replyHandoff";
 import { useAiFeature } from "@/hooks/useAiFeature";
 import { AiTaskExtractDialog } from "@/components/tasks/AiTaskExtractDialog";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
@@ -30,6 +30,12 @@ const InlineReply = lazy(() => import("./InlineReply").then((m) => ({ default: m
 
 interface ThreadViewProps {
   thread: Thread;
+  /**
+   * Whether the assistant can be offered, when the caller already knows: this
+   * view is rebuilt for every conversation, and finding it out again each
+   * time would show the conversation first without the assistant.
+   */
+  assistantUsable?: boolean;
 }
 
 async function handlePopOut(thread: Thread) {
@@ -73,7 +79,7 @@ function prefetchNeighbours(threadId: string) {
   }
 }
 
-export function ThreadView({ thread }: ThreadViewProps) {
+export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: ThreadViewProps) {
   const storeAccountId = useAccountStore((s) => s.activeAccountId);
   // Everything in the reader acts on the account that owns the thread.
   const activeAccountId = thread.accountId || storeAccountId;
@@ -81,7 +87,8 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const taskSidebarVisible = useUIStore((s) => s.taskSidebarVisible);
   const assistantPanelVisible = useUIStore((s) => s.assistantPanelVisible);
   const toggleSidePanel = useUIStore((s) => s.toggleSidePanel);
-  const assistantUsable = useAiFeature("assistant_panel");
+  const assistantFoundUsable = useAiFeature("assistant_panel");
+  const assistantUsable = assistantKnownUsable ?? assistantFoundUsable;
   const [showTaskExtract, setShowTaskExtract] = useState(false);
   const [messages, setMessages] = useState<DbMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -222,18 +229,9 @@ export function ThreadView({ thread }: ThreadViewProps) {
   // A draft written by the assistant: the reply opens with it, to be read
   // and changed before anything is sent.
   const handleUseAssistantDraft = useCallback((draft: string) => {
-    if (!lastMessage) return;
-    const replyTo = lastMessage.reply_to ?? lastMessage.from_address;
-    openComposer({
-      mode: "reply",
-      to: replyTo ? [replyTo] : [],
-      subject: `Re: ${lastMessage.subject ?? ""}`,
-      bodyHtml: `${draftAsHtml(draft)}${buildQuote(lastMessage)}`,
-      threadId: lastMessage.thread_id,
-      threadAccountId: lastMessage.account_id,
-      inReplyToMessageId: lastMessage.id,
-    });
-  }, [lastMessage, openComposer]);
+    if (!lastMessage) return "Non c'è un messaggio a cui rispondere.";
+    return replyWithDraft(lastMessage, draft, buildQuote(lastMessage));
+  }, [lastMessage]);
 
   const handlePrint = useCallback(() => {
     if (messages.length === 0) return;
