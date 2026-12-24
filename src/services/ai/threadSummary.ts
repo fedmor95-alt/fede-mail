@@ -16,6 +16,12 @@ export const SUMMARY_KIND = "summary";
 export const SUMMARY_COLLAPSED_SETTING = "ai_summary_collapsed";
 /** How many collapsed cards are remembered; the oldest are forgotten first. */
 export const SUMMARY_COLLAPSED_MAX = 200;
+/**
+ * How long a long conversation must stay open before its summary is asked
+ * for by itself: moving through threads with the keyboard opens each one
+ * for an instant, and none of those should cost a whole-conversation call.
+ */
+export const SUMMARY_DWELL_MS = 700;
 
 /** Long enough to be worth a summary without being asked. */
 export function isLongThread(messages: DbMessage[]): boolean {
@@ -38,6 +44,9 @@ export interface ParsedThreadSummary {
 const POINTS_TITLE = /^di cosa si parla\b\s*[:.\-–]?\s*/i;
 const ACTIONS_TITLE = /^(?:cose )?da fare\b\s*[:.\-–]?\s*/i;
 const NOTHING_TO_DO = /^(?:nessun[ao]?|niente|nulla)\b.{0,40}$/i;
+/** How a line that is not a point may begin: a title, or "nothing to do". */
+const TITLES = ["di cosa si parla", "da fare", "cose da fare"];
+const NOTHING_WORDS = ["nessuno", "nessuna", "niente", "nulla"];
 
 function cleanLine(line: string): string {
   return line
@@ -49,17 +58,25 @@ function cleanLine(line: string): string {
 
 /**
  * Reads the summary the model wrote (two titled lists in plain text) into
- * its lines. It works on a half-written answer too, so the card can show
- * the text while it arrives, and on an answer that ignored the shape: lines
- * before any title are points.
+ * its lines. It works on an answer that ignored the shape (lines before any
+ * title are points) and, with `partial`, on one that is still being written:
+ * a last line that so far reads like the beginning of a title ("Da fa") or
+ * of "nothing to do" ("Ness") is held back until it is clear what it is,
+ * instead of showing up as a point and then turning into something else.
  */
-export function parseThreadSummary(text: string): ParsedThreadSummary {
+export function parseThreadSummary(text: string, options: { partial?: boolean } = {}): ParsedThreadSummary {
   const points: string[] = [];
   const actions: string[] = [];
   let current = points;
-  for (const raw of text.split(/\r?\n/)) {
+  const lines = text.split(/\r?\n/);
+  for (const [index, raw] of lines.entries()) {
     let line = cleanLine(raw);
     if (!line) continue;
+    if (options.partial && index === lines.length - 1) {
+      const soFar = line.toLowerCase();
+      if (TITLES.some((title) => title.startsWith(soFar))) continue;
+      if (current === actions && NOTHING_WORDS.some((word) => word.startsWith(soFar))) continue;
+    }
     const title = POINTS_TITLE.test(line) ? POINTS_TITLE : ACTIONS_TITLE.test(line) ? ACTIONS_TITLE : null;
     if (title) {
       current = title === POINTS_TITLE ? points : actions;
@@ -161,27 +178,26 @@ export async function generateThreadSummary(
   return { text: summary, model: servedBy.model, servedBy: servedBy.label, cached: false };
 }
 
-let collapsedKeys: string[] | null = null;
-let collapsedLoading: Promise<string[]> | null = null;
+/** The list as last read or written here: used when the settings cannot be read. */
+let collapsedKeys: string[] = [];
 
 function collapsedKey(accountId: string, threadId: string): string {
   return `${accountId}:${threadId}`;
 }
 
+/**
+ * The saved list, read every time: the main window and each thread window
+ * keep their own copy of this module, and a copy read once would make one
+ * window write over what another has saved since.
+ */
 async function loadCollapsed(): Promise<string[]> {
-  if (collapsedKeys) return collapsedKeys;
-  collapsedLoading ??= (async () => {
-    let keys: string[] = [];
-    try {
-      const saved: unknown = JSON.parse((await getSetting(SUMMARY_COLLAPSED_SETTING)) ?? "[]");
-      if (Array.isArray(saved)) keys = saved.filter((k): k is string => typeof k === "string");
-    } catch {
-      // unreadable: every card starts open
-    }
-    collapsedKeys = keys;
-    return keys;
-  })();
-  return collapsedLoading;
+  try {
+    const saved: unknown = JSON.parse((await getSetting(SUMMARY_COLLAPSED_SETTING)) ?? "[]");
+    if (Array.isArray(saved)) collapsedKeys = saved.filter((k): k is string => typeof k === "string");
+  } catch {
+    // unreadable: what this window last knew
+  }
+  return collapsedKeys;
 }
 
 /** Whether the user closed the summary card of this thread. */
@@ -202,6 +218,5 @@ export async function setSummaryCollapsed(accountId: string, threadId: string, c
 }
 
 export function resetSummaryCollapsedCache(): void {
-  collapsedKeys = null;
-  collapsedLoading = null;
+  collapsedKeys = [];
 }

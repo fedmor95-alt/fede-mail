@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { aiErrorMessage, AiError } from "@/services/ai/errors";
 import {
+  SUMMARY_DWELL_MS,
   generateThreadSummary,
   isLongThread,
   isSummaryCollapsed,
@@ -28,8 +29,8 @@ interface ShownSummary {
   servedBy: string | null;
 }
 
-function SummaryLists({ text, dimmed }: { text: string; dimmed?: boolean }) {
-  const { points, actions } = parseThreadSummary(text);
+function SummaryLists({ text, dimmed, partial }: { text: string; dimmed?: boolean; partial?: boolean }) {
+  const { points, actions } = parseThreadSummary(text, { partial });
   if (points.length === 0 && actions.length === 0) return null;
   const title = "text-[0.6875rem] font-semibold text-text-tertiary";
   const list = "list-disc pl-4 space-y-0.5 text-xs leading-relaxed";
@@ -171,12 +172,23 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
   );
 
   // The automatic summary: long conversations only, never for a closed card,
-  // once for each state of the thread (after an error it waits for "Riprova").
+  // once for each state of the thread (after an error it waits for "Riprova"),
+  // and only when the user stays on the thread: going through the list with
+  // the keyboard must not send a conversation to the model at every step.
   const wantsAutomatic = automatic && long && !collapsed && (shown === null || stale);
+  const [dwelling, setDwelling] = useState(false);
   useEffect(() => {
     if (!wantsAutomatic || ready !== version || loading || attemptedRef.current === version) return;
-    attemptedRef.current = version;
-    void generate(false);
+    setDwelling(true);
+    const timer = setTimeout(() => {
+      setDwelling(false);
+      attemptedRef.current = version;
+      void generate(false);
+    }, SUMMARY_DWELL_MS);
+    return () => {
+      clearTimeout(timer);
+      setDwelling(false);
+    };
   }, [wantsAutomatic, ready, version, loading, generate]);
 
   const toggleCollapsed = useCallback(() => {
@@ -188,7 +200,10 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
 
   if (!available || !hasMessages) return null;
 
-  const hasCard = shown !== null || loading || error !== null;
+  // The card is already there while the automatic summary waits to start,
+  // so nothing jumps when the text begins to arrive.
+  const busy = loading || dwelling;
+  const hasCard = shown !== null || busy || error !== null;
   if (!hasCard) {
     if (ready !== version) return null;
     // About to start by itself: no button flashing before the card.
@@ -210,7 +225,9 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
   }
 
   const writtenBy = shown ? [shown.servedBy, shown.model].filter(Boolean).join(" · ") : "";
-  const arriving = draft !== null && draft.trim() !== "";
+  // What has arrived replaces the skeleton once there is a line to show.
+  const arrivingLines = draft ? parseThreadSummary(draft, { partial: true }) : null;
+  const arriving = arrivingLines !== null && arrivingLines.points.length + arrivingLines.actions.length > 0;
 
   return (
     <div className="mx-4 my-2 rounded-lg bg-accent/5 border border-accent/20">
@@ -232,7 +249,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
             <span aria-hidden="true">✦</span> AI · può contenere errori
           </span>
         </button>
-        {!loading && (
+        {!busy && (
           <button
             onClick={() => void generate(true)}
             title="Rigenera il riassunto"
@@ -247,7 +264,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
         <div className="px-3 pb-3 space-y-2">
           {stale && (
             <p className="text-xs text-text-secondary">
-              {loading ? (
+              {busy ? (
                 "Ci sono nuovi messaggi: aggiorno il riassunto…"
               ) : (
                 <>
@@ -267,18 +284,18 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
               </button>
             </p>
           )}
-          {arriving ? (
-            <SummaryLists text={draft} />
+          {arriving && draft ? (
+            <SummaryLists text={draft} partial />
           ) : (
             <>
-              {loading && !shown && (
+              {busy && !shown && (
                 <div role="status" aria-label="Sto scrivendo il riassunto" className="space-y-1.5 py-0.5 animate-pulse">
                   <div className="h-2.5 rounded bg-accent/15 w-11/12" />
                   <div className="h-2.5 rounded bg-accent/15 w-9/12" />
                   <div className="h-2.5 rounded bg-accent/15 w-10/12" />
                 </div>
               )}
-              {shown && <SummaryLists text={shown.text} dimmed={loading} />}
+              {shown && <SummaryLists text={shown.text} dimmed={busy} />}
             </>
           )}
         </div>

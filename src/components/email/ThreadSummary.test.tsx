@@ -1,5 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+/** How long a thread must stay open before its summary starts by itself: none, except where that is what is tested. */
+const dwell = vi.hoisted(() => ({ ms: 0 }));
 
 vi.mock("@/services/ai/features", () => ({
   isAiFeatureUsable: vi.fn(),
@@ -9,6 +12,9 @@ vi.mock("@/services/ai/router", () => ({ isAiAvailable: vi.fn() }));
 vi.mock("@/services/ai/threadSummary", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/ai/threadSummary")>();
   return {
+    get SUMMARY_DWELL_MS() {
+      return dwell.ms;
+    },
     isLongThread: actual.isLongThread,
     parseThreadSummary: actual.parseThreadSummary,
     generateThreadSummary: vi.fn(),
@@ -48,6 +54,7 @@ function written(text: string): ThreadSummaryResult {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  dwell.ms = 0;
   vi.mocked(isAiFeatureUsable).mockResolvedValue(true);
   vi.mocked(isAiAvailable).mockResolvedValue(true);
   vi.mocked(generateThreadSummary).mockResolvedValue(written(SUMMARY));
@@ -57,6 +64,10 @@ beforeEach(() => {
   useAccountStore.setState({
     accounts: [{ id: "acc1", email: "io@example.com", displayName: "Federico", avatarUrl: null, isActive: true }],
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("ThreadSummary", () => {
@@ -123,6 +134,81 @@ describe("ThreadSummary", () => {
     });
   });
 
+  describe("waiting before it starts by itself", () => {
+    beforeEach(() => {
+      dwell.ms = 700;
+    });
+
+    /** Lets the saved summary be read (promises only), then switches to fake time. */
+    async function settle() {
+      await waitFor(() => expect(readSavedThreadSummary).toHaveBeenCalled());
+      await act(async () => {});
+    }
+
+    it("asks nothing for a thread the user only passes through", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { unmount } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await settle();
+
+      // (Not 699: the clock also moved a little while the saved summary was read.)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+      unmount();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+    });
+
+    it("summarizes only the thread the user stops on when going through several", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { rerender } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await settle();
+      for (const id of ["t2", "t3", "t4"]) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(300);
+        });
+        rerender(<ThreadSummary threadId={id} accountId="acc1" messages={three} />);
+        await act(async () => {});
+      }
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700);
+      });
+
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(generateThreadSummary).mock.calls[0]?.[0]).toBe("t4");
+      expect(screen.getByText("Anna propone giovedì.")).toBeInTheDocument();
+    });
+
+    it("keeps the card's place while it waits, and shows a saved summary at once", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await settle();
+
+      // No "Riassumi" button flashing, no jump when the text arrives.
+      expect(screen.getByText("Riassunto")).toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "Sto scrivendo il riassunto" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Riassumi/ })).toBeNull();
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700);
+      });
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not wait when the user asks for the summary", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
+
+      fireEvent.click(await screen.findByRole("button", { name: /Riassumi/ }));
+
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("the quiet button", () => {
     it("summarizes on request", async () => {
       render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
@@ -174,6 +260,7 @@ describe("ThreadSummary", () => {
 
       expect(await screen.findByRole("status", { name: "Sto scrivendo il riassunto" })).toBeInTheDocument();
       expect(screen.queryByTitle("Rigenera il riassunto")).toBeNull();
+      await waitFor(() => expect(generateThreadSummary).toHaveBeenCalled());
 
       act(() => held.options().onDelta?.("Di cosa si parla\n- Anna prop"));
       act(() => held.options().onDelta?.("one giovedì."));
@@ -183,6 +270,30 @@ describe("ThreadSummary", () => {
       await act(async () => held.finish(written(SUMMARY)));
       expect(screen.getByText("Mario conferma.")).toBeInTheDocument();
       expect(screen.getByTitle("Rigenera il riassunto")).toBeInTheDocument();
+    });
+
+    it("does not show a title that is still arriving as if it were a point", async () => {
+      const held = hold();
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await waitFor(() => expect(generateThreadSummary).toHaveBeenCalled());
+      const shownLines = () => screen.queryAllByRole("listitem").map((li) => li.textContent);
+
+      // The first title, half-written: the skeleton stays, no bullet says "Di cosa".
+      act(() => held.options().onDelta?.("Di cosa"));
+      expect(shownLines()).toEqual([]);
+      expect(screen.getByRole("status")).toBeInTheDocument();
+
+      act(() => held.options().onDelta?.(" si parla\n- Anna propone giovedì.\n\nDa f"));
+      expect(shownLines()).toEqual(["Anna propone giovedì."]);
+      expect(screen.queryByText("Da fare")).toBeNull();
+
+      // "Nessuna" under "Da fare" means there is nothing to do: it never shows, not even its first letters.
+      act(() => held.options().onDelta?.("are\n- Ness"));
+      expect(shownLines()).toEqual(["Anna propone giovedì."]);
+      expect(screen.queryByText("Da fare")).toBeNull();
+      act(() => held.options().onDelta?.("una.\n- Mandare l'invito ad Anna."));
+      expect(shownLines()).toEqual(["Anna propone giovedì.", "Mandare l'invito ad Anna."]);
+      expect(screen.getByText("Da fare")).toBeInTheDocument();
     });
 
     it("starts over when another model takes over", async () => {

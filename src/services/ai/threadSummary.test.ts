@@ -168,6 +168,49 @@ describe("parseThreadSummary", () => {
     expect(parseThreadSummary("")).toEqual({ points: [], actions: [] });
   });
 
+  describe("while the answer is still arriving", () => {
+    const partial = (text: string) => parseThreadSummary(text, { partial: true });
+
+    it("shows the lines that are being written", () => {
+      expect(partial("Di cosa si parla\n- Anna chiede il prev")).toEqual({ points: ["Anna chiede il prev"], actions: [] });
+      expect(partial("Di cosa si parla\n- Anna chiede.\nDa fare\n- Rispondere en")).toEqual({ points: ["Anna chiede."], actions: ["Rispondere en"] });
+    });
+
+    it("holds back a last line that so far reads like a title", () => {
+      for (const start of ["D", "Di cosa", "Di cosa si parla", "## Di cosa si pa", "**Di cosa"]) {
+        expect(partial(start)).toEqual({ points: [], actions: [] });
+      }
+      for (const start of ["D", "Da", "Da f", "Da fare", "Cose da f", "**Da fa"]) {
+        expect(partial(`Di cosa si parla\n- Anna chiede il preventivo.\n\n${start}`)).toEqual({
+          points: ["Anna chiede il preventivo."],
+          actions: [],
+        });
+      }
+    });
+
+    it("lets the line through as soon as it cannot be a title any more", () => {
+      expect(partial("Di cosa si parla\n- Da febbraio il prezzo sale").points).toEqual(["Da febbraio il prezzo sale"]);
+      expect(partial("Da fe").points).toEqual(["Da fe"]);
+      // Only the last line is in doubt: earlier ones are finished.
+      expect(partial("Da\n- Altro").points).toEqual(["Da", "Altro"]);
+    });
+
+    it("holds back the beginning of «nessuna» under «Da fare», which will not be shown", () => {
+      for (const start of ["N", "Ness", "Nessuna", "Nie", "Nul"]) {
+        expect(partial(`Da fare\n- ${start}`).actions).toEqual([]);
+      }
+      expect(partial("Da fare\n- Nessuna azione richiesta.").actions).toEqual([]);
+      expect(partial("Da fare\n- Non serve rispondere prima di lunedì, ma conviene mandare il preventivo intero").actions).toHaveLength(1);
+      // Among the points such a word is just the start of a sentence.
+      expect(partial("Di cosa si parla\n- Ness").points).toEqual(["Ness"]);
+    });
+
+    it("reads a finished answer the same way with or without it", () => {
+      const done = "Di cosa si parla\n- Anna propone giovedì.\n\nDa fare\n- Mandare l'invito.";
+      expect(partial(done)).toEqual(parseThreadSummary(done));
+    });
+  });
+
   it("keeps markup as text: nothing in the answer becomes HTML", () => {
     expect(parseThreadSummary("- <img src=x onerror=alert(1)> ciao").points).toEqual(["<img src=x onerror=alert(1)> ciao"]);
   });
@@ -342,6 +385,25 @@ describe("the closed cards", () => {
 
     expect(await isSummaryCollapsed("acc1", "t1")).toBe(false);
     expect(JSON.parse(settings.get(SUMMARY_COLLAPSED_SETTING) ?? "")).toEqual(["acc1:t2"]);
+  });
+
+  // The main window and each thread window run their own copy of this
+  // module on the same saved list.
+  it("do not lose what another window has closed or opened meanwhile", async () => {
+    const otherWindowSaves = (keys: string[]) => settings.set(SUMMARY_COLLAPSED_SETTING, JSON.stringify(keys));
+    await setSummaryCollapsed("acc1", "t1", true);
+
+    otherWindowSaves(["acc1:t1", "acc1:altra-finestra"]);
+    expect(await isSummaryCollapsed("acc1", "altra-finestra")).toBe(true);
+    await setSummaryCollapsed("acc1", "t2", true);
+
+    expect(JSON.parse(settings.get(SUMMARY_COLLAPSED_SETTING) ?? "")).toEqual(["acc1:t1", "acc1:altra-finestra", "acc1:t2"]);
+
+    // The other window opens the card of "t1" again.
+    otherWindowSaves(["acc1:altra-finestra", "acc1:t2"]);
+    expect(await isSummaryCollapsed("acc1", "t1")).toBe(false);
+    await setSummaryCollapsed("acc1", "t3", true);
+    expect(JSON.parse(settings.get(SUMMARY_COLLAPSED_SETTING) ?? "")).toEqual(["acc1:altra-finestra", "acc1:t2", "acc1:t3"]);
   });
 
   it("forget the oldest ones beyond the cap", async () => {
