@@ -549,10 +549,86 @@ describe("signInWithChatGpt", () => {
     expect(accounts.size).toBe(1);
   });
 
-  it("does not take the requested scopes as granted when the answer names none", async () => {
+  it("goes by the callback's scopes when the token answer names none", async () => {
     fake.grantedScope = null;
+    fake.browser = (url) => fake.approve(url, { scope: "openid profile email offline_access" });
 
     expect((await failure(signIn())).reason).toBe("no_plan");
+    expect(accounts.size).toBe(0);
+  });
+
+  it("goes by the access token's own scopes when it is a JWT and the answer names none", async () => {
+    fake.tokenOverride = async (fields) => {
+      fake.tokenOverride = () => undefined;
+      const answer = await fake.postForm(TEST_ENDPOINTS.tokenUrl, fields);
+      const { scope: _scope, ...body } = answer.body as Record<string, unknown>;
+      return { status: 200, body: { ...body, access_token: await signer.sign({ scp: ["openid", "email"] }) } };
+    };
+
+    expect((await failure(signIn())).reason).toBe("no_plan");
+  });
+
+  // RFC 6749, section 5.1: a token answer may leave `scope` out when it grants what was asked.
+  it("takes what it asked for as granted when nothing in the answer names a scope", async () => {
+    fake.grantedScope = null;
+
+    const result = await signIn();
+
+    expect(credentialsOf(result.accountId).scopes).toEqual(PLAN_SCOPES.split(" "));
+  });
+
+  it("registers afresh after a sign-in with a half-made registration never came back", async () => {
+    fake.tokenOverride = () => ({ status: 400, body: { error: "invalid_grant" } });
+    await failure(signIn());
+    fake.tokenOverride = () => undefined;
+    expect(settings.has("chatgpt_pending_registration")).toBe(true);
+
+    // OpenAI shows an error page for the saved client id: the browser never comes back.
+    fake.browser = () => null;
+    const abort = new AbortController();
+    const stuck = signIn({ signal: abort.signal, onBrowserOpened: () => abort.abort() });
+    expect((await failure(stuck)).reason).toBe("cancelled");
+    expect(settings.has("chatgpt_pending_registration")).toBe(false);
+
+    fake.browser = (url) => fake.approve(url);
+    await signIn();
+    expect(fake.authorizeUrls.at(-1)!.searchParams.get("client_id")).toBe("dynamic_agent_client");
+  });
+
+  it("forgets a registration the token endpoint no longer knows, so the next sign-in registers again", async () => {
+    await signIn();
+    await signOutChatGpt("acc-1", { env: env() });
+    fake.tokenOverride = () => ({ status: 401, body: { error: "invalid_client" } });
+
+    const error = await failure(signIn({ accountId: "acc-1" }));
+
+    expect(error.reason).toBe("client");
+    expect(readRegistration(accounts.get("acc-1")!.meta)).toBeNull();
+
+    fake.tokenOverride = () => undefined;
+    fake.issuedClientId = "oaiapp_second";
+    const result = await signIn({ accountId: "acc-1" });
+
+    expect(fake.authorizeUrls.at(-1)!.searchParams.get("client_id")).toBe("dynamic_agent_client");
+    expect(result).toMatchObject({ accountId: "acc-1", created: false });
+    expect(credentialsOf("acc-1").clientId).toBe("oaiapp_second");
+    expect(readRegistration(accounts.get("acc-1")!.meta)?.clientId).toBe("oaiapp_second");
+  });
+
+  it("names the account after who is signed in, also when that changes", async () => {
+    await signIn();
+    expect(accounts.get("acc-1")!.label).toBe("ChatGPT (fede@example.com)");
+    await signOutChatGpt("acc-1", { env: env() });
+
+    fake.email = "federico@example.org";
+    await signIn({ accountId: "acc-1" });
+    expect(accounts.get("acc-1")!.label).toBe("ChatGPT (federico@example.org)");
+
+    accounts.clear();
+    fake.email = null;
+    fake.issuedClientId = "oaiapp_other";
+    const result = await signIn();
+    expect(accounts.get(result.accountId)!.label).toBe("ChatGPT");
   });
 
   it("signs in again for a disconnected account with its saved client id, and no ID-token hint", async () => {

@@ -95,7 +95,7 @@ export class FakeChatGpt implements ChatGptTransport {
   tokenOverride: (fields: Record<string, string>) => FormResponse | Promise<FormResponse> | undefined = () => undefined;
   /** An answer of the revocation endpoint, or "unreachable". */
   revokeAnswer: FormResponse | "unreachable" = { status: 200, body: null };
-  /** Whether the discovery document names a revocation endpoint. */
+  /** The issuer the discovery document says it speaks for. */
   discoveryIssuer = TEST_ENDPOINTS.issuer;
   /** The keys served at the JWKS address. */
   keys: JsonWebKeyEntry[];

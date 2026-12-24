@@ -46,6 +46,7 @@ export type ChatGptSignInFailure =
   | "state"
   | "registration"
   | "exchange"
+  | "client"
   | "identity"
   | "other_account"
   | "no_plan"
@@ -271,9 +272,13 @@ function splitScopes(scope: string | null | undefined): string[] {
   return (scope ?? "").split(/\s+/).filter(Boolean);
 }
 
-/** The `scope` claim of the access token, when it is a JWT that carries one. */
+/** The scopes the access token itself names, when it is a JWT that carries them (`scope`, or `scp`). */
 function accessTokenScope(accessToken: string): string | null {
-  return nonEmpty(decodeJwtPayload(accessToken)?.scope);
+  const claims = decodeJwtPayload(accessToken);
+  if (Array.isArray(claims?.scp)) {
+    return claims.scp.filter((scope): scope is string => typeof scope === "string").join(" ") || null;
+  }
+  return nonEmpty(claims?.scope) ?? nonEmpty(claims?.scp);
 }
 
 async function postForm(env: ChatGptEnv, url: string, fields: Record<string, string>): Promise<FormResponse> {
@@ -306,6 +311,9 @@ async function exchangeCode(
   const code = oauthErrorCode(response.body);
   if (code === "invalid_grant") {
     throw new ChatGptSignInError("exchange", "Il codice di accesso è scaduto o è già stato usato. Riprova.", code);
+  }
+  if (code === "invalid_client") {
+    throw new ChatGptSignInError("client", "ChatGPT non riconosce più questa app. Riprova: verrà registrata di nuovo.", code);
   }
   if (response.status >= 500) throw new ChatGptSignInError("network", NETWORK_MESSAGE, `HTTP ${response.status}`);
   throw new ChatGptSignInError(
@@ -581,6 +589,10 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
     try {
       params = await arrival;
     } catch (err) {
+      // The browser never came back. If that is because OpenAI no longer knows
+      // the client id of a registration left half way, asking with it again
+      // would end the same way: the next attempt registers afresh.
+      if (pendingRegistration) await deleteSetting(PENDING_REGISTRATION_SETTING).catch(() => {});
       if (signal?.aborted) throw cancelled();
       // The listener's own reasons (time ran out, port lost) are already Italian sentences.
       throw new ChatGptSignInError(
@@ -609,7 +621,17 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
   // that trying again does not register the app a second time.
   if (callback.registered) await savePendingRegistration(env, callback.clientId, false);
 
-  const tokens = await exchangeCode(env, { clientId: callback.clientId, code: callback.code, codeVerifier, redirectUri });
+  let tokens: TokenSet;
+  try {
+    tokens = await exchangeCode(env, { clientId: callback.clientId, code: callback.code, codeVerifier, redirectUri });
+  } catch (err) {
+    // A client id the token endpoint does not know is of no use to a later attempt.
+    if (err instanceof ChatGptSignInError && err.reason === "client") {
+      await deleteSetting(PENDING_REGISTRATION_SETTING).catch(() => {});
+      if (existing) await forgetCredentials(existing.id, true).catch(() => {});
+    }
+    throw err;
+  }
   const abandon = async (error: ChatGptSignInError): Promise<never> => {
     // Tokens that will not be kept should not stay valid at OpenAI.
     await revokeRefreshToken(env, callback.clientId, tokens.refreshToken, 1).catch(() => false);
@@ -635,8 +657,11 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
   }
 
   // What was granted is what the token answer says; when it does not say, the
-  // access token's own claim, then the callback. Having asked is not enough.
-  const scopes = splitScopes(tokens.scope ?? accessTokenScope(tokens.accessToken) ?? callback.scope);
+  // access token's own claim, then the callback. An answer that names no scope
+  // anywhere grants what was asked for (RFC 6749, section 5.1).
+  const scopes = splitScopes(
+    tokens.scope ?? accessTokenScope(tokens.accessToken) ?? callback.scope ?? CHATGPT_SCOPES.join(" "),
+  );
   if (!scopes.includes(CHATGPT_PLAN_SCOPE)) {
     if (existing && registration) {
       await updateAiAccount(existing.id, {
@@ -689,6 +714,8 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
   if (target) {
     const kept = readRegistration(target.meta);
     await updateAiAccount(target.id, {
+      // The name follows who is signed in (nothing else names a ChatGPT account).
+      label: accountLabel(identity.email),
       secret: serializeCredentials(credentials),
       meta: withRegistration(target.meta, { ...saved, ...(kept?.welcomed ? { welcomed: true } : {}) }),
     });
