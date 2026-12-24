@@ -15,6 +15,7 @@ import { VolumeX } from "lucide-react";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
 import { isNoReplyAddress } from "@/utils/noReply";
 import { ThreadSummary } from "./ThreadSummary";
+import { ThreadSubjectText } from "./ThreadSubjectText";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
 import { ContactSidebar } from "./ContactSidebar";
 import { TaskSidebar } from "@/components/tasks/TaskSidebar";
@@ -437,7 +438,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
         {/* Thread subject */}
         <div className="px-6 py-3 border-b border-border-primary">
           <h1 className="text-lg font-semibold text-text-primary flex items-center gap-2">
-            {thread.subject ?? "(Nessun oggetto)"}
+            <ThreadSubjectText subject={thread.subject} messages={messages} />
             {thread.isMuted && (
               <span className="text-warning shrink-0" title="Silenziata">
                 <VolumeX size={16} />
