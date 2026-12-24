@@ -3,8 +3,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 const { translationUsable } = vi.hoisted(() => ({ translationUsable: { value: true } }));
 
-vi.mock("@/hooks/useAiFeature", () => ({
-  useAiFeature: (id: string) => id === "translation" && translationUsable.value,
+// The same answer every message of the window gets: asked once, not once more for the menu.
+vi.mock("@/hooks/translationShared", () => ({
+  useTranslationUsable: () => translationUsable.value,
 }));
 
 import { ContextMenuPortal } from "./ContextMenuPortal";

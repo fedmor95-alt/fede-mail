@@ -135,6 +135,27 @@ export function TranslationBanner({
     );
   }
 
+  if (view.kind === "silenced") {
+    return (
+      <div
+        role="status"
+        className="flex items-center gap-2 px-3 py-2 mb-2 text-xs bg-bg-tertiary rounded-md border border-border-secondary"
+      >
+        <Languages size={14} className="text-text-tertiary shrink-0" />
+        <span className="text-text-secondary min-w-0">
+          Non ti proporrò più di tradurre {fromLanguage(view.sourceLang)}.
+        </span>
+        <button type="button" onClick={() => onSetPref("ask")} className={LINK_BUTTON}>
+          Annulla
+        </button>
+        <span className="flex-1" />
+        <button type="button" onClick={onDismiss} className={ICON_BUTTON} title="Chiudi" aria-label="Chiudi">
+          <X size={14} />
+        </button>
+      </div>
+    );
+  }
+
   if (view.kind === "done") {
     const from = view.sourceLang ? ` ${fromLanguage(view.sourceLang)}` : "";
     const into = !view.sourceLang || !view.targetIsDefault ? ` in ${languageName(view.targetLang)}` : "";
@@ -143,13 +164,23 @@ export function TranslationBanner({
       <div className="px-3 py-2 mb-2 text-xs bg-accent/5 rounded-md border border-accent/20">
         <div className="flex items-center gap-2">
           <Languages size={14} className="text-accent shrink-0" />
-          <span className="text-text-secondary inline-flex items-center gap-1 min-w-0" title={servedBy}>
-            <span className="truncate">
-              Tradotto{from}
-              {into}
-            </span>
-            <span aria-hidden="true">·</span>
-            <AiMark />
+          <span
+            className="text-text-secondary inline-flex items-center gap-1 min-w-0"
+            title={view.showingOriginal ? undefined : servedBy}
+          >
+            {view.showingOriginal ? (
+              // The text on screen is the sender's own: it is not marked as written by AI.
+              <span className="truncate">Testo originale</span>
+            ) : (
+              <>
+                <span className="truncate">
+                  Tradotto{from}
+                  {into}
+                </span>
+                <span aria-hidden="true">·</span>
+                <AiMark />
+              </>
+            )}
           </span>
           <button type="button" onClick={onToggleOriginal} className={LINK_BUTTON}>
             {view.showingOriginal ? "Mostra traduzione" : "Mostra originale"}
@@ -162,9 +193,13 @@ export function TranslationBanner({
             <span className="text-text-tertiary">Oggetto:</span> {view.subject}
           </div>
         )}
-        {view.untranslated > 0 && (
+        {view.untranslated > 0 && !view.showingOriginal && (
           <div className="mt-1 flex items-center gap-2 text-text-tertiary">
-            <span>Alcune parti sono rimaste nella lingua originale.</span>
+            <span>
+              {view.stopped
+                ? `Traduzione interrotta: alcune parti sono rimaste nella lingua originale. ${view.stopped}`
+                : "Alcune parti sono rimaste nella lingua originale."}
+            </span>
             <button type="button" onClick={onRetry} className={LINK_BUTTON}>
               Riprova
             </button>
@@ -178,7 +213,9 @@ export function TranslationBanner({
   return (
     <div className="flex items-center gap-2 px-3 py-2 mb-2 text-xs bg-bg-tertiary rounded-md border border-border-secondary">
       <Languages size={14} className="text-text-tertiary shrink-0" />
-      <span className="text-text-secondary min-w-0">Questo messaggio sembra in {languageName(view.sourceLang)}.</span>
+      <span className="text-text-secondary min-w-0">
+        Questo messaggio sembra in {view.sourceLang ? languageName(view.sourceLang) : "un'altra lingua"}.
+      </span>
       <button type="button" onClick={() => onTranslate(view.targetLang)} className={LINK_BUTTON}>
         Traduci in {languageName(view.targetLang)}
       </button>

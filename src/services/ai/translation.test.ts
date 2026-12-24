@@ -376,10 +376,72 @@ describe("translateEmailHtml", () => {
   it("refuses answers whose items are not all strings", async () => {
     useModel((items) => JSON.stringify({ translations: items.map((item) => ({ text: item.text })) }));
 
-    const out = await translateEmailHtml("<p>Hello</p>", "it");
+    await expect(translateEmailHtml("<p>Hello</p>", "it")).rejects.toMatchObject({ code: "BAD_RESPONSE" });
 
     expect(jsonCalls).toHaveLength(2);
-    expect(out).toBe("<p>Hello</p>");
+  });
+
+  it("does not ask a second time when the router has already tried every model on the line", async () => {
+    runAiJson.mockImplementation(async () => {
+      const err = new AiError("BAD_RESPONSE");
+      err.attempts = [
+        { accountId: "ai-1", model: "a", error: "BAD_RESPONSE" },
+        { accountId: "ai-2", model: "b", error: "BAD_RESPONSE" },
+      ];
+      throw err;
+    });
+
+    await expect(translateEmailHtml("<p>Hello</p>", "it")).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+
+    expect(runAiJson).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails, instead of handing back the original as a translation, when no part could be translated", async () => {
+    useModel(() => JSON.stringify({ translations: [] }));
+    await expect(translateEmailHtml("<p>Hello</p><p>World</p>", "it")).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+
+    runAiJson.mockRejectedValue(new AiError("REFUSED"));
+    await expect(translateEmailHtml("<p>Hello</p><p>World</p>", "it")).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "Il modello ha rifiutato la richiesta.",
+    });
+  });
+
+  it("translates what the sender answers between the quoted passages of a Gmail reply", async () => {
+    const gmail =
+      '<div dir="ltr">See my answers below.</div><br>' +
+      '<div class="gmail_quote">' +
+      '<div dir="ltr" class="gmail_attr">On Mon, 3 Mar 2026 at 10:15, Anna &lt;<a href="mailto:a@x.it">a@x.it</a>&gt; wrote:<br></div>' +
+      '<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">Can you deliver on Monday?</blockquote>' +
+      "<div>Yes, Monday morning is fine.</div>" +
+      '<blockquote class="gmail_quote" style="margin:0 0 0 .8ex">And the invoice?</blockquote>' +
+      "<div>It goes out tomorrow.</div>" +
+      "</div>";
+
+    const out = await translateEmailHtml(gmail, "it");
+
+    expect(sentTexts()).toEqual(["See my answers below.", "Yes, Monday morning is fine.", "It goes out tomorrow."]);
+    expect(out).toContain("«YES, MONDAY MORNING IS FINE.»");
+    expect(out).toContain("Can you deliver on Monday?");
+    expect(out).toContain("wrote:");
+    expect(out).not.toContain("velo-tq");
+  });
+
+  it("leaves alone the «On … wrote:» line an older Gmail put above the quote as bare text", async () => {
+    const gmail =
+      "<div>Thanks, see you there.</div>" +
+      '<div class="gmail_extra"><div class="gmail_quote">On Mon, 3 Mar 2026 at 10:15, Anna wrote:<br>' +
+      '<blockquote class="gmail_quote">Old message text</blockquote>My answer under it.</div></div>';
+
+    await translateEmailHtml(gmail, "it");
+
+    expect(sentTexts()).toEqual(["Thanks, see you there.", "My answer under it."]);
+  });
+
+  it("translates preformatted text and leaves code alone", async () => {
+    await translateEmailHtml("<pre>Hello from a plain mail</pre><p>Run <code>npm install</code> now</p>", "it");
+
+    expect(sentTexts()).toEqual(["Hello from a plain mail", "Run", "now"]);
   });
 
   it("keeps the original where the model answered with an empty string", async () => {
@@ -453,6 +515,7 @@ describe("translateMessage", () => {
       servedBy,
       fromCache: false,
       untranslated: 0,
+      stopped: null,
     });
   });
 
@@ -512,15 +575,232 @@ describe("translateMessage", () => {
     );
   });
 
-  it("returns a partial translation without saving it", async () => {
+  it("fails and saves nothing when no part of the message could be translated", async () => {
     useModel(() => JSON.stringify({ translations: ["only one"] }));
 
-    const result = await translateMessage(message, "it");
+    await expect(translateMessage(message, "it")).rejects.toMatchObject({
+      code: "BAD_RESPONSE",
+      message: "La risposta del modello non era utilizzabile. Riprova.",
+    });
+    // Nothing that could be shown as a translation.
+    expect([...results.values()].map((row) => JSON.parse(row.content))).toEqual([{ v: 1, failed: "BAD_RESPONSE" }]);
+  });
 
-    expect(result.untranslated).toBe(3);
-    expect(result.subject).toBe("Your order");
-    expect(result.bodyHtml).toBe(message.bodyHtml);
+  it("does not send again, unasked, a message the models could not translate", async () => {
+    useModel(() => JSON.stringify({ translations: [] }));
+    await expect(translateMessage(message, "it", { automatic: true })).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+    const paid = runAiJson.mock.calls.length;
+    expect(paid).toBeGreaterThan(0);
+
+    // Opened again, with the language set to «always»: the same answer, and no request.
+    await expect(translateMessage(message, "it", { automatic: true })).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+    expect(runAiJson).toHaveBeenCalledTimes(paid);
+
+    // The user asks: it is tried for real, and a good answer replaces the note.
+    useModel(obedient);
+    const result = await translateMessage(message, "it");
+    expect(result.subject).toBe("«YOUR ORDER»");
+    expect((await translateMessage(message, "it", { automatic: true })).fromCache).toBe(true);
+  });
+
+  it("does not remember a failure that was not the models' answer", async () => {
+    runAiJson.mockRejectedValue(new AiError("NETWORK_ERROR"));
+    await expect(translateMessage(message, "it", { automatic: true })).rejects.toMatchObject({ code: "NETWORK_ERROR" });
     expect(results.size).toBe(0);
+
+    useModel(obedient);
+    expect((await translateMessage(message, "it", { automatic: true })).subject).toBe("«YOUR ORDER»");
+  });
+
+  describe("a message that takes several requests", () => {
+    const group = (n: number) => `Group ${n} text. `.repeat(180).trim();
+    const long: MessageToTranslate = {
+      ...message,
+      id: "msg-long",
+      subject: null,
+      bodyHtml: [0, 1, 2].map((n) => `<p>${group(n)}</p>`).join(""),
+      bodyText: null,
+    };
+    const key = "acc-1|thread-1|translation|msg-long:it";
+    const paragraphs = (html: string | null) => Array.from(parse(html ?? "").querySelectorAll("p")).map((p) => p.textContent!);
+    const firstTexts = () => jsonCalls.map((call) => call.items[0]!.text.slice(0, 7));
+    const tradotto: Model = (items) => JSON.stringify({ translations: items.map((item) => `IT ${item.text.slice(0, 7)}`) });
+    /** Answers like `tradotto`, except for the groups that fail. */
+    const failing = (bad: number, failure: () => never | string): Model => (items, call) =>
+      items[0]!.text.startsWith(`Group ${bad}`) ? failure() : tradotto(items, call);
+
+    it("keeps what was translated when a later request fails, says why, and saves it", async () => {
+      useModel(
+        failing(2, () => {
+          throw new AiError("RATE_LIMITED");
+        }),
+      );
+
+      const result = await translateMessage(long, "it");
+
+      expect(paragraphs(result.bodyHtml)).toEqual(["IT Group 0", "IT Group 1", group(2)]);
+      expect(result.untranslated).toBe(1);
+      expect(result.stopped).toBe("Troppe richieste in poco tempo. Riprova tra un minuto.");
+      expect(result.servedBy).toEqual(servedBy);
+      const saved = JSON.parse(results.get(key)!.content);
+      expect(saved).toMatchObject({ untranslated: 1, progress: { pieces: ["IT Group 0", "IT Group 1", null] } });
+    });
+
+    it("fails when the very first request fails: there is nothing to keep", async () => {
+      runAiJson.mockRejectedValue(new AiError("NETWORK_ERROR"));
+
+      await expect(translateMessage(long, "it")).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+      expect(results.size).toBe(0);
+    });
+
+    it("shows a saved partial translation as it is, and on retry asks only for what is missing", async () => {
+      useModel(failing(1, () => JSON.stringify({ translations: [] })));
+      const first = await translateMessage(long, "it");
+      expect(first.untranslated).toBe(1);
+      expect(first.stopped).toBeNull();
+      expect(paragraphs(first.bodyHtml)).toEqual(["IT Group 0", group(1), "IT Group 2"]);
+
+      // Opening the message again does not pay for it again.
+      jsonCalls = [];
+      runAiJson.mockClear();
+      const again = await translateMessage(long, "it");
+      expect(runAiJson).not.toHaveBeenCalled();
+      expect(again).toEqual({ ...first, fromCache: true });
+
+      // «Riprova»: only the missing group goes to the model.
+      useModel(tradotto);
+      const retried = await translateMessage(long, "it", { retry: true });
+      expect(firstTexts()).toEqual(["Group 1"]);
+      expect(retried.untranslated).toBe(0);
+      expect(paragraphs(retried.bodyHtml)).toEqual(["IT Group 0", "IT Group 1", "IT Group 2"]);
+      expect(JSON.parse(results.get(key)!.content).progress).toBeUndefined();
+
+      // Complete now: a retry has nothing to ask.
+      runAiJson.mockClear();
+      expect((await translateMessage(long, "it", { retry: true })).fromCache).toBe(true);
+      expect(runAiJson).not.toHaveBeenCalled();
+    });
+
+    it("keeps the saved partial translation when the retry fails too", async () => {
+      useModel(failing(1, () => JSON.stringify({ translations: [] })));
+      await translateMessage(long, "it");
+
+      runAiJson.mockRejectedValue(new AiError("NETWORK_ERROR"));
+      const retried = await translateMessage(long, "it", { retry: true });
+
+      expect(retried.untranslated).toBe(1);
+      expect(retried.stopped).toBe("Il servizio AI non è raggiungibile. Controlla la connessione.");
+      expect(paragraphs(retried.bodyHtml)).toEqual(["IT Group 0", group(1), "IT Group 2"]);
+    });
+
+    it("saves what it has when it is stopped, and goes on from there the next time", async () => {
+      const controller = new AbortController();
+      useModel((items, call) => {
+        if (call === 2) controller.abort();
+        return tradotto(items, call);
+      });
+
+      await expect(translateMessage(long, "it", { signal: controller.signal })).rejects.toMatchObject({ code: "ABORTED" });
+      expect(firstTexts()).toEqual(["Group 0", "Group 1"]);
+      expect(JSON.parse(results.get(key)!.content)).toMatchObject({ unfinished: true });
+
+      // Unfinished work is never shown as a translation: it is finished first.
+      jsonCalls = [];
+      useModel(tradotto);
+      const result = await translateMessage(long, "it");
+      expect(firstTexts()).toEqual(["Group 2"]);
+      expect(result).toMatchObject({ fromCache: false, untranslated: 0, stopped: null });
+      expect(paragraphs(result.bodyHtml)).toEqual(["IT Group 0", "IT Group 1", "IT Group 2"]);
+    });
+
+    it("lets the request under way finish when the reader has moved on", async () => {
+      let reading = true;
+      useModel((items, call) => {
+        reading = false;
+        return tradotto(items, call);
+      });
+
+      await expect(translateMessage(long, "it", { shouldContinue: () => reading })).rejects.toMatchObject({
+        code: "ABORTED",
+      });
+
+      // The first request was not dropped: its answer is kept.
+      expect(firstTexts()).toEqual(["Group 0"]);
+      expect(JSON.parse(results.get(key)!.content)).toMatchObject({
+        unfinished: true,
+        progress: { pieces: ["IT Group 0", null, null] },
+      });
+    });
+
+    it("does not use saved pieces for a message whose text is cut differently", async () => {
+      const progress = { mark: "3:other", pieces: ["WRONG", "WRONG", "WRONG"] };
+      results.set(key, {
+        content: JSON.stringify({ v: 1, unfinished: true, progress }),
+        fingerprint: translationFingerprint(long),
+        model: null,
+      });
+      useModel(tradotto);
+
+      const result = await translateMessage(long, "it");
+
+      expect(jsonCalls).toHaveLength(3);
+      expect(result.bodyHtml).not.toContain("WRONG");
+    });
+  });
+
+  describe("when translation is switched off", () => {
+    const OFF = "La funzione «Traduzione dei messaggi» è spenta nelle impostazioni.";
+
+    it("asks no model and shows no saved translation", async () => {
+      await translateMessage(message, "it");
+      runAiJson.mockClear();
+      settings.set("ai_translation", "false");
+
+      await expect(translateMessage(message, "it")).rejects.toMatchObject({ code: "NOT_CONFIGURED", message: OFF });
+      await expect(translateEmailHtml("<p>Hello</p>", "it")).rejects.toMatchObject({ code: "NOT_CONFIGURED", message: OFF });
+      await expect(translateText("Hello", "it")).rejects.toMatchObject({ code: "NOT_CONFIGURED", message: OFF });
+      expect(runAiJson).not.toHaveBeenCalled();
+      expect(runAi).not.toHaveBeenCalled();
+    });
+
+    it("says so when all of AI is off", async () => {
+      settings.set("ai_enabled", "false");
+
+      await expect(translateMessage(message, "it")).rejects.toMatchObject({
+        code: "NOT_CONFIGURED",
+        message: "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.",
+      });
+      expect(runAiJson).not.toHaveBeenCalled();
+    });
+
+    it("stops a translation that is running, before its next request", async () => {
+      const html = [0, 1, 2].map((n) => `<p>${`Group ${n} text. `.repeat(180).trim()}</p>`).join("");
+      useModel((items) => {
+        // Switched off (in this window or another) while the first request is out.
+        settings.set("ai_translation", "false");
+        return JSON.stringify({ translations: items.map(() => "tradotto") });
+      });
+
+      await expect(
+        translateMessage({ ...message, id: "msg-off", subject: null, bodyHtml: html, bodyText: null }, "it"),
+      ).rejects.toMatchObject({ code: "NOT_CONFIGURED", message: OFF });
+
+      expect(jsonCalls).toHaveLength(1);
+    });
+
+    it("goes by the switch of the feature it is called for", async () => {
+      settings.set("ai_translation", "false");
+
+      // Translating a draft belongs to writing help: the reading switch does not stop it.
+      const out = await translateEmailHtml("<p>Hello</p>", "it", { feature: "inline_writing" });
+      expect(out).toBe("<p>«HELLO»</p>");
+      expect(jsonCalls[0]!.task).toEqual({ feature: "inline_writing", tier: "interactive" });
+
+      settings.set("ai_inline_writing", "false");
+      await expect(translateText("<p>Hello</p>", "it", { feature: "inline_writing" })).rejects.toMatchObject({
+        code: "NOT_CONFIGURED",
+      });
+    });
   });
 
   it("translates a plain-text message paragraph by paragraph, keeping quotes and blank lines", async () => {
@@ -557,6 +837,73 @@ describe("translateMessage", () => {
         "«BYE»",
       ].join("\n"),
     );
+  });
+
+  it("does not take a sentence that ends in «wrote:» for the start of a quoted message", async () => {
+    const text = [
+      "Hi Mario, thanks for the report.",
+      "",
+      "I have 3 remarks about what John wrote:",
+      "",
+      "First, the price is too high.",
+      "",
+      "On page 3 of the 2024 report John wrote:",
+      "the numbers are final.",
+      "",
+      "Second, the delivery date is wrong.",
+    ].join("\n");
+
+    const result = await translateMessage({ ...message, subject: null, bodyHtml: null, bodyText: text }, "it");
+
+    expect(sentTexts()).toEqual([
+      "Hi Mario, thanks for the report.",
+      "I have 3 remarks about what John wrote:",
+      "First, the price is too high.",
+      "On page 3 of the 2024 report John wrote:\nthe numbers are final.",
+      "Second, the delivery date is wrong.",
+    ]);
+    expect(result.untranslated).toBe(0);
+    expect(result.bodyText).toContain("«SECOND, THE DELIVERY DATE IS WRONG.»");
+  });
+
+  it("sets aside only the attribution line, also when it is wrapped or follows the text directly", async () => {
+    const text = [
+      "Fine for me, see you there.",
+      "Il giorno lun 3 mar 2026 alle ore 10:15 Anna Rossi",
+      "<anna.rossi@example.com> ha scritto:",
+      "> Is Tuesday fine for you?",
+      "",
+      "One more thing: bring the contract.",
+    ].join("\n");
+
+    const result = await translateMessage({ ...message, subject: null, bodyHtml: null, bodyText: text }, "it");
+
+    expect(sentTexts()).toEqual(["Fine for me, see you there.", "One more thing: bring the contract."]);
+    expect(result.bodyText).toBe(
+      [
+        "«FINE FOR ME, SEE YOU THERE.»",
+        "Il giorno lun 3 mar 2026 alle ore 10:15 Anna Rossi",
+        "<anna.rossi@example.com> ha scritto:",
+        "> Is Tuesday fine for you?",
+        "",
+        "«ONE MORE THING: BRING THE CONTRACT.»",
+      ].join("\n"),
+    );
+  });
+
+  it("takes what follows an attribution line without «>» marks for the older message", async () => {
+    const text = [
+      "Fine for me.",
+      "",
+      "Am 03.03.2026 um 10:15 schrieb Anna Rossi <anna@example.com>:",
+      "",
+      "Is Tuesday fine for you?",
+      "Let me know.",
+    ].join("\n");
+
+    await translateMessage({ ...message, subject: null, bodyHtml: null, bodyText: text }, "it");
+
+    expect(sentTexts()).toEqual(["Fine for me."]);
   });
 
   it("stops at the older message of a plain-text reply, unless the message is a forward", async () => {
@@ -631,19 +978,84 @@ describe("translateText", () => {
 
     await translateText("Buongiorno", "de", { sourceLang: "it", tone: "formale" });
 
+    expect(runAi.mock.calls[0]![0]).toEqual({ feature: "translation", tier: "interactive" });
     expect(request().system).toContain("into German");
     expect(request().system).toContain("The text is written in Italian.");
     expect(request().system).toContain("Use this tone: formale.");
   });
 
-  it("returns composer HTML as sanitized HTML", async () => {
-    answer('<p>Ciao <strong>Mario</strong></p><script>alert(1)</script><img src="x" onerror="alert(1)">');
+  it("translates short composer HTML piece by piece: the model never writes markup", async () => {
+    // A model that was talked into answering with markup, also in the stream.
+    const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script><a href="javascript:alert(3)">Ciao</a>';
+    answer(hostile);
+    useModel((items) => JSON.stringify({ translations: items.map(() => hostile) }));
+    const deltas: string[] = [];
 
-    const out = await translateText("<p>Hi <strong>Mario</strong></p>", "it");
+    const out = await translateText('<p>Hi <strong>Mario</strong>, <a href="https://example.com/">read this</a></p>', "it", {
+      onDelta: (t) => deltas.push(t),
+    });
 
-    expect(request().system).toContain("The text is HTML");
-    expect(out).toContain("<p>Ciao <strong>Mario</strong></p>");
-    expect(out).not.toMatch(/script|onerror/);
+    // No free-form request: only the numbered pieces of text.
+    expect(runAi).not.toHaveBeenCalled();
+    expect(sentTexts()).toEqual(["Hi", "Mario", "read this"]);
+    const doc = parse(out);
+    expect(doc.querySelectorAll("img, script").length).toBe(0);
+    expect(Array.from(doc.querySelectorAll("a")).map((a) => a.getAttribute("href"))).toEqual(["https://example.com/"]);
+    expect(doc.querySelectorAll("p, strong, a").length).toBe(3);
+    // What the model wrote is there as text, for the user to see and delete.
+    expect(doc.querySelector("strong")!.textContent).toBe(hostile);
+    expect(out).not.toMatch(/<script|<img/i);
+    expect(doc.querySelectorAll("[onerror]").length).toBe(0);
+    // The caller never gets raw model output to put in the editor: one call, with the final HTML.
+    expect(deltas).toEqual([out]);
+  });
+
+  it("keeps the tags and attributes of composer HTML and passes tone and source language", async () => {
+    const out = await translateText('<p style="color:red">Hi <em>Mario</em></p><ul><li>One thing</li></ul>', "it", {
+      tone: "formale",
+      sourceLang: "en",
+    });
+
+    expect(out).toBe('<p style="color:red">«HI» <em>«MARIO»</em></p><ul><li>«ONE THING»</li></ul>');
+    expect(jsonCalls[0]!.system).toContain("Use this tone: formale.");
+    expect(jsonCalls[0]!.system).toContain("The text is written in English.");
+  });
+
+  it("fails rather than return HTML half translated", async () => {
+    useModel(() => JSON.stringify({ translations: [] }));
+
+    await expect(translateText("<p>Hello</p><p>World</p>", "it")).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+  });
+
+  it("does not take plain text with angle brackets for HTML", async () => {
+    const plain = [
+      "Press <Enter> to continue, then type <your name> and <b> for bold.",
+      "If a<b and b>c then a<c. Write to Mario <mario@example.com>.",
+      "Use Map<string, number> and Array<Item> in the types, x < y > z.",
+    ];
+    for (const text of plain) {
+      runAi.mockClear();
+      answer("tradotto");
+      expect(await translateText(text, "it"), text).toBe("tradotto");
+      expect(runAi, text).toHaveBeenCalledTimes(1);
+      expect(sent()).toBe(`<email_content>\n${text}\n</email_content>`);
+    }
+    expect(runAiJson).not.toHaveBeenCalled();
+  });
+
+  it("goes by the format it is told", async () => {
+    // Text that happens to hold a closing tag, declared as text: translated as it is written.
+    answer("Scrivi </p> per chiudere il paragrafo");
+    expect(await translateText("Write </p> to close the paragraph", "it", { format: "text" })).toBe(
+      "Scrivi </p> per chiudere il paragrafo",
+    );
+    expect(runAiJson).not.toHaveBeenCalled();
+
+    // The editor's HTML without one recognisable tag, declared as HTML: handled as HTML.
+    runAi.mockClear();
+    const out = await translateText("Hello &amp; welcome", "it", { format: "html" });
+    expect(runAi).not.toHaveBeenCalled();
+    expect(out).toBe("«HELLO &amp; WELCOME»");
   });
 
   it("removes the envelope a model copied into its answer", async () => {

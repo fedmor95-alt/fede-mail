@@ -40,7 +40,7 @@ import {
   RefreshCw,
   Languages,
 } from "lucide-react";
-import { useAiFeature } from "@/hooks/useAiFeature";
+import { useTranslationUsable } from "@/hooks/translationShared";
 import { TRANSLATE_MESSAGE_EVENT } from "@/hooks/useMessageTranslation";
 import { triggerSync } from "@/services/gmail/syncManager";
 import { useUIStore } from "@/stores/uiStore";
@@ -74,7 +74,7 @@ export function ContextMenuPortal() {
   const closeMenu = useContextMenuStore((s) => s.closeMenu);
   const [snoozeTarget, setSnoozeTarget] = useState<{ threadIds: string[]; accountId: string } | null>(null);
   // Known before any menu opens, so the entry does not appear late.
-  const canTranslate = useAiFeature("translation");
+  const canTranslate = useTranslationUsable();
 
   // Snooze asked for outside a menu (swipe on a list row)
   useEffect(() => {

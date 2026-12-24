@@ -25,6 +25,7 @@ const done: TranslationBannerView = {
   showingOriginal: false,
   servedBy: { accountId: "a", label: "Claude", kind: "claude", model: "claude-haiku-5-5" },
   untranslated: 0,
+  stopped: null,
   subject: null,
 };
 
@@ -135,6 +136,27 @@ describe("TranslationBanner", () => {
       expect(handlers.onToggleOriginal).toHaveBeenCalledTimes(2);
     });
 
+    it("does not call the original a translation, nor mark it as written by AI", () => {
+      show({ ...done, showingOriginal: true, untranslated: 2 });
+
+      expect(screen.getByText("Testo originale")).toBeInTheDocument();
+      expect(screen.queryByText(/Tradotto/)).not.toBeInTheDocument();
+      expect(screen.queryByTitle("Generato dall'AI: può contenere errori")).not.toBeInTheDocument();
+      expect(screen.queryByText(/Alcune parti/)).not.toBeInTheDocument();
+    });
+
+    it("says why a translation was cut short", () => {
+      show({ ...done, untranslated: 4, stopped: "Troppe richieste in poco tempo. Riprova tra un minuto." });
+
+      expect(
+        screen.getByText(
+          "Traduzione interrotta: alcune parti sono rimaste nella lingua originale. Troppe richieste in poco tempo. Riprova tra un minuto.",
+        ),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Riprova" }));
+      expect(handlers.onRetry).toHaveBeenCalledTimes(1);
+    });
+
     it("shows the translated subject only with the translation", () => {
       const { unmount } = show({ ...done, subject: "Il tuo ordine" });
       expect(screen.getByText("Il tuo ordine")).toBeInTheDocument();
@@ -170,6 +192,33 @@ describe("TranslationBanner", () => {
       fireEvent.click(screen.getByRole("button", { name: "Altre opzioni di traduzione" }));
       fireEvent.click(screen.getByRole("menuitem", { name: "Non tradurre mai dall'inglese" }));
       expect(handlers.onSetPref).toHaveBeenCalledWith("ask");
+    });
+  });
+
+  describe("when the language cannot be named", () => {
+    it("offers the translation without a name and without «always» or «never»", () => {
+      show({ kind: "offer", sourceLang: null, targetLang: "it" });
+
+      expect(screen.getByText("Questo messaggio sembra in un'altra lingua.")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Traduci in italiano" }));
+      expect(handlers.onTranslate).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Altre opzioni di traduzione" }));
+      expect(screen.queryByRole("menuitem", { name: /Traduci sempre|Non tradurre mai/ })).not.toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "Traduci in…" })).toBeInTheDocument();
+    });
+  });
+
+  describe("after «never»", () => {
+    it("says what was chosen and lets the user take it back or close the notice", () => {
+      show({ kind: "silenced", sourceLang: "es" });
+
+      expect(screen.getByRole("status")).toHaveTextContent("Non ti proporrò più di tradurre dallo spagnolo.");
+      fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+      expect(handlers.onSetPref).toHaveBeenCalledWith("ask");
+      fireEvent.click(screen.getByRole("button", { name: "Chiudi" }));
+      expect(handlers.onDismiss).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Altre opzioni di traduzione" })).not.toBeInTheDocument();
     });
   });
 

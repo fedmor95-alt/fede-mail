@@ -1,16 +1,34 @@
-import { getSetting, setSetting } from "@/services/db/settings";
 import { getAiResult, saveAiResult } from "@/services/db/aiResults";
 import type { AiServedBy } from "@/stores/aiStatusStore";
 import { sanitizeHtml } from "@/utils/sanitize";
-import { asEmailHtml } from "./aiService";
 import { htmlToPlainText, isForwardSubject, roomFor, wrapEmailContent } from "./context";
 import { AiError } from "./errors";
+import { getAiFeature, isAiFeatureEnabled, isAiMasterEnabled, type AiFeatureId } from "./features";
 import { normalizeLanguage } from "./languageNames";
 import { textMark } from "./mark";
 import { runAi, runAiJson, type AiTask } from "./router";
 
-export { detectLanguage, detectMessageLanguage, MIN_DETECT_LETTERS, type DetectedLanguage } from "./languageDetect";
+export {
+  detectLanguage,
+  detectMessageLanguage,
+  languageDistance,
+  translationAdvice,
+  MIN_DETECT_LETTERS,
+  MIN_OFFER_CONFIDENCE,
+  MIN_OFFER_DISTANCE,
+  MIN_AUTO_DISTANCE,
+  type DetectedLanguage,
+  type TranslationAdvice,
+} from "./languageDetect";
 export { languageName, fromLanguage, normalizeLanguage, COMMON_TRANSLATION_TARGETS } from "./languageNames";
+export {
+  getTranslationPrefs,
+  setTranslationPref,
+  setTranslationTarget,
+  onTranslationPrefsChanged,
+  type TranslationPrefs,
+  type TranslationPrefMode,
+} from "./translationPrefs";
 
 /**
  * Translation of mail and of text being written.
@@ -19,18 +37,20 @@ export { languageName, fromLanguage, normalizeLanguage, COMMON_TRANSLATION_TARGE
  * writes markup: the text is taken out of the message piece by piece, sent as
  * a numbered list, and each translated piece is put back where its original
  * was, as plain text. Whatever the model answers, it cannot add a tag, a
- * link or a script to the message.
+ * link or a script to the message. The same holds for HTML handed to
+ * `translateText`, whatever its length.
+ *
+ * Every call checks the feature's switch itself, again before each request:
+ * turning the switch off stops a translation that is running, in any window.
  */
 
-const TASK: AiTask = { feature: "translation", tier: "interactive" };
-
-/** A detected language is offered for translation only from this confidence up. */
-export const MIN_OFFER_CONFIDENCE = 0.05;
+/** The switch that governs reading-side translation. */
+const READING_FEATURE: AiFeatureId = "translation";
 
 /** How much text goes in one request (see `cost`), and how many pieces at most. */
 const CHUNK_COST = 3000;
 const CHUNK_ITEMS = 50;
-/** Text up to this size is translated in one streamed request by `translateText`. */
+/** Plain text up to this size is translated in one streamed request by `translateText`. */
 const SINGLE_REQUEST_COST = 3500;
 
 const UNTRUSTED_RULE =
@@ -62,6 +82,15 @@ function promptLanguage(lang: string): string {
 function cost(text: string): number {
   const wide = text.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/g)?.length ?? 0;
   return text.length + wide * 2;
+}
+
+/** Fails, with a sentence for the user, when the feature (or all of AI) is switched off. */
+async function requireFeature(feature: AiFeatureId): Promise<void> {
+  if (await isAiFeatureEnabled(feature)) return;
+  if (!(await isAiMasterEnabled())) {
+    throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
+  }
+  throw new AiError("NOT_CONFIGURED", `La funzione «${getAiFeature(feature).label}» è spenta nelle impostazioni.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -158,8 +187,20 @@ function joinPieces(pieces: Piece[]): string {
 // Asking the model
 // ---------------------------------------------------------------------------
 
-function piecesPrompt(target: string, tone?: string): string {
-  return `You translate pieces of text taken from one e-mail into ${target}.
+/** " The text is written in German." when the source language is known and is a language. */
+function sourceSentence(sourceLang?: string): string {
+  if (!sourceLang) return "";
+  try {
+    return ` The text is written in ${promptLanguage(sourceLang)}.`;
+  } catch {
+    // an unknown source language is simply not mentioned
+    return "";
+  }
+}
+
+function piecesPrompt(target: string, options: { tone?: string; sourceLang?: string }): string {
+  const { tone } = options;
+  return `You translate pieces of text taken from one e-mail into ${target}.${sourceSentence(options.sourceLang)}
 
 The user message holds a JSON array between <email_content> tags. Each element is {"i": <number>, "text": "<text>"}. ${UNTRUSTED_RULE}
 
@@ -184,16 +225,17 @@ function asTranslations(value: unknown, count: number): string[] | null {
 }
 
 /**
- * Translates one group of texts. Returns null when the model's answer could
- * not be used (wrong number of items, not JSON, refused) even at the second
- * try: the caller leaves those texts as they are. Any other failure (no
- * account, no network, stopped by the user) is thrown.
+ * Translates one group of texts. `failed` says the model's answer could not
+ * be used (wrong number of items, not JSON, refused): the caller leaves
+ * those texts as they are. Any other failure (no account, no network,
+ * stopped by the user) is thrown.
  */
 async function translateChunk(
   texts: string[],
   system: string,
+  task: AiTask,
   signal?: AbortSignal,
-): Promise<{ translations: string[]; servedBy: AiServedBy } | null> {
+): Promise<{ translations: string[]; servedBy: AiServedBy } | { failed: "BAD_RESPONSE" | "REFUSED" }> {
   const items = texts.map((text, index) => ({ i: index + 1, text }));
   const content = `Number of elements: ${texts.length}\n${wrapEmailContent(JSON.stringify(items))}`;
   const maxTokens = 400 + texts.reduce((sum, text) => sum + cost(text), 0);
@@ -201,7 +243,7 @@ async function translateChunk(
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const { value, servedBy } = await runAiJson(
-        TASK,
+        task,
         {
           system,
           messages: (budget) => {
@@ -216,41 +258,80 @@ async function translateChunk(
       return { translations: value, servedBy };
     } catch (err) {
       if (!(err instanceof AiError)) throw err;
-      if (err.code === "REFUSED") return null;
+      if (err.code === "REFUSED") return { failed: "REFUSED" };
       if (err.code !== "BAD_RESPONSE") throw err;
+      // The router has already asked every model on the line: a second round would only double the cost.
+      if ((err.attempts?.length ?? 0) > 1) break;
     }
   }
-  return null;
+  return { failed: "BAD_RESPONSE" };
 }
 
 interface TranslateSlotsOptions {
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
   tone?: string;
+  sourceLang?: string;
+  /** The feature whose switch allows the work (and that the requests are made for). */
+  feature?: AiFeatureId;
+  /** Translations obtained earlier for the pieces to send, in order (null: still to ask). */
+  known?: (string | null)[];
+  /** Asked before each request: false stops there, as if the caller had aborted. */
+  shouldContinue?: () => boolean;
 }
 
 interface TranslateSlotsResult {
-  /** Who translated the last group, or null when nothing was sent. */
+  /** Who translated the last group, or null when nothing was asked. */
   servedBy: AiServedBy | null;
-  /** How many pieces were sent to the model. */
+  /** How many pieces needed a translation (asked now or known from before). */
   sent: number;
-  /** How many of them stayed in the original language. */
+  /** How many of them are still in the original language. */
   untranslated: number;
+  /** The translation of each piece that needed one, in order (null: not translated). */
+  translations: (string | null)[];
+  /**
+   * What stopped the work before every group was asked (no network, too many
+   * requests, stopped by the caller, switch turned off), or null. What was
+   * translated before it is kept.
+   */
+  stopped: AiError | null;
+  /** A model refused at least one group. */
+  refused: boolean;
 }
 
-/** Translates the pieces of every slot, a few at a time and in order, then writes each slot back. */
+/** The error for a run that did not translate one piece. */
+function nothingTranslated(outcome: TranslateSlotsResult): AiError {
+  return outcome.stopped ?? new AiError(outcome.refused ? "REFUSED" : "BAD_RESPONSE");
+}
+
+function sendablePieces(slots: Slot[]): Piece[] {
+  return slots.flatMap((slot) => slot.pieces).filter((piece) => piece.send);
+}
+
+/**
+ * Translates the pieces of every slot, a few at a time and in order, then
+ * writes each slot back. It does not throw for a failure of the models: it
+ * stops, keeps what it has and says why in `stopped`.
+ */
 async function translateSlots(
   slots: Slot[],
   targetLang: string,
   options: TranslateSlotsOptions = {},
 ): Promise<TranslateSlotsResult> {
-  const system = piecesPrompt(promptLanguage(targetLang), options.tone);
-  const pieces = slots.flatMap((slot) => slot.pieces).filter((piece) => piece.send);
+  const feature = options.feature ?? READING_FEATURE;
+  const task: AiTask = { feature, tier: "interactive" };
+  const system = piecesPrompt(promptLanguage(targetLang), options);
+  const pieces = sendablePieces(slots);
+  pieces.forEach((piece, index) => {
+    const known = options.known?.[index];
+    if (known) piece.translated = known;
+  });
 
   const chunks: Piece[][] = [];
   let current: Piece[] = [];
   let weight = 0;
   for (const piece of pieces) {
+    if (piece.translated !== null) continue;
     const pieceCost = cost(piece.core);
     if (current.length > 0 && (weight + pieceCost > CHUNK_COST || current.length >= CHUNK_ITEMS)) {
       chunks.push(current);
@@ -263,30 +344,46 @@ async function translateSlots(
   if (current.length > 0) chunks.push(current);
 
   let servedBy: AiServedBy | null = null;
-  let untranslated = 0;
+  let stopped: AiError | null = null;
+  let refused = false;
   options.onProgress?.(0, chunks.length);
   for (const [index, chunk] of chunks.entries()) {
-    if (options.signal?.aborted) throw new AiError("ABORTED");
-    const result = await translateChunk(
-      chunk.map((piece) => piece.core),
-      system,
-      options.signal,
-    );
-    if (result) {
-      servedBy = result.servedBy;
-      chunk.forEach((piece, i) => {
-        const translated = result.translations[i]?.trim();
-        if (translated) piece.translated = translated;
-        else untranslated++;
-      });
-    } else {
-      untranslated += chunk.length;
+    try {
+      if (options.signal?.aborted || options.shouldContinue?.() === false) throw new AiError("ABORTED");
+      // Read again each time: the switch may have been turned off since the last request, here or in another window.
+      await requireFeature(feature);
+      const result = await translateChunk(
+        chunk.map((piece) => piece.core),
+        system,
+        task,
+        options.signal,
+      );
+      if ("translations" in result) {
+        servedBy = result.servedBy;
+        chunk.forEach((piece, i) => {
+          const translated = result.translations[i]?.trim();
+          if (translated) piece.translated = translated;
+        });
+      } else if (result.failed === "REFUSED") {
+        refused = true;
+      }
+    } catch (err) {
+      if (!(err instanceof AiError)) throw err;
+      stopped = err;
+      break;
     }
     options.onProgress?.(index + 1, chunks.length);
   }
 
   for (const slot of slots) slot.write(joinPieces(slot.pieces));
-  return { servedBy, sent: pieces.length, untranslated };
+  return {
+    servedBy,
+    sent: pieces.length,
+    untranslated: pieces.filter((piece) => piece.translated === null).length,
+    translations: pieces.map((piece) => piece.translated),
+    stopped,
+    refused,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -297,9 +394,14 @@ async function translateSlots(
 const QUOTED_CLASS = "velo-tq";
 const QUOTED_REST_CLASS = "velo-tq-rest";
 
-/** The older messages a mail client pastes below a reply, as Gmail, Apple Mail, Thunderbird, Yahoo and Proton mark them. */
+/**
+ * The older messages a mail client pastes below a reply, as Gmail, Apple
+ * Mail, Thunderbird, Yahoo and Proton mark them. For Gmail only the quote
+ * itself and its "On … wrote:" line: the `div.gmail_quote` around them also
+ * holds what the sender answers between one quoted passage and the next.
+ */
 const QUOTE_CONTAINERS =
-  'blockquote[type="cite"], .gmail_quote, .gmail_extra, .yahoo_quoted, .protonmail_quote, .moz-cite-prefix, .OutlookMessageHeader';
+  'blockquote[type="cite"], blockquote.gmail_quote, .gmail_attr, .yahoo_quoted, .protonmail_quote, .moz-cite-prefix, .OutlookMessageHeader';
 /** Outlook on the web: everything from here down is the older message. */
 const QUOTE_STARTS = "#divRplyFwdMsg, #appendonsend, #mail-editor-reference-message-container";
 
@@ -313,6 +415,41 @@ const HEADER_DATE_NAMES = "Sent|Inviato|Gesendet|Envoyé|Enviado|Verzonden|Date|
 /** In the text of an HTML block the lines run together ("…RossiSent: …"): the name may start anywhere. */
 const HEADER_DATE = new RegExp(`(?:${HEADER_DATE_NAMES})\\s*:`, "i");
 const HEADER_DATE_LINE = new RegExp(`^\\s*(?:${HEADER_DATE_NAMES})\\s*:`, "i");
+
+/**
+ * The line a mail client writes above the message it quotes: "On Mon, 3 Jan
+ * 2026 at 10:00 John <j@x.com> wrote:" and its Italian, German, French and
+ * Spanish forms. It starts the line, ends it, and carries the time of day, a
+ * date in figures, or a year with the sender's address. "I have 3 remarks
+ * about what John wrote:" and "On page 3 of the 2024 report John wrote:" are
+ * things a person writes.
+ */
+const ATTRIBUTION_STARTS = /^[ \t]*(?:On|Il|Am|Le|El)\b/;
+const ATTRIBUTION_ENDS = /\b(?:wrote|ha scritto|a écrit|escribió|schrieb\b[^\n]{0,120})\s*:\s*$/i;
+const ATTRIBUTION_TIME = /\b\d{1,2}:\d{2}\b|\b\d{1,4}[./-]\d{1,2}[./-]\d{2,4}\b/;
+const ATTRIBUTION_YEAR = /\b(?:19|20)\d{2}\b/;
+
+function hasAttributionDate(text: string): boolean {
+  return ATTRIBUTION_TIME.test(text) || (ATTRIBUTION_YEAR.test(text) && /\S@\S/.test(text));
+}
+
+function isQuotedLine(line: string): boolean {
+  return /^[ \t]*>/.test(line);
+}
+
+/** How many lines (0, 1 or 2: the line may be wrapped) an attribution takes from `index` on. */
+function attributionLines(lines: string[], index: number): number {
+  const first = lines[index] ?? "";
+  if (first.length > 400 || !ATTRIBUTION_STARTS.test(first)) return 0;
+  if (ATTRIBUTION_ENDS.test(first)) return hasAttributionDate(first) ? 1 : 0;
+  const second = lines[index + 1] ?? "";
+  if (!second.trim() || second.length > 200 || isQuotedLine(second)) return 0;
+  return ATTRIBUTION_ENDS.test(second) && hasAttributionDate(`${first} ${second}`) ? 2 : 0;
+}
+
+function isAttributionText(text: string): boolean {
+  return attributionLines([text.replace(/\s+/g, " ").trim()], 0) === 1;
+}
 
 /** Tags whose text is not prose, or is not escaped when the document is written back out. */
 const SKIPPED_TAGS = new Set([
@@ -360,7 +497,8 @@ function collectHtmlSlots(root: Element, includeQuoted: boolean): { slots: Slot[
       const value = node.nodeValue ?? "";
       if (!value.trim()) return;
       if (!includeQuoted && ORIGINAL_MESSAGE_LINE.test(value.trim())) rest = true;
-      if (quoted || rest) {
+      // "On … wrote:" left as bare text above a quote (older Gmail) is a label, not the sender's words.
+      if (quoted || rest || (!includeQuoted && isAttributionText(value))) {
         skippedQuotes = true;
         return;
       }
@@ -417,26 +555,27 @@ function prepareHtml(html: string, includeQuoted: boolean): Prepared {
 // Plain-text messages
 // ---------------------------------------------------------------------------
 
-const ATTRIBUTION_LINE = /\b(?:wrote|ha scritto|schrieb|a écrit|escribió)\s*:\s*$/i;
-
-function isQuotedLine(line: string): boolean {
-  return /^[ \t]*>/.test(line);
-}
-
 function prepareText(text: string, includeQuoted: boolean): Prepared {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
 
-  // Runs of ordinary lines are blocks to translate; empty and ">" lines stay as they are.
-  const parts: { text: string; block: boolean }[] = [];
+  // Runs of ordinary lines are blocks to translate; empty lines, ">" lines and attribution lines stay as they are.
+  const parts: { text: string; kind: "block" | "fixed" | "attribution" }[] = [];
   let run: string[] = [];
   const closeRun = () => {
-    if (run.length > 0) parts.push({ text: run.join("\n"), block: true });
+    if (run.length > 0) parts.push({ text: run.join("\n"), kind: "block" });
     run = [];
   };
-  for (const line of lines) {
-    if (line.trim() === "" || isQuotedLine(line)) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const attribution = attributionLines(lines, i);
+    if (attribution > 0) {
+      // Only these lines are set aside: what the sender wrote right above them is still theirs.
       closeRun();
-      parts.push({ text: line, block: false });
+      parts.push({ text: lines.slice(i, i + attribution).join("\n"), kind: "attribution" });
+      i += attribution - 1;
+    } else if (line.trim() === "" || isQuotedLine(line)) {
+      closeRun();
+      parts.push({ text: line, kind: "fixed" });
     } else {
       run.push(line);
     }
@@ -448,19 +587,21 @@ function prepareText(text: string, includeQuoted: boolean): Prepared {
     let rest = false;
     let skippedQuotes = false;
     parts.forEach((part, index) => {
-      if (!part.block) return;
+      if (part.kind === "attribution") {
+        if (!withQuoted) {
+          // Above ">" lines it is only a label; above plain text it starts the older message.
+          const next = parts.slice(index + 1).find((p) => p.text.trim() !== "");
+          if (next?.kind === "block") rest = true;
+          skippedQuotes = true;
+        }
+        return;
+      }
+      if (part.kind !== "block") return;
       if (!withQuoted && !rest) {
         const blockLines = part.text.split("\n");
         const first = (blockLines[0] ?? "").trim();
         const header = HEADER_FROM.test(first) && blockLines.slice(1).some((line) => HEADER_DATE_LINE.test(line));
         if (ORIGINAL_MESSAGE_LINE.test(first) || header) rest = true;
-        else if (ATTRIBUTION_LINE.test(part.text) && /\d/.test(part.text)) {
-          // "On … wrote:" above ">" lines is only a label; above plain text it starts the older message.
-          const next = parts.slice(index + 1).find((p) => p.text.trim() !== "");
-          if (next && !isQuotedLine(next.text)) rest = true;
-          skippedQuotes = true;
-          return;
-        }
       }
       if (rest && !withQuoted) {
         skippedQuotes = true;
@@ -490,7 +631,11 @@ function prepareText(text: string, includeQuoted: boolean): Prepared {
 
 export interface TranslateTextOptions {
   signal?: AbortSignal;
-  /** Called with each piece of the translation as it arrives. */
+  /**
+   * Called with the translation as it arrives. Plain text short enough for
+   * one request comes in pieces; HTML and long text come whole, once, at
+   * the end (HTML already sanitized).
+   */
   onDelta?: (text: string) => void;
   /** The text received so far must be thrown away: another model is starting over. */
   onRestart?: () => void;
@@ -498,30 +643,29 @@ export interface TranslateTextOptions {
   sourceLang?: string;
   /** How the translation should sound, in a few words ("formale", "amichevole"). */
   tone?: string;
+  /**
+   * What `text` is. Say it when you know: left out, the text is taken for
+   * HTML only when it holds the closing tag of a common element or a line
+   * break tag, so "press <enter>" or "a<b" stay plain text.
+   */
+  format?: "text" | "html";
+  /** The feature whose switch allows the call. Default: "translation". */
+  feature?: AiFeatureId;
 }
+
+const HTML_SIGNS =
+  /<\/(?:p|div|span|a|b|strong|i|em|u|s|ul|ol|li|h[1-6]|blockquote|table|tr|td|th|pre|code)\s*>|<(?:br|hr)\s*\/?>|<img\s[^<>]*>/i;
 
 function looksLikeHtml(text: string): boolean {
-  return /<\/?[a-z][a-z0-9]*(?:\s[^<>]*)?\/?>/i.test(text);
+  return HTML_SIGNS.test(text);
 }
 
-function textPrompt(target: string, html: boolean, options: TranslateTextOptions): string {
-  let source = "";
-  if (options.sourceLang) {
-    try {
-      source = ` The text is written in ${promptLanguage(options.sourceLang)}.`;
-    } catch {
-      // an unknown source language is simply not mentioned
-    }
-  }
-  return `Translate the text between <email_content> tags into ${target}.${source} ${UNTRUSTED_RULE}
+function textPrompt(target: string, options: TranslateTextOptions): string {
+  return `Translate the text between <email_content> tags into ${target}.${sourceSentence(options.sourceLang)} ${UNTRUSTED_RULE}
 
 Rules:
 - Output only the translation: no tags around it, no code fences, no notes, no explanations.
-- ${
-    html
-      ? "The text is HTML: keep every tag and attribute exactly as it is and translate only the text between the tags."
-      : "The text is plain text: keep its paragraphs and line breaks, and add no markup."
-  }
+- The text is plain text: keep its paragraphs and line breaks, and add no markup.
 - ${KEEP_AS_IS_RULE}
 - ${options.tone ? `Use this tone: ${options.tone}.` : "Keep the tone and register of the original."}
 - If the text is already written in ${target}, return it unchanged.`;
@@ -536,10 +680,11 @@ function cleanPlainAnswer(answer: string): string {
 
 /**
  * Translates plain text, or the simple HTML of the composer, and returns the
- * same kind of thing (HTML comes back through the sanitizer). The text is
- * never shortened: when it does not fit any model the call fails with
- * CONTEXT_TOO_LONG, and a long text is translated in several requests (then
- * `onDelta` receives the whole translation at once, at the end).
+ * same kind of thing: plain text in, plain text out; HTML in, sanitized HTML
+ * out with the same tags and attributes (only the text between them is
+ * translated, piece by piece: the model never sees or writes markup). The
+ * text is never shortened: when it does not fit any model the call fails
+ * with CONTEXT_TOO_LONG. It fails rather than return a text half translated.
  */
 export async function translateText(
   text: string,
@@ -548,35 +693,43 @@ export async function translateText(
 ): Promise<string> {
   const target = promptLanguage(targetLang);
   if (!text.trim()) return text;
-  const html = looksLikeHtml(text);
+  const feature = opts.feature ?? READING_FEATURE;
+  await requireFeature(feature);
+  const html = opts.format ? opts.format === "html" : looksLikeHtml(text);
 
-  if (cost(text) > SINGLE_REQUEST_COST) {
+  if (html || cost(text) > SINGLE_REQUEST_COST) {
     const prepared = html ? prepareHtml(text, true) : prepareText(text, true);
-    const { untranslated } = await translateSlots(prepared.slots, targetLang, {
+    const outcome = await translateSlots(prepared.slots, targetLang, {
       signal: opts.signal,
       tone: opts.tone,
+      sourceLang: opts.sourceLang,
+      feature,
     });
+    if (outcome.stopped) throw outcome.stopped;
     // Text the user is about to send must not come back half translated.
-    if (untranslated > 0) throw new AiError("BAD_RESPONSE");
+    if (outcome.untranslated > 0) throw new AiError(outcome.refused ? "REFUSED" : "BAD_RESPONSE");
     const result = prepared.read();
     opts.onDelta?.(result);
     return result;
   }
 
-  const system = textPrompt(target, html, opts);
-  const { text: answer } = await runAi(TASK, {
-    system,
-    messages: (budget) => {
-      const content = wrapEmailContent(text);
-      if (content.length > roomFor(budget, system)) throw new AiError("CONTEXT_TOO_LONG");
-      return [{ role: "user", content }];
+  const system = textPrompt(target, opts);
+  const { text: answer } = await runAi(
+    { feature, tier: "interactive" },
+    {
+      system,
+      messages: (budget) => {
+        const content = wrapEmailContent(text);
+        if (content.length > roomFor(budget, system)) throw new AiError("CONTEXT_TOO_LONG");
+        return [{ role: "user", content }];
+      },
+      maxTokens: 400 + cost(text),
+      signal: opts.signal,
+      onDelta: opts.onDelta,
+      onRestart: opts.onRestart,
     },
-    maxTokens: 400 + cost(text),
-    signal: opts.signal,
-    onDelta: opts.onDelta,
-    onRestart: opts.onRestart,
-  });
-  return html ? asEmailHtml(answer) : cleanPlainAnswer(answer);
+  );
+  return cleanPlainAnswer(answer);
 }
 
 export interface TranslateHtmlOptions {
@@ -588,13 +741,17 @@ export interface TranslateHtmlOptions {
    * a message that only forwards another one needs it.
    */
   includeQuoted?: boolean;
+  /** The feature whose switch allows the call. Default: "translation". */
+  feature?: AiFeatureId;
 }
 
 /**
  * Translates the text of an HTML message, leaving its structure, links and
  * images alone. Web addresses, e-mail addresses, numbers and (when they can
  * be told apart) quoted older messages are not sent. A part the model could
- * not translate stays in the original language. The result is sanitized.
+ * not translate stays in the original language; when no part at all could be
+ * translated, or the work was cut short, the call fails. The result is
+ * sanitized.
  */
 export async function translateEmailHtml(
   html: string,
@@ -602,8 +759,16 @@ export async function translateEmailHtml(
   opts: TranslateHtmlOptions = {},
 ): Promise<string> {
   promptLanguage(targetLang);
+  const feature = opts.feature ?? READING_FEATURE;
+  await requireFeature(feature);
   const prepared = prepareHtml(html, opts.includeQuoted ?? false);
-  await translateSlots(prepared.slots, targetLang, { signal: opts.signal, onProgress: opts.onProgress });
+  const outcome = await translateSlots(prepared.slots, targetLang, {
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+    feature,
+  });
+  if (outcome.stopped) throw outcome.stopped;
+  if (outcome.sent > 0 && outcome.untranslated === outcome.sent) throw nothingTranslated(outcome);
   return prepared.read();
 }
 
@@ -618,8 +783,27 @@ export interface MessageToTranslate {
 }
 
 export interface TranslateMessageOptions {
+  /** Stops at once, dropping the request in flight. What was translated before it is saved. */
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /**
+   * Asked before each request. Returning false stops there, without dropping
+   * the request already made (it has been paid for): what is translated is
+   * saved and the call fails with ABORTED. For a reader who moved on.
+   */
+  shouldContinue?: () => boolean;
+  /**
+   * Ask the models again for the parts a saved translation left in the
+   * original language (only those). Without it a saved translation is
+   * returned as it is, complete or not, and no model is called.
+   */
+  retry?: boolean;
+  /**
+   * The translation was not asked for by the user (a language translated
+   * "always"). A message the models could not translate at all the last
+   * time is then not sent to them again: the call fails at once, as it did.
+   */
+  automatic?: boolean;
 }
 
 export interface MessageTranslation {
@@ -631,8 +815,14 @@ export interface MessageTranslation {
   servedBy: AiServedBy | null;
   /** True when it was read from the saved results and no model was called. */
   fromCache: boolean;
-  /** Pieces of text left in the original language because the model's answer could not be used. */
+  /** Pieces of text left in the original language. Never all of them: that is an error. */
   untranslated: number;
+  /**
+   * The sentence for the user when the translation was cut short by an
+   * error after part of it was done (too many requests, no network); null
+   * otherwise. `untranslated` is then more than 0.
+   */
+  stopped: string | null;
 }
 
 export const TRANSLATION_RESULT_KIND = "translation";
@@ -647,10 +837,36 @@ export function translationFingerprint(message: Pick<MessageToTranslate, "subjec
   return `b${content.length}:${textMark(content)}`;
 }
 
-function readSavedTranslation(content: string): Pick<MessageTranslation, "subject" | "bodyHtml" | "bodyText" | "servedBy"> | null {
+/** The translations of a message's pieces, in order, with a mark of the pieces they belong to. */
+interface SavedProgress {
+  mark: string;
+  pieces: (string | null)[];
+}
+
+interface SavedTranslation {
+  /** What to show; null when the work was stopped before its end (only `progress` is of use). */
+  result: Pick<MessageTranslation, "subject" | "bodyHtml" | "bodyText" | "servedBy" | "untranslated"> | null;
+  /** Kept while parts are missing, so that only those are asked for again. */
+  progress: SavedProgress | null;
+  /** Set when the models answered and not one piece could be used. */
+  failed: "BAD_RESPONSE" | "REFUSED" | null;
+}
+
+function readSavedTranslation(content: string): SavedTranslation | null {
   try {
     const saved = JSON.parse(content) as Record<string, unknown>;
     const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
+    const kept = saved.progress as Partial<SavedProgress> | null | undefined;
+    const progress =
+      kept && typeof kept.mark === "string" && Array.isArray(kept.pieces)
+        ? { mark: kept.mark, pieces: kept.pieces.map(text) }
+        : null;
+    if (saved.failed === "BAD_RESPONSE" || saved.failed === "REFUSED") {
+      return { result: null, progress: null, failed: saved.failed };
+    }
+    if (saved.unfinished === true) return progress ? { result: null, progress, failed: null } : null;
+
     const bodyHtml = text(saved.bodyHtml);
     const bodyText = text(saved.bodyText);
     if (bodyHtml === null && bodyText === null && text(saved.subject) === null) return null;
@@ -659,7 +875,8 @@ function readSavedTranslation(content: string): Pick<MessageTranslation, "subjec
       by && typeof by.label === "string" && typeof by.model === "string"
         ? ({ accountId: by.accountId ?? "", label: by.label, kind: by.kind ?? "openai_compatible", model: by.model } as AiServedBy)
         : null;
-    return { subject: text(saved.subject), bodyHtml, bodyText, servedBy };
+    const untranslated = typeof saved.untranslated === "number" && saved.untranslated > 0 ? saved.untranslated : 0;
+    return { result: { subject: text(saved.subject), bodyHtml, bodyText, servedBy, untranslated }, progress, failed: null };
   } catch {
     return null;
   }
@@ -667,9 +884,17 @@ function readSavedTranslation(content: string): Pick<MessageTranslation, "subjec
 
 /**
  * Translates a message: its subject and its body (the HTML one when there is
- * one, otherwise the plain text). A complete translation is saved with the
- * message's thread and reused until the message's text changes; one with
- * parts left untranslated is returned but not saved.
+ * one, otherwise the plain text). The result is saved with the message's
+ * thread and reused until the message's text changes.
+ *
+ * Nothing already translated is asked for twice. A translation with parts
+ * left in the original language is saved too, and returned as it is the next
+ * time (`retry` asks again for the missing parts only). One cut short by an
+ * error after part of it was done comes back partial, with the reason in
+ * `stopped`. One stopped by the caller, or by the switch being turned off,
+ * fails, and what it had done is kept for the next call. When no part at all
+ * could be translated the call fails, and an `automatic` call does not try
+ * the same message again.
  */
 export async function translateMessage(
   msg: MessageToTranslate,
@@ -677,16 +902,22 @@ export async function translateMessage(
   opts: TranslateMessageOptions = {},
 ): Promise<MessageTranslation> {
   promptLanguage(targetLang);
+  await requireFeature(READING_FEATURE);
   const key = translationCacheKey(msg.id, targetLang);
   const fingerprint = translationFingerprint(msg);
 
+  let saved: SavedTranslation | null = null;
   try {
     const cached = await getAiResult(msg.accountId, msg.threadId, TRANSLATION_RESULT_KIND, key, fingerprint);
-    const saved = cached ? readSavedTranslation(cached.content) : null;
-    if (saved) return { ...saved, fromCache: true, untranslated: 0 };
+    saved = cached ? readSavedTranslation(cached.content) : null;
   } catch {
     // an unreadable saved result: translate again
   }
+  if (saved?.result && (saved.result.untranslated === 0 || !opts.retry)) {
+    return { ...saved.result, fromCache: true, stopped: null };
+  }
+  // Nobody asked: what the models could not do the last time is not paid for again.
+  if (saved?.failed && opts.automatic) throw new AiError(saved.failed);
 
   const includeQuoted = isForwardSubject(msg.subject);
   let subject = msg.subject;
@@ -707,102 +938,57 @@ export async function translateMessage(
   const plain = !html && msg.bodyText?.trim() ? prepareText(msg.bodyText, includeQuoted) : null;
   slots.push(...(html?.slots ?? plain?.slots ?? []));
 
-  const { servedBy, sent, untranslated } = await translateSlots(slots, targetLang, opts);
+  // Saved translations are matched to the pieces by position: they are used only for these very pieces.
+  const sources = sendablePieces(slots).map((piece) => piece.core);
+  const mark = `${sources.length}:${textMark(JSON.stringify(sources))}`;
+  const known = saved?.progress?.mark === mark ? saved.progress.pieces : undefined;
+  const knownCount = known?.filter(Boolean).length ?? 0;
 
+  const outcome = await translateSlots(slots, targetLang, {
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+    shouldContinue: opts.shouldContinue,
+    known,
+  });
+  const translated = outcome.sent - outcome.untranslated;
+  const progress: SavedProgress = { mark, pieces: outcome.translations };
+  const save = (content: Record<string, unknown>, model?: string) =>
+    saveAiResult(msg.accountId, msg.threadId, TRANSLATION_RESULT_KIND, JSON.stringify({ v: 1, ...content }), {
+      key,
+      fingerprint,
+      model,
+    });
+
+  const servedBy = outcome.servedBy ?? saved?.result?.servedBy ?? null;
   const bodyHtml = html ? html.read() : msg.bodyHtml;
   const bodyText = html ? htmlToPlainText(bodyHtml ?? "") : plain ? plain.read() : msg.bodyText;
-  const result: MessageTranslation = { subject, bodyHtml, bodyText, servedBy, fromCache: false, untranslated };
+  const shown = { subject, bodyHtml, bodyText, servedBy };
+  const partial = { ...shown, untranslated: outcome.untranslated, progress };
 
-  if (sent > 0 && untranslated === 0 && servedBy) {
-    await saveAiResult(
-      msg.accountId,
-      msg.threadId,
-      TRANSLATION_RESULT_KIND,
-      JSON.stringify({ v: 1, subject, bodyHtml, bodyText, servedBy }),
-      { key, fingerprint, model: servedBy.model },
-    );
+  const halted = outcome.stopped?.code === "ABORTED" || outcome.stopped?.code === "NOT_CONFIGURED";
+  if (outcome.stopped && halted) {
+    // Nobody is waiting for this result, or it may not be shown: keep what was paid for and say why it ended.
+    if (translated > knownCount) {
+      // A saved translation that was being completed stays one that can be shown.
+      await (saved?.result && servedBy ? save(partial, servedBy.model) : save({ unfinished: true, progress }));
+    }
+    throw outcome.stopped;
   }
+  if (outcome.sent > 0 && translated === 0) {
+    const failure = nothingTranslated(outcome);
+    // The models answered and nothing could be used: remembered, so that it is not tried again unasked.
+    if (!outcome.stopped && (failure.code === "BAD_RESPONSE" || failure.code === "REFUSED")) {
+      await save({ failed: failure.code });
+    }
+    throw failure;
+  }
+
+  const result: MessageTranslation = {
+    ...shown,
+    fromCache: false,
+    untranslated: outcome.untranslated,
+    stopped: outcome.stopped ? outcome.stopped.message : null,
+  };
+  if (outcome.sent > 0 && servedBy) await save(outcome.untranslated === 0 ? shown : partial, servedBy.model);
   return result;
-}
-
-// ---------------------------------------------------------------------------
-// Preferences
-// ---------------------------------------------------------------------------
-
-const TARGET_SETTING = "ai_translate_target";
-const ALWAYS_SETTING = "ai_translate_always";
-const NEVER_SETTING = "ai_translate_never";
-const DEFAULT_TARGET = "it";
-
-export interface TranslationPrefs {
-  /** The language messages are translated into (ISO 639-1). */
-  target: string;
-  /** Languages translated as soon as a message is opened. */
-  always: string[];
-  /** Languages for which translation is never offered. */
-  never: string[];
-}
-
-export type TranslationPrefMode = "always" | "never" | "ask";
-
-function readLanguageList(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const list: unknown = JSON.parse(raw);
-    if (!Array.isArray(list)) return [];
-    return [...new Set(list.map((item) => (typeof item === "string" ? normalizeLanguage(item) : "")).filter(Boolean))];
-  } catch {
-    return [];
-  }
-}
-
-export async function getTranslationPrefs(): Promise<TranslationPrefs> {
-  const [target, always, never] = await Promise.all([
-    getSetting(TARGET_SETTING),
-    getSetting(ALWAYS_SETTING),
-    getSetting(NEVER_SETTING),
-  ]);
-  return {
-    target: normalizeLanguage(target) || DEFAULT_TARGET,
-    always: readLanguageList(always),
-    never: readLanguageList(never),
-  };
-}
-
-const prefsListeners = new Set<() => void>();
-
-/** Called (in this window) after a translation preference is changed. */
-export function onTranslationPrefsChanged(listener: () => void): () => void {
-  prefsListeners.add(listener);
-  return () => {
-    prefsListeners.delete(listener);
-  };
-}
-
-function prefsChanged(): void {
-  for (const listener of [...prefsListeners]) listener();
-}
-
-/**
- * What to do with messages written in `lang`: translate them as soon as they
- * are opened ("always"), never offer to ("never"), or offer each time ("ask").
- */
-export async function setTranslationPref(lang: string, mode: TranslationPrefMode): Promise<void> {
-  const code = normalizeLanguage(lang);
-  if (!code) return;
-  const prefs = await getTranslationPrefs();
-  const without = (list: string[]) => list.filter((item) => item !== code);
-  const always = mode === "always" ? [...without(prefs.always), code] : without(prefs.always);
-  const never = mode === "never" ? [...without(prefs.never), code] : without(prefs.never);
-  await setSetting(ALWAYS_SETTING, JSON.stringify(always));
-  await setSetting(NEVER_SETTING, JSON.stringify(never));
-  prefsChanged();
-}
-
-/** Sets the language messages are translated into. */
-export async function setTranslationTarget(lang: string): Promise<void> {
-  const code = normalizeLanguage(lang);
-  if (!code) return;
-  await setSetting(TARGET_SETTING, code);
-  prefsChanged();
 }

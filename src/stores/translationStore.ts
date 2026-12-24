@@ -38,6 +38,26 @@ export const IDLE_TRANSLATION: MessageTranslationState = Object.freeze({
 /** Translated bodies are large: only the most recent messages keep theirs. */
 const MAX_MESSAGES = 60;
 
+/** How many views are showing each message right now. */
+const shown = new Map<string, number>();
+
+/**
+ * Says a message is on screen: its state is kept, however many other
+ * messages come after it, until the returned function is called. (Dropping
+ * the state of a message on screen would make it start over.)
+ */
+export function keepTranslationState(key: string): () => void {
+  shown.set(key, (shown.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const count = (shown.get(key) ?? 1) - 1;
+    if (count > 0) shown.set(key, count);
+    else shown.delete(key);
+  };
+}
+
 interface TranslationStoreState {
   byMessage: Record<string, MessageTranslationState>;
   update: (key: string, patch: Partial<MessageTranslationState>) => void;
@@ -56,9 +76,13 @@ export const useTranslationStore = create<TranslationStoreState>((set) => ({
       const { [key]: previous, ...others } = state.byMessage;
       // Written last, so the oldest entries are the first keys.
       const byMessage = { ...others, [key]: { ...(previous ?? IDLE_TRANSLATION), ...patch } };
-      const keys = Object.keys(byMessage);
-      for (const old of keys.slice(0, Math.max(0, keys.length - MAX_MESSAGES))) {
-        if (byMessage[old]?.status !== "translating") delete byMessage[old];
+      let extra = Object.keys(byMessage).length - MAX_MESSAGES;
+      for (const old of Object.keys(byMessage)) {
+        if (extra <= 0) break;
+        // Never the one being written, one on screen, or one at work.
+        if (old === key || shown.has(old) || byMessage[old]?.status === "translating") continue;
+        delete byMessage[old];
+        extra--;
       }
       return { byMessage };
     }),
