@@ -18,6 +18,7 @@ import { Section } from "../SettingsControls";
 import { AiAccountsSection } from "./AiAccountsSection";
 import { AiFeatureToggles } from "./AiFeatureToggles";
 import { AiLineEditor } from "./AiLineEditor";
+import { TranslationSettings } from "./TranslationSettings";
 
 type Lines = Record<AiTier, AiLineStep[]>;
 
@@ -136,6 +137,7 @@ export function AiSettingsTab() {
       <Section title="Funzioni">
         <AiFeatureToggles />
         <WritingStyleRow />
+        <TranslationSettings />
       </Section>
     </>
   );
