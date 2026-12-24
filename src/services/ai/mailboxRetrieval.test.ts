@@ -205,6 +205,131 @@ describe("retrieveForQuestion", () => {
     expect(await retrieveForQuestion("bolletta idraulico", "acc1")).toEqual({ threads: [], usedQuery: "bolletta idraulico" });
   });
 
+  it("returns nothing for a question that is only punctuation", async () => {
+    for (const question of ["??", "...", ":)", "« »"]) {
+      expect(await retrieveForQuestion(question, "acc1"), question).toEqual({ threads: [], usedQuery: "" });
+    }
+  });
+
+  describe("among mails that match equally well", () => {
+    const BILLS = 30;
+    /** The same bill every month from January 2024, stored in the given order. */
+    async function addBills(order: number[]) {
+      for (const n of order) {
+        await add({
+          id: `m-luce-${n}`,
+          threadId: `t-luce-${n}`,
+          fromName: "Energia Chiara",
+          fromAddress: "bollette@energia.example",
+          subject: "La tua bolletta della luce",
+          snippet: "La bolletta è disponibile",
+          // Texts of different lengths: the order must not depend on them.
+          body: `La bolletta della luce è disponibile. ${"Grazie. ".repeat(n % 7)}`,
+          date: day(2024, 1 + n, 10),
+        });
+      }
+    }
+    const months = Array.from({ length: BILLS }, (_, n) => n);
+    const newest15 = Array.from({ length: 15 }, (_, i) => `t-luce-${BILLS - 1 - i}`);
+
+    it("gives the newest, whatever the order they were stored in", async () => {
+      await addBills(months);
+      expect(await threadIds("Quando scade la bolletta della luce?", "acc1", { limit: 15 })).toEqual(newest15);
+    });
+
+    it("also when they were stored from the newest", async () => {
+      await addBills([...months].reverse());
+      expect(await threadIds("Quando scade l'ultima bolletta della luce?", "acc1", { limit: 15 })).toEqual(newest15);
+    });
+
+    it("also when the question was interpreted", async () => {
+      await addBills(months);
+      vi.mocked(interpretQuery).mockResolvedValue({ query: "bolletta luce", explanation: "Bollette della luce." });
+
+      expect(
+        await threadIds("Quando scade la bolletta della luce?", "acc1", { limit: 15, interpret: true }),
+      ).toEqual(newest15);
+    });
+  });
+
+  it("puts the word asked for before the look-alikes its stem also finds", async () => {
+    for (let n = 1; n <= 14; n++) {
+      await add({
+        id: `m-francesca-${n}`,
+        threadId: `t-francesca-${n}`,
+        fromName: "Francesca Bianchi",
+        fromAddress: "francesca@bianchi.example",
+        subject: `Appunti ${n}`,
+        snippet: "A presto, Francesca",
+        date: day(2026, 12, n),
+      });
+    }
+    await add({
+      id: "m-franco",
+      threadId: "t-franco",
+      fromName: "Franco Verdi",
+      fromAddress: "f.verdi@example.com",
+      subject: "Preventivo",
+      snippet: "Cordiali saluti, Franco Verdi",
+      date: day(2026, 11, 2),
+    });
+
+    const found = await threadIds("Cosa mi ha scritto Franco?", "acc1", { limit: 12 });
+
+    // The only mail from Franco, though it is the oldest of all.
+    expect(found[0]).toBe("t-franco");
+    expect(found).toHaveLength(12);
+    // The other form of the name is still found, after it.
+    expect(found.slice(1).every((id) => id.startsWith("t-francesca-"))).toBe(true);
+    // And the other way round: Francesca's mail is not hidden by Franco's.
+    expect((await threadIds("le mail di Francesca", "acc1", { limit: 3 })).every((id) => id.startsWith("t-francesca-"))).toBe(true);
+  });
+
+  it("does not let one long conversation take the place of all the others", async () => {
+    for (let n = 0; n < 90; n++) {
+      await add({
+        id: `m-big-${n}`,
+        threadId: "t-big",
+        fromName: "Mario Rossi",
+        fromAddress: "mario@rossi.example",
+        subject: "Re: Fattura Rossi",
+        snippet: "Sulla fattura di Rossi",
+        date: day(2026, 6, 1) + n * 60_000,
+      });
+    }
+    for (let n = 0; n < 6; n++) {
+      await add({ id: `m-small-${n}`, threadId: `t-small-${n}`, subject: `Bonifico ${n}`, snippet: "Per Rossi", fromAddress: "banca@example.com", date: day(2026, 7, 1 + n) });
+    }
+
+    const found = await threadIds("fattura rossi", "acc1", { limit: 12 });
+
+    // Both words: first (the newest of the two before), each once. Then the conversations with one word, from the newest.
+    expect(found).toEqual([
+      "t-fattura", "t-big", "t-small-5", "t-small-4", "t-small-3", "t-small-2", "t-small-1", "t-small-0",
+    ]);
+
+    // The same when it is the operators that find the long conversation.
+    vi.mocked(interpretQuery).mockResolvedValue({ query: "from:rossi", explanation: "Messaggi di Rossi." });
+    const interpreted = await retrieveForQuestion("che cosa dice Rossi?", "acc1", { limit: 12, interpret: true });
+    expect(interpreted.threads.map((t) => t.threadId).slice(0, 2)).toEqual(["t-fattura", "t-big"]);
+    // The long conversation is shown by its newest message.
+    expect(interpreted.threads[1]?.messageId).toBe("m-big-89");
+  });
+
+  it("does not fail on a question far longer, or stranger, than anything asked", async () => {
+    const questions = [
+      `che cosa dice from:${"a".repeat(60_000)} sulla fattura?`,
+      Array.from({ length: 1200 }, (_, i) => `${String.fromCharCode(0x4e00 + i)}x`).join(" "),
+      Array.from({ length: 1200 }, (_, i) => `parola${i}`).join(" "),
+      `NEAR(fattura rossi) "aperta col:umn a*b^c {x} % _ \\`,
+    ];
+    for (const question of questions) {
+      await expect(retrieveForQuestion(question, "acc1")).resolves.toMatchObject({ threads: expect.any(Array) });
+    }
+    // What can be found in it still is.
+    expect(await threadIds(`${questions[0]} pacco`, "acc1")).toContain("t-pacco");
+  });
+
   describe("with the question interpreted by a model", () => {
     it("asks for the interpretation with the labels and addresses of the account searched", async () => {
       const controller = new AbortController();

@@ -158,7 +158,7 @@ export const AI_FEATURES: readonly AiFeature[] = [
     settingKey: "ai_nl_search",
     label: "Ricerca con parole tue",
     description:
-      "Quando cerchi scrivendo una frase, la frase viene mandata al modello per trasformarla in una ricerca.",
+      "Quando cerchi scrivendo una frase, o fai una domanda sulla tua posta, la frase viene mandata al modello per trasformarla in una ricerca.",
     defaultOn: true,
     tier: "interactive",
     group: "ricerca",

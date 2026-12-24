@@ -1,5 +1,5 @@
 import { getMessagesByIds, type DbMessage } from "@/services/db/messages";
-import { searchMessages, type SearchResult } from "@/services/db/search";
+import { searchMessages, searchThreadsByWords, type SearchResult } from "@/services/db/search";
 import { splitFreeText } from "@/services/search/ftsQuery";
 import { interpretQuery, loadQueryContext } from "@/services/search/naturalQuery";
 import { parseSearchQuery } from "@/services/search/searchParser";
@@ -12,9 +12,11 @@ import { AiError } from "./errors";
  *
  * Two searches are put together: the question turned into operators by a
  * model (who, when, which label: optional), and a plain search for the
- * question's own words, where one word is enough and the messages with
- * more of them rank first. Nothing is downloaded and no model reads the
- * mail here: the excerpts come from the text already stored.
+ * question's own words, where one word is enough. Both give one message
+ * per conversation. The conversations with more of the words come first,
+ * and among those that match equally well, the newest. Nothing is
+ * downloaded and no model reads the mail here: the excerpts come from the
+ * text already stored.
  */
 
 export interface RetrievedThread {
@@ -47,8 +49,8 @@ export interface RetrievalOptions {
 
 const DEFAULT_LIMIT = 12;
 const MAX_LIMIT = 50;
-/** Messages read from each search before they are grouped by conversation. */
-const CANDIDATE_MESSAGES = 80;
+/** Conversations taken from each search before the two are put together. */
+const CANDIDATE_THREADS = 80;
 export const EXCERPT_CHARS = 600;
 
 /**
@@ -56,6 +58,8 @@ export const EXCERPT_CHARS = 600;
  * much of English) changes the last vowel ("fattura", "fatture"), and the
  * index finds a string wherever it appears inside a word. Only longer
  * words lose the vowel: a short one without it would match far too much.
+ * The stem is searched next to the word, never in its place: it also finds
+ * other words ("Franc" is in "Francesca"), which must rank below the word.
  */
 export function searchStem(word: string): string {
   return [...word].length >= 6 && /[aeio]$/i.test(word) ? word.slice(0, -1) : word;
@@ -111,7 +115,7 @@ function threadKey(hit: Pick<SearchResult, "account_id" | "thread_id">): string 
   return `${hit.account_id}\u0000${hit.thread_id}`;
 }
 
-/** The first (best) message of each conversation, in the order the search gave them. */
+/** The searches give one message per conversation; a second one, should it come, is ignored. */
 function bestPerThread(hits: SearchResult[]): Map<string, SearchResult> {
   const best = new Map<string, SearchResult>();
   for (const hit of hits) {
@@ -123,9 +127,9 @@ function bestPerThread(hits: SearchResult[]): Map<string, SearchResult> {
 
 /**
  * One message per conversation, most relevant first: conversations found
- * by both searches (in the order of the word search), then those only the
- * operators found (in their order: newest first, when they carry no words),
- * then those only the words found.
+ * by both searches (in the order of the word search: most words, then
+ * newest), then those only the operators found (newest first), then those
+ * only the words found.
  */
 function mergeHits(fromOperators: SearchResult[], fromKeywords: SearchResult[]): SearchResult[] {
   const operators = bestPerThread(fromOperators);
@@ -186,16 +190,21 @@ export async function retrieveForQuestion(
   const byOperators = interpreting.then(async (interpretation) => {
     if (!interpretation || opts.signal?.aborted) return { interpretation, hits: [] as SearchResult[] };
     try {
-      return { interpretation, hits: await searchMessages(interpretation.query, scope, CANDIDATE_MESSAGES) };
+      const hits = await searchMessages(interpretation.query, scope, CANDIDATE_THREADS, { perThread: true });
+      return { interpretation, hits };
     } catch (err) {
       console.warn("[retrieval] the interpreted search failed:", err);
       return { interpretation: null, hits: [] as SearchResult[] };
     }
   });
-  const byKeywords =
+  const byKeywords: Promise<SearchResult[]> =
     keywords.length > 0
-      ? searchMessages(stems.join(" "), scope, CANDIDATE_MESSAGES, { match: "any" })
-      : Promise.resolve<SearchResult[]>([]);
+      ? searchThreadsByWords(
+          keywords.map((word, index) => ({ word, stem: stems[index] })),
+          scope,
+          CANDIDATE_THREADS,
+        )
+      : Promise.resolve([]);
 
   const [{ interpretation, hits: fromOperators }, fromKeywords] = await Promise.all([byOperators, byKeywords]);
   stopIfAborted(opts.signal);
@@ -206,7 +215,7 @@ export async function retrieveForQuestion(
 
   // The excerpt shows where the words are: the question's and the query's.
   const queryWords = interpretation ? splitFreeText(parseSearchQuery(interpretation.query).freeText).terms : [];
-  const words = [...stems, ...queryWords];
+  const words = [...keywords, ...stems, ...queryWords];
   const texts = await storedTexts(chosen);
   stopIfAborted(opts.signal);
 
