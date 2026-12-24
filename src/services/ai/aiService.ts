@@ -16,8 +16,8 @@ import { getProviderClient } from "./providerManager";
 import { accountProblem } from "./providers/registry";
 import { isAiFeatureUsable } from "./features";
 import { runAi, runAiJson, type AiTask } from "./router";
+import { generateThreadSummary } from "./threadSummary";
 import {
-  SUMMARIZE_PROMPT,
   COMPOSE_PROMPT,
   REPLY_PROMPT,
   IMPROVE_PROMPT,
@@ -72,22 +72,7 @@ export async function summarizeThread(
   messages: DbMessage[],
   options: AiCallOptions = {},
 ): Promise<string> {
-  const fingerprint = threadFingerprint(messages);
-  const cached = await getAiResult(accountId, threadId, "summary", "", fingerprint);
-  if (cached) return cached.content;
-
-  const { text, servedBy } = await runAi(interactive("thread_summary"), {
-    system: SUMMARIZE_PROMPT,
-    messages: (budget) => [
-      { role: "user", content: buildThreadContext(messages, { maxChars: roomFor(budget, SUMMARIZE_PROMPT) }) },
-    ],
-    maxTokens: 400,
-    ...options,
-  });
-
-  const summary = text.trim();
-  await saveAiResult(accountId, threadId, "summary", summary, { fingerprint, model: servedBy.model });
-  return summary;
+  return (await generateThreadSummary(threadId, accountId, messages, options)).text;
 }
 
 export async function composeFromPrompt(instructions: string, options: AiCallOptions = {}): Promise<string> {

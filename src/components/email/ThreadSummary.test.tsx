@@ -5,120 +5,397 @@ vi.mock("@/services/ai/features", () => ({
   isAiFeatureUsable: vi.fn(),
   onAiFeaturesChanged: () => () => {},
 }));
-vi.mock("@/services/ai/aiService", () => ({ summarizeThread: vi.fn() }));
+vi.mock("@/services/ai/router", () => ({ isAiAvailable: vi.fn() }));
+vi.mock("@/services/ai/threadSummary", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/ai/threadSummary")>();
+  return {
+    isLongThread: actual.isLongThread,
+    parseThreadSummary: actual.parseThreadSummary,
+    generateThreadSummary: vi.fn(),
+    readSavedThreadSummary: vi.fn(),
+    isSummaryCollapsed: vi.fn(),
+    setSummaryCollapsed: vi.fn(),
+  };
+});
 vi.mock("@/services/db/aiResults", () => ({
-  deleteAiResult: vi.fn(),
   threadFingerprint: (messages: { id: string }[]) => `m${messages.length}:${messages[messages.length - 1]?.id ?? ""}`,
 }));
 
 import { ThreadSummary } from "./ThreadSummary";
 import { isAiFeatureUsable } from "@/services/ai/features";
-import { summarizeThread } from "@/services/ai/aiService";
-import { deleteAiResult } from "@/services/db/aiResults";
+import { isAiAvailable } from "@/services/ai/router";
+import {
+  generateThreadSummary,
+  isSummaryCollapsed,
+  readSavedThreadSummary,
+  setSummaryCollapsed,
+  type ThreadSummaryOptions,
+  type ThreadSummaryResult,
+} from "@/services/ai/threadSummary";
 import { AiError } from "@/services/ai/errors";
+import { useAccountStore } from "@/stores/accountStore";
 import { createMockDbMessage } from "@/test/mocks";
 
-const two = [createMockDbMessage({ id: "m1" }), createMockDbMessage({ id: "m2" })];
+const short = (id: string) => createMockDbMessage({ id, body_text: "Va bene." });
+const two = [short("m1"), short("m2")];
+const three = [short("m1"), short("m2"), short("m3")];
+
+const SUMMARY = "Di cosa si parla\n- Anna propone giovedì.\n- Mario conferma.\n\nDa fare\n- Mandare l'invito ad Anna entro venerdì.";
+
+function written(text: string): ThreadSummaryResult {
+  return { text, model: "claude-haiku-5-5", servedBy: "Claude", cached: false };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(isAiFeatureUsable).mockResolvedValue(true);
-  vi.mocked(summarizeThread).mockResolvedValue("Anna propone giovedì, Mario conferma.");
+  vi.mocked(isAiAvailable).mockResolvedValue(true);
+  vi.mocked(generateThreadSummary).mockResolvedValue(written(SUMMARY));
+  vi.mocked(readSavedThreadSummary).mockResolvedValue(null);
+  vi.mocked(isSummaryCollapsed).mockResolvedValue(false);
+  vi.mocked(setSummaryCollapsed).mockResolvedValue();
+  useAccountStore.setState({
+    accounts: [{ id: "acc1", email: "io@example.com", displayName: "Federico", avatarUrl: null, isActive: true }],
+  });
 });
 
 describe("ThreadSummary", () => {
-  it("shows the summary with the AI mark", async () => {
-    render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
+  describe("when it starts by itself", () => {
+    it("summarizes a long conversation and shows the two lists, labelled as AI", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
 
-    expect(await screen.findByText("Anna propone giovedì, Mario conferma.")).toBeInTheDocument();
-    expect(screen.getByTitle("Generato dall'AI: può contenere errori")).toBeInTheDocument();
+      expect(await screen.findByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(screen.getByText("Mario conferma.")).toBeInTheDocument();
+      expect(screen.getByText("Di cosa si parla")).toBeInTheDocument();
+      expect(screen.getByText("Da fare")).toBeInTheDocument();
+      expect(screen.getByText("Mandare l'invito ad Anna entro venerdì.").tagName).toBe("LI");
+      expect(screen.getByText(/AI · può contenere errori/)).toBeInTheDocument();
+      expect(isAiFeatureUsable).toHaveBeenCalledWith("thread_summary");
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+      expect(generateThreadSummary).toHaveBeenCalledWith(
+        "t1",
+        "acc1",
+        three,
+        expect.objectContaining({ force: false, reader: "Federico <io@example.com>" }),
+      );
+    });
+
+    it("says who answered in the tooltip of the AI label", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await screen.findByText("Anna propone giovedì.");
+
+      expect(screen.getByText(/AI · può contenere errori/)).toHaveAttribute(
+        "title",
+        "Generato dall'AI: può contenere errori\nScritto da: Claude · claude-haiku-5-5",
+      );
+    });
+
+    it("leaves out the 'Da fare' part when nothing is asked", async () => {
+      vi.mocked(generateThreadSummary).mockResolvedValue(written("Di cosa si parla\n- Solo un aggiornamento."));
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByText("Solo un aggiornamento.")).toBeInTheDocument();
+      expect(screen.queryByText("Da fare")).toBeNull();
+    });
+
+    it("counts as long a conversation of one message with a lot of text", async () => {
+      const big = [createMockDbMessage({ id: "m1", body_text: "parola ".repeat(500) })];
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={big} />);
+
+      await screen.findByText("Anna propone giovedì.");
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers only the quiet button for a short conversation", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
+
+      expect(await screen.findByRole("button", { name: /Riassumi/ })).toBeInTheDocument();
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+      expect(screen.queryByText("Riassunto")).toBeNull();
+    });
+
+    it("offers only the quiet button when the automatic summary is switched off", async () => {
+      vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByRole("button", { name: /Riassumi/ })).toBeInTheDocument();
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+    });
   });
 
-  it("stays hidden for a single message, or when the feature is off or has no account", async () => {
-    const { container, unmount } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={[two[0]!]} />);
-    await act(async () => {});
-    expect(container).toBeEmptyDOMElement();
-    unmount();
+  describe("the quiet button", () => {
+    it("summarizes on request", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
 
+      fireEvent.click(await screen.findByRole("button", { name: /Riassumi/ }));
+
+      expect(await screen.findByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: /^✦ Riassumi$/ })).toBeNull();
+    });
+  });
+
+  it("shows nothing when AI is off or no account can answer", async () => {
+    vi.mocked(isAiAvailable).mockResolvedValue(false);
     vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
-    const off = render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
+    const { container } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
     await act(async () => {});
-    expect(off.container).toBeEmptyDOMElement();
-    expect(isAiFeatureUsable).toHaveBeenCalledWith("thread_summary");
-    expect(summarizeThread).not.toHaveBeenCalled();
+
+    expect(container).toBeEmptyDOMElement();
+    expect(isAiAvailable).toHaveBeenCalledWith("interactive");
+    expect(generateThreadSummary).not.toHaveBeenCalled();
+    expect(readSavedThreadSummary).not.toHaveBeenCalled();
   });
 
-  it("shows the text as it arrives and starts over when another model takes over", async () => {
-    let finish: (text: string) => void = () => {};
-    let options: { onDelta?: (t: string) => void; onRestart?: () => void } = {};
-    vi.mocked(summarizeThread).mockImplementation((_t, _a, _m, opts) => {
-      options = opts ?? {};
-      return new Promise((resolve) => {
-        finish = resolve;
+  it("shows nothing while the conversation is still loading", async () => {
+    const { container } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={[]} />);
+    await act(async () => {});
+
+    expect(container).toBeEmptyDOMElement();
+    expect(generateThreadSummary).not.toHaveBeenCalled();
+  });
+
+  describe("while it is being written", () => {
+    function hold() {
+      let finish: (result: ThreadSummaryResult) => void = () => {};
+      let options: ThreadSummaryOptions = {};
+      vi.mocked(generateThreadSummary).mockImplementation((_t, _a, _m, opts) => {
+        options = opts ?? {};
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
       });
+      return { finish: (r: ThreadSummaryResult) => finish(r), options: () => options };
+    }
+
+    it("shows a skeleton, not a blocking wait, then the text as it arrives", async () => {
+      const held = hold();
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByRole("status", { name: "Sto scrivendo il riassunto" })).toBeInTheDocument();
+      expect(screen.queryByTitle("Rigenera il riassunto")).toBeNull();
+
+      act(() => held.options().onDelta?.("Di cosa si parla\n- Anna prop"));
+      act(() => held.options().onDelta?.("one giovedì."));
+      expect(screen.getByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(screen.queryByRole("status")).toBeNull();
+
+      await act(async () => held.finish(written(SUMMARY)));
+      expect(screen.getByText("Mario conferma.")).toBeInTheDocument();
+      expect(screen.getByTitle("Rigenera il riassunto")).toBeInTheDocument();
     });
-    render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
-    await waitFor(() => expect(summarizeThread).toHaveBeenCalled());
 
-    act(() => options.onDelta?.("Prima "));
-    act(() => options.onDelta?.("metà"));
-    expect(screen.getByText("Prima metà")).toBeInTheDocument();
+    it("starts over when another model takes over", async () => {
+      const held = hold();
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await waitFor(() => expect(generateThreadSummary).toHaveBeenCalled());
 
-    act(() => options.onRestart?.());
-    expect(screen.queryByText("Prima metà")).toBeNull();
-    act(() => options.onDelta?.("Da capo"));
-    expect(screen.getByText("Da capo")).toBeInTheDocument();
+      act(() => held.options().onDelta?.("- Prima metà"));
+      expect(screen.getByText("Prima metà")).toBeInTheDocument();
 
-    await act(async () => finish("Testo finale."));
-    expect(screen.getByText("Testo finale.")).toBeInTheDocument();
-  });
+      act(() => held.options().onRestart?.());
+      expect(screen.queryByText("Prima metà")).toBeNull();
+      expect(screen.getByRole("status")).toBeInTheDocument();
 
-  it("explains a failure in Italian and offers to retry", async () => {
-    vi.mocked(summarizeThread).mockRejectedValueOnce(new AiError("AUTH_ERROR"));
-    render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
-
-    expect(await screen.findByText("La chiave non è valida o è scaduta.")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTitle("Riprova"));
-
-    expect(await screen.findByText("Anna propone giovedì, Mario conferma.")).toBeInTheDocument();
-    expect(deleteAiResult).toHaveBeenCalledWith("acc1", "t1", "summary");
-  });
-
-  it("never shows a provider's raw error text", async () => {
-    vi.mocked(summarizeThread).mockRejectedValueOnce(Object.assign(new Error("Incorrect API key provided: sk-abc"), { status: 401 }));
-    render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
-
-    expect(await screen.findByText("La chiave non è valida o è scaduta.")).toBeInTheDocument();
-    expect(screen.queryByText(/Incorrect API key/)).toBeNull();
-  });
-
-  it("summarizes again when a new message arrives in the open thread", async () => {
-    const { rerender } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
-    await screen.findByText("Anna propone giovedì, Mario conferma.");
-
-    rerender(<ThreadSummary threadId="t1" accountId="acc1" messages={[...two]} />);
-    await act(async () => {});
-    expect(summarizeThread).toHaveBeenCalledTimes(1);
-
-    vi.mocked(summarizeThread).mockResolvedValue("Ora con il terzo messaggio.");
-    rerender(<ThreadSummary threadId="t1" accountId="acc1" messages={[...two, createMockDbMessage({ id: "m3" })]} />);
-
-    expect(await screen.findByText("Ora con il terzo messaggio.")).toBeInTheDocument();
-    expect(summarizeThread).toHaveBeenCalledTimes(2);
-  });
-
-  it("stops the request when the thread is closed", async () => {
-    let signal: AbortSignal | undefined;
-    vi.mocked(summarizeThread).mockImplementation((_t, _a, _m, opts) => {
-      signal = opts?.signal;
-      return new Promise(() => {});
+      act(() => held.options().onDelta?.("- Da capo"));
+      expect(screen.getByText("Da capo")).toBeInTheDocument();
     });
-    const { unmount } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
-    await waitFor(() => expect(signal).toBeDefined());
 
-    unmount();
+    it("stops the request when the thread is closed", async () => {
+      const held = hold();
+      const { unmount } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await waitFor(() => expect(held.options().signal).toBeDefined());
 
-    expect(signal?.aborted).toBe(true);
+      unmount();
+
+      expect(held.options().signal?.aborted).toBe(true);
+    });
+  });
+
+  describe("a saved summary", () => {
+    it("is shown without asking the model again", async () => {
+      vi.mocked(readSavedThreadSummary).mockResolvedValue({ text: SUMMARY, model: "qwen3", current: true });
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
+
+      expect(await screen.findByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+      expect(readSavedThreadSummary).toHaveBeenCalledWith("acc1", "t1", two);
+      expect(screen.queryByText(/Ci sono nuovi messaggi/)).toBeNull();
+      expect(screen.getByText(/AI · può contenere errori/)).toHaveAttribute(
+        "title",
+        "Generato dall'AI: può contenere errori\nScritto da: qwen3",
+      );
+    });
+
+    it("that is out of date says so and is refreshed on click when the automatic summary is off", async () => {
+      vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
+      vi.mocked(readSavedThreadSummary).mockResolvedValue({ text: "- Vecchio riassunto.", model: "qwen3", current: false });
+      vi.mocked(generateThreadSummary).mockResolvedValue(written("- Nuovo riassunto."));
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByText(/Ci sono nuovi messaggi\./)).toBeInTheDocument();
+      expect(screen.getByText("Vecchio riassunto.")).toBeInTheDocument();
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Aggiorna il riassunto" }));
+
+      expect(await screen.findByText("Nuovo riassunto.")).toBeInTheDocument();
+      expect(screen.queryByText(/Ci sono nuovi messaggi/)).toBeNull();
+      expect(generateThreadSummary).toHaveBeenCalledWith("t1", "acc1", three, expect.objectContaining({ force: false }));
+    });
+
+    it("that is out of date is refreshed by itself when the automatic summary is on", async () => {
+      vi.mocked(readSavedThreadSummary).mockResolvedValue({ text: "- Vecchio riassunto.", model: "qwen3", current: false });
+      let finish: (result: ThreadSummaryResult) => void = () => {};
+      vi.mocked(generateThreadSummary).mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByText("Ci sono nuovi messaggi: aggiorno il riassunto…")).toBeInTheDocument();
+      // The old one stays readable while the new one is on its way.
+      expect(screen.getByText("Vecchio riassunto.")).toBeInTheDocument();
+
+      await act(async () => finish(written("- Nuovo riassunto.")));
+
+      expect(screen.getByText("Nuovo riassunto.")).toBeInTheDocument();
+      expect(screen.queryByText("Vecchio riassunto.")).toBeNull();
+      expect(screen.queryByText(/Ci sono nuovi messaggi/)).toBeNull();
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("when a message arrives in the open thread", () => {
+    it("says so and refreshes by itself when the automatic summary is on", async () => {
+      const { rerender } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await screen.findByText("Anna propone giovedì.");
+
+      // The same messages again (a re-render): nothing happens.
+      rerender(<ThreadSummary threadId="t1" accountId="acc1" messages={[...three]} />);
+      await act(async () => {});
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+
+      const four = [...three, short("m4")];
+      vi.mocked(readSavedThreadSummary).mockResolvedValue({ text: SUMMARY, model: "claude-haiku-5-5", current: false });
+      vi.mocked(generateThreadSummary).mockResolvedValue(written("- Ora con il quarto messaggio."));
+      rerender(<ThreadSummary threadId="t1" accountId="acc1" messages={four} />);
+
+      expect(await screen.findByText("Ora con il quarto messaggio.")).toBeInTheDocument();
+      expect(generateThreadSummary).toHaveBeenCalledTimes(2);
+      expect(generateThreadSummary).toHaveBeenLastCalledWith("t1", "acc1", four, expect.objectContaining({ force: false }));
+      expect(screen.queryByText(/Ci sono nuovi messaggi/)).toBeNull();
+    });
+
+    it("waits for a click when the summary was asked by hand", async () => {
+      const { rerender } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={[short("m1")]} />);
+      fireEvent.click(await screen.findByRole("button", { name: /Riassumi/ }));
+      await screen.findByText("Anna propone giovedì.");
+
+      vi.mocked(readSavedThreadSummary).mockResolvedValue({ text: SUMMARY, model: "claude-haiku-5-5", current: false });
+      rerender(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
+
+      expect(await screen.findByText(/Ci sono nuovi messaggi\./)).toBeInTheDocument();
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("another thread", () => {
+    it("starts from nothing: the summary of the previous one is not shown", async () => {
+      const { rerender } = render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await screen.findByText("Anna propone giovedì.");
+
+      vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
+      rerender(<ThreadSummary threadId="t2" accountId="acc1" messages={two} />);
+
+      expect(screen.queryByText("Anna propone giovedì.")).toBeNull();
+      expect(await screen.findByRole("button", { name: /Riassumi/ })).toBeInTheDocument();
+      expect(readSavedThreadSummary).toHaveBeenLastCalledWith("acc1", "t2", two);
+    });
+  });
+
+  describe("regenerate", () => {
+    it("asks for a new summary even though the saved one is valid", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await screen.findByText("Anna propone giovedì.");
+      vi.mocked(generateThreadSummary).mockResolvedValue(written("- Seconda versione."));
+
+      fireEvent.click(screen.getByTitle("Rigenera il riassunto"));
+
+      expect(await screen.findByText("Seconda versione.")).toBeInTheDocument();
+      expect(generateThreadSummary).toHaveBeenLastCalledWith("t1", "acc1", three, expect.objectContaining({ force: true }));
+    });
+  });
+
+  describe("errors", () => {
+    it("are explained in Italian with a way to retry, and do not retry by themselves", async () => {
+      vi.mocked(generateThreadSummary).mockRejectedValueOnce(new AiError("AUTH_ERROR"));
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByText(/La chiave non è valida o è scaduta\./)).toBeInTheDocument();
+      await act(async () => {});
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Riprova" }));
+
+      expect(await screen.findByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(screen.queryByText(/La chiave non è valida/)).toBeNull();
+      expect(generateThreadSummary).toHaveBeenCalledTimes(2);
+    });
+
+    it("never show a provider's raw error text", async () => {
+      vi.mocked(generateThreadSummary).mockRejectedValueOnce(
+        Object.assign(new Error("Incorrect API key provided: sk-abc"), { status: 401 }),
+      );
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      expect(await screen.findByText(/La chiave non è valida o è scaduta\./)).toBeInTheDocument();
+      expect(screen.queryByText(/Incorrect API key/)).toBeNull();
+    });
+
+    it("keep the previous summary readable when regenerating fails", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await screen.findByText("Anna propone giovedì.");
+      vi.mocked(generateThreadSummary).mockRejectedValueOnce(new AiError("NETWORK_ERROR"));
+
+      fireEvent.click(screen.getByTitle("Rigenera il riassunto"));
+
+      expect(await screen.findByRole("button", { name: "Riprova" })).toBeInTheDocument();
+      expect(screen.getByText("Anna propone giovedì.")).toBeInTheDocument();
+    });
+  });
+
+  describe("closing the card", () => {
+    it("hides the text and is remembered for the thread", async () => {
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await screen.findByText("Anna propone giovedì.");
+
+      fireEvent.click(screen.getByRole("button", { name: /Riassunto/ }));
+
+      expect(screen.queryByText("Anna propone giovedì.")).toBeNull();
+      expect(screen.getByRole("button", { name: /Riassunto/ })).toHaveAttribute("aria-expanded", "false");
+      expect(setSummaryCollapsed).toHaveBeenCalledWith("acc1", "t1", true);
+
+      fireEvent.click(screen.getByRole("button", { name: /Riassunto/ }));
+
+      expect(screen.getByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(setSummaryCollapsed).toHaveBeenLastCalledWith("acc1", "t1", false);
+    });
+
+    it("comes back closed, and a closed card does not ask the model for a refresh", async () => {
+      vi.mocked(isSummaryCollapsed).mockResolvedValue(true);
+      vi.mocked(readSavedThreadSummary).mockResolvedValue({ text: "- Vecchio riassunto.", model: "qwen3", current: false });
+      vi.mocked(generateThreadSummary).mockResolvedValue(written("- Nuovo riassunto."));
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      const toggle = await screen.findByRole("button", { name: /Riassunto/ });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByText("Vecchio riassunto.")).toBeNull();
+      await act(async () => {});
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+
+      // Opened again: now the refresh is worth its cost.
+      fireEvent.click(toggle);
+
+      expect(await screen.findByText("Nuovo riassunto.")).toBeInTheDocument();
+      expect(generateThreadSummary).toHaveBeenCalledTimes(1);
+    });
   });
 });

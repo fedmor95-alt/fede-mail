@@ -1,10 +1,19 @@
-import { useState, useCallback, useRef, useEffect } from "react";
-import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
-import { summarizeThread } from "@/services/ai/aiService";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import { ChevronRight, RefreshCw } from "lucide-react";
 import { aiErrorMessage, AiError } from "@/services/ai/errors";
-import { deleteAiResult, threadFingerprint } from "@/services/db/aiResults";
+import {
+  generateThreadSummary,
+  isLongThread,
+  isSummaryCollapsed,
+  parseThreadSummary,
+  readSavedThreadSummary,
+  setSummaryCollapsed,
+} from "@/services/ai/threadSummary";
+import { threadFingerprint } from "@/services/db/aiResults";
 import { useAiFeature } from "@/hooks/useAiFeature";
-import { AiMark } from "@/components/ui/AiMark";
+import { useAiAvailable } from "@/hooks/useAiAvailable";
+import { AI_MARK_TOOLTIP } from "@/components/ui/AiMark";
+import { useAccountStore } from "@/stores/accountStore";
 import type { DbMessage } from "@/services/db/messages";
 
 interface ThreadSummaryProps {
@@ -13,93 +22,265 @@ interface ThreadSummaryProps {
   messages: DbMessage[];
 }
 
-export function ThreadSummary({ threadId, accountId, messages }: ThreadSummaryProps) {
-  const [summary, setSummary] = useState<string | null>(null);
+interface ShownSummary {
+  text: string;
+  model: string | null;
+  servedBy: string | null;
+}
+
+function SummaryLists({ text, dimmed }: { text: string; dimmed?: boolean }) {
+  const { points, actions } = parseThreadSummary(text);
+  if (points.length === 0 && actions.length === 0) return null;
+  const title = "text-[0.6875rem] font-semibold text-text-tertiary";
+  const list = "list-disc pl-4 space-y-0.5 text-xs leading-relaxed";
+  return (
+    <div className={`space-y-1 ${dimmed ? "opacity-60" : ""}`}>
+      {points.length > 0 && (
+        <>
+          <div className={title}>Di cosa si parla</div>
+          <ul className={`${list} text-text-secondary`}>
+            {points.map((point, i) => (
+              <li key={i}>{point}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {actions.length > 0 && (
+        <>
+          <div className={`${title} pt-1`}>Da fare</div>
+          <ul className={`${list} text-text-primary`}>
+            {actions.map((action, i) => (
+              <li key={i}>{action}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The summary on top of a conversation. A long conversation gets it by
+ * itself when the automatic summary is on; otherwise a quiet button offers
+ * it. It is written from the whole conversation, shown while it arrives,
+ * and kept until a new message makes it out of date.
+ */
+export function ThreadSummary(props: ThreadSummaryProps) {
+  // A card belongs to one thread: another thread starts from nothing.
+  return <ThreadSummaryCard key={`${props.accountId}:${props.threadId}`} {...props} />;
+}
+
+function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps) {
+  const automatic = useAiFeature("thread_summary");
+  const available = useAiAvailable();
+  const [shown, setShown] = useState<ShownSummary | null>(null);
+  const [stale, setStale] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const available = useAiFeature("thread_summary");
+  /** The state of the thread for which the saved summary has been read. */
+  const [ready, setReady] = useState<string | null>(null);
+
+  const reader = useAccountStore((s) => {
+    const account = s.accounts.find((a) => a.id === accountId);
+    if (!account) return undefined;
+    return account.displayName ? `${account.displayName} <${account.email}>` : account.email;
+  });
+
+  const version = threadFingerprint(messages);
+  const long = useMemo(() => isLongThread(messages), [messages]);
+
   const requestRef = useRef<AbortController | null>(null);
+  const collapsedReadRef = useRef(false);
+  const versionRef = useRef(version);
+  versionRef.current = version;
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  /** The state of the thread an automatic summary was last started for. */
+  const attemptedRef = useRef<string | null>(null);
 
   // Leaving the thread stops a summary that is still being written.
   useEffect(() => () => requestRef.current?.abort(), []);
 
-  const loadSummary = useCallback(async () => {
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await summarizeThread(threadId, accountId, messages, {
-        signal: controller.signal,
-        onDelta: (delta) => setSummary((current) => (current ?? "") + delta),
-        onRestart: () => setSummary(null),
-      });
-      if (!controller.signal.aborted) setSummary(result);
-    } catch (err) {
-      if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
-      setSummary(null);
-      setError(aiErrorMessage(err));
-    } finally {
-      if (requestRef.current === controller) {
-        requestRef.current = null;
-        setLoading(false);
-      }
-    }
-  }, [threadId, accountId, messages]);
-
-  // Load when available, and again when a new message arrives in the thread
-  // (the saved summary no longer matches it).
-  const version = `${threadId}:${threadFingerprint(messages)}`;
-  const loadedVersionRef = useRef<string | null>(null);
+  // Read what is saved for this thread, and again when a message arrives.
+  const hasMessages = messages.length > 0;
   useEffect(() => {
-    if (!available || messages.length < 2 || loadedVersionRef.current === version) return;
-    loadedVersionRef.current = version;
-    setSummary(null);
-    void loadSummary();
-  }, [available, messages.length, version, loadSummary]);
+    if (!available || !hasMessages) return;
+    let cancelled = false;
+    Promise.all([
+      isSummaryCollapsed(accountId, threadId),
+      readSavedThreadSummary(accountId, threadId, messagesRef.current),
+    ])
+      .then(([isCollapsed, saved]) => {
+        if (cancelled) return;
+        if (!collapsedReadRef.current) {
+          collapsedReadRef.current = true;
+          setCollapsed(isCollapsed);
+        }
+        if (saved) {
+          setShown((current) =>
+            current && current.text === saved.text ? current : { text: saved.text, model: saved.model, servedBy: null },
+          );
+          setStale(!saved.current);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setReady(version);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [available, hasMessages, accountId, threadId, version]);
 
-  const handleRefresh = useCallback(async () => {
-    await deleteAiResult(accountId, threadId, "summary");
-    setSummary(null);
-    await loadSummary();
-  }, [accountId, threadId, loadSummary]);
+  const generate = useCallback(
+    async (force: boolean) => {
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
+      const startedFor = versionRef.current;
+      setLoading(true);
+      setError(null);
+      setDraft(null);
+      try {
+        const result = await generateThreadSummary(threadId, accountId, messagesRef.current, {
+          signal: controller.signal,
+          force,
+          reader,
+          onDelta: (delta) => setDraft((current) => (current ?? "") + delta),
+          onRestart: () => setDraft(null),
+        });
+        if (controller.signal.aborted) return;
+        setShown({ text: result.text, model: result.model, servedBy: result.servedBy });
+        // A message may have arrived while this was being written.
+        setStale(versionRef.current !== startedFor);
+        setDraft(null);
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
+        setDraft(null);
+        setError(aiErrorMessage(err));
+      } finally {
+        if (requestRef.current === controller) {
+          requestRef.current = null;
+          setLoading(false);
+        }
+      }
+    },
+    [threadId, accountId, reader],
+  );
 
-  if (!available || messages.length < 2) return null;
+  // The automatic summary: long conversations only, never for a closed card,
+  // once for each state of the thread (after an error it waits for "Riprova").
+  const wantsAutomatic = automatic && long && !collapsed && (shown === null || stale);
+  useEffect(() => {
+    if (!wantsAutomatic || ready !== version || loading || attemptedRef.current === version) return;
+    attemptedRef.current = version;
+    void generate(false);
+  }, [wantsAutomatic, ready, version, loading, generate]);
+
+  const toggleCollapsed = useCallback(() => {
+    const next = !collapsed;
+    collapsedReadRef.current = true;
+    setCollapsed(next);
+    void setSummaryCollapsed(accountId, threadId, next);
+  }, [collapsed, accountId, threadId]);
+
+  if (!available || !hasMessages) return null;
+
+  const hasCard = shown !== null || loading || error !== null;
+  if (!hasCard) {
+    if (ready !== version) return null;
+    // About to start by itself: no button flashing before the card.
+    if (wantsAutomatic && attemptedRef.current !== version) return null;
+    return (
+      <div className="mx-4 my-1">
+        <button
+          onClick={() => {
+            if (collapsed) toggleCollapsed();
+            void generate(false);
+          }}
+          title="Riassumi la conversazione con l'AI"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs text-text-tertiary hover:text-accent hover:bg-accent/5 transition-colors"
+        >
+          <span aria-hidden="true">✦</span> Riassumi
+        </button>
+      </div>
+    );
+  }
+
+  const writtenBy = shown ? [shown.servedBy, shown.model].filter(Boolean).join(" · ") : "";
+  const arriving = draft !== null && draft.trim() !== "";
 
   return (
-    <div className="mx-4 my-2 p-3 rounded-lg bg-accent/5 border border-accent/20">
-      <button
-        onClick={() => setCollapsed(!collapsed)}
-        className="flex items-center gap-2 w-full text-left"
-      >
-        <AiMark />
-        <span className="text-xs font-medium text-accent flex-1">Riepilogo</span>
-        {(summary || error) && !loading && (
+    <div className="mx-4 my-2 rounded-lg bg-accent/5 border border-accent/20">
+      <div className="flex items-center gap-1 px-3 py-2">
+        <button
+          onClick={toggleCollapsed}
+          aria-expanded={!collapsed}
+          className="flex items-center gap-2 flex-1 min-w-0 text-left"
+        >
+          <ChevronRight
+            size={14}
+            className={`text-text-tertiary transition-transform shrink-0 ${collapsed ? "" : "rotate-90"}`}
+          />
+          <span className="text-xs font-medium text-accent">Riassunto</span>
           <span
-            role="button"
-            tabIndex={0}
-            onClick={(e) => { e.stopPropagation(); void handleRefresh(); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); e.preventDefault(); void handleRefresh(); } }}
-            className="p-0.5 text-text-tertiary hover:text-accent transition-colors cursor-pointer"
-            title={error ? "Riprova" : "Aggiorna riepilogo"}
+            title={writtenBy ? `${AI_MARK_TOOLTIP}\nScritto da: ${writtenBy}` : AI_MARK_TOOLTIP}
+            className="text-[0.6875rem] text-accent/80 truncate cursor-help"
+          >
+            <span aria-hidden="true">✦</span> AI · può contenere errori
+          </span>
+        </button>
+        {!loading && (
+          <button
+            onClick={() => void generate(true)}
+            title="Rigenera il riassunto"
+            aria-label="Rigenera il riassunto"
+            className="p-1 text-text-tertiary hover:text-accent transition-colors rounded"
           >
             <RefreshCw size={12} />
-          </span>
+          </button>
         )}
-        {collapsed ? <ChevronDown size={14} className="text-text-tertiary" /> : <ChevronUp size={14} className="text-text-tertiary" />}
-      </button>
+      </div>
       {!collapsed && (
-        <div className="mt-2 text-sm text-text-secondary">
-          {loading && !summary && (
-            <div className="flex items-center gap-2 text-text-tertiary">
-              <div className="w-3 h-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
-              <span className="text-xs">Generazione riepilogo...</span>
-            </div>
+        <div className="px-3 pb-3 space-y-2">
+          {stale && (
+            <p className="text-xs text-text-secondary">
+              {loading ? (
+                "Ci sono nuovi messaggi: aggiorno il riassunto…"
+              ) : (
+                <>
+                  Ci sono nuovi messaggi.{" "}
+                  <button onClick={() => void generate(false)} className="text-accent hover:underline">
+                    Aggiorna il riassunto
+                  </button>
+                </>
+              )}
+            </p>
           )}
-          {summary && <p className="text-xs leading-relaxed whitespace-pre-wrap">{summary}</p>}
-          {error && !summary && <p className="text-xs text-text-tertiary">{error}</p>}
+          {error && (
+            <p className="text-xs text-text-secondary">
+              {error}{" "}
+              <button onClick={() => void generate(false)} className="text-accent hover:underline">
+                Riprova
+              </button>
+            </p>
+          )}
+          {arriving ? (
+            <SummaryLists text={draft} />
+          ) : (
+            <>
+              {loading && !shown && (
+                <div role="status" aria-label="Sto scrivendo il riassunto" className="space-y-1.5 py-0.5 animate-pulse">
+                  <div className="h-2.5 rounded bg-accent/15 w-11/12" />
+                  <div className="h-2.5 rounded bg-accent/15 w-9/12" />
+                  <div className="h-2.5 rounded bg-accent/15 w-10/12" />
+                </div>
+              )}
+              {shown && <SummaryLists text={shown.text} dimmed={loading} />}
+            </>
+          )}
         </div>
       )}
     </div>
