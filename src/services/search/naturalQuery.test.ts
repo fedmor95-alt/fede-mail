@@ -9,6 +9,7 @@ import {
   NL_SEARCH_PROMPT,
   describeSearchQuery,
   interpretQuery,
+  interpretQueryWithOutcome,
   loadQueryContext,
   looksLikeNaturalLanguage,
   rebuildGeneratedQuery,
@@ -93,6 +94,14 @@ describe("looksLikeNaturalLanguage", () => {
     }
   });
 
+  it("says no to operators written inside Gmail's groups", () => {
+    for (const text of ["(from:rossi) fatture di marzo", "{from:rossi from:anna} fatture di marzo", "fatture (is:unread) di marzo"]) {
+      expect(looksLikeNaturalLanguage(text), text).toBe(false);
+    }
+    // Brackets alone are only punctuation.
+    expect(looksLikeNaturalLanguage("le fatture (quelle di marzo) di Rossi")).toBe(true);
+  });
+
   it("says no to quoted phrases", () => {
     expect(looksLikeNaturalLanguage(`"fattura di marzo"`)).toBe(false);
     expect(looksLikeNaturalLanguage(`la "fattura di marzo" di Rossi`)).toBe(false);
@@ -126,6 +135,12 @@ describe("what the model is sent", () => {
     for (const op of SEARCH_OPERATORS) expect(NL_SEARCH_PROMPT).toContain(`- ${op.syntax} — ${op.meaning}`);
     const listed = NL_SEARCH_PROMPT.split("\n").filter((line) => /^- \S+:\S/.test(line));
     expect(listed).toHaveLength(SEARCH_OPERATORS.length);
+  });
+
+  it("says how to write the user's own mail, and what a query must never have", () => {
+    expect(NL_SEARCH_PROMPT).toContain("Mail the user sent: from:me. Mail sent to the user: to:me.");
+    expect(NL_SEARCH_PROMPT).toContain("Never use OR, NOT, parentheses, braces, a minus sign");
+    expect(NL_SEARCH_PROMPT).toContain("A value of several words goes in double quotes, never in parentheses.");
   });
 
   it("gives today's date and the periods people name, already worked out", async () => {
@@ -279,13 +294,70 @@ describe("interpretQuery", () => {
     expect((await interpretQuery(SENTENCE, CTX))?.query).toBe("label:Lavoro");
   });
 
-  it("drops OR, brackets and excluded words, which the local search cannot honour", async () => {
-    modelAnswers({ query: "(fattura OR ricevuta) -newsletter from:rossi -from:anna", explanation: "Fatture o ricevute di Rossi." });
+  it("drops brackets and excluded words, which the local search cannot honour", async () => {
+    modelAnswers({ query: "(fattura ricevuta) -newsletter from:rossi -from:anna", explanation: "Fatture e ricevute di Rossi." });
 
     expect(await interpretQuery(SENTENCE, CTX)).toEqual({
       query: "fattura ricevuta from:rossi",
       explanation: "Messaggi da rossi, che contengono «fattura ricevuta».",
     });
+  });
+
+  it("does not turn alternatives into words that must all be there: the plain search stays", async () => {
+    for (const query of [
+      "(fattura OR ricevuta) -newsletter from:rossi",
+      "fattura OR ricevuta",
+      "{fattura ricevuta} from:rossi",
+      "from:(mario OR luigi) fattura",
+      "from:rossi OR from:bianchi",
+    ]) {
+      modelAnswers({ query, explanation: "Fatture o ricevute." });
+      expect(await interpretQuery(SENTENCE, CTX), query).toBeNull();
+    }
+  });
+
+  it("does not ask for a word the model excluded", async () => {
+    modelAnswers({ query: "fattura NOT rossi", explanation: "Fatture non di Rossi." });
+    expect(await interpretQuery(SENTENCE, CTX)).toEqual({
+      query: "fattura",
+      explanation: "Messaggi che contengono «fattura».",
+    });
+
+    modelAnswers({ query: "fattura NOT from:rossi", explanation: "Fatture non di Rossi." });
+    expect((await interpretQuery(SENTENCE, CTX))?.query).toBe("fattura");
+  });
+
+  it("reads a value Gmail's way, in brackets, as a quoted value", async () => {
+    modelAnswers({ query: "subject:(fattura marzo) from:rossi", explanation: "Messaggi di Rossi con «fattura marzo» nell'oggetto." });
+
+    expect(await interpretQuery(SENTENCE, CTX)).toEqual({
+      query: `from:rossi subject:"fattura marzo"`,
+      explanation: "Messaggi di Rossi con «fattura marzo» nell'oggetto.",
+    });
+  });
+
+  it("writes «me» as the user's own address", async () => {
+    modelAnswers({ query: "from:me to:rossi", explanation: "Messaggi che hai mandato a Rossi." });
+    expect(await interpretQuery(SENTENCE, CTX)).toEqual({
+      query: "from:federico@example.it to:rossi",
+      explanation: "Messaggi che hai mandato a Rossi.",
+    });
+
+    // With several accounts searched it is nobody in particular: dropped, not searched as a name.
+    const two = { ...CTX, accountEmails: ["federico@example.it", "studio@example.it"] };
+    expect(await interpretQuery(SENTENCE, two)).toEqual({
+      query: "to:rossi",
+      explanation: "Messaggi inviati a rossi.",
+    });
+    modelAnswers({ query: "from:me", explanation: "Messaggi che hai mandato." });
+    expect(await interpretQuery(SENTENCE, two)).toBeNull();
+  });
+
+  it("gives null for an answer that is empty once read, or only punctuation", async () => {
+    for (const query of [`from:""`, "...", "?", `""`, "is:unread is:read", "()", `subject:""  label:""`]) {
+      modelAnswers({ query, explanation: "Qualcosa." });
+      expect(await interpretQuery(SENTENCE, CTX), query).toBeNull();
+    }
   });
 
   it("drops a period that ends before it starts", async () => {
@@ -373,6 +445,10 @@ describe("interpretQuery", () => {
 
     it("when the text already has operators, without asking any model", async () => {
       expect(await interpretQuery("le fatture from:rossi di marzo", CTX)).toBeNull();
+      // Also inside Gmail's groups, and Gmail's own operators.
+      expect(await interpretQuery("(from:rossi) fatture di marzo", CTX)).toBeNull();
+      expect(await interpretQuery("{from:rossi from:anna} fatture di marzo", CTX)).toBeNull();
+      expect(await interpretQuery("in:inbox fatture di marzo", CTX)).toBeNull();
       expect(runAiJson).not.toHaveBeenCalled();
     });
 
@@ -401,8 +477,172 @@ describe("interpretQuery", () => {
   });
 });
 
+describe("interpretQueryWithOutcome", () => {
+  it("gives the interpretation when there is one", async () => {
+    expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({
+      status: "interpreted",
+      interpretation: {
+        query: "from:rossi has:attachment after:2026/03/01",
+        explanation: "Messaggi di Rossi con allegati, da marzo 2026.",
+      },
+    });
+  });
+
+  it("says «nothing» when a model answered and nothing better than the words typed came of it", async () => {
+    for (const query of ["", "le fatture che mi ha mandato Rossi a marzo con allegato", "in:inbox -spam", "fattura OR ricevuta", "..."]) {
+      modelAnswers({ query, explanation: "" });
+      expect(await interpretQueryWithOutcome(SENTENCE, CTX), query).toEqual({ status: "nothing" });
+    }
+    expect(runAiJson).toHaveBeenCalledTimes(5);
+  });
+
+  it("says «skipped» when no model was asked", async () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    expect(await interpretQueryWithOutcome("le fatture from:rossi di marzo", CTX)).toEqual({ status: "skipped" });
+    expect(await interpretQueryWithOutcome("  ", CTX)).toEqual({ status: "skipped" });
+    expect(await interpretQueryWithOutcome("parola ".repeat(60), CTX)).toEqual({ status: "skipped" });
+    expect(await interpretQueryWithOutcome(SENTENCE, CTX, { signal: stopped.signal })).toEqual({ status: "skipped" });
+    vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
+    expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({ status: "skipped" });
+    expect(runAiJson).not.toHaveBeenCalled();
+  });
+
+  it("says «failed» when the request did not get an answer, so that it can be tried again", async () => {
+    for (const failure of [new AiError("RATE_LIMITED"), new AiError("ABORTED"), new AiError("BAD_RESPONSE"), new Error("boom")]) {
+      vi.mocked(runAiJson).mockRejectedValue(failure);
+      expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({ status: "failed" });
+    }
+    modelAnswers({ query: 5 });
+    expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({ status: "failed" });
+  });
+});
+
 describe("rebuildGeneratedQuery", () => {
   const ctx = { now: NOW, labels: CTX.labels };
+  const mine = { ...ctx, accountEmails: ["federico@example.it"] };
+  const rebuilt = (query: string, context: Parameters<typeof rebuildGeneratedQuery>[1] = ctx) => {
+    const result = rebuildGeneratedQuery(query, context);
+    return result && { query: result.query, intact: result.intact };
+  };
+
+  it("writes a bracketed value as a quoted one, and refuses the groups it cannot say", () => {
+    expect(rebuilt("subject:(fattura marzo)")).toEqual({ query: `subject:"fattura marzo"`, intact: true });
+    expect(rebuilt("from:( rossi )  fattura")).toEqual({ query: "fattura from:rossi", intact: true });
+    expect(rebuilt("in:(sent) fattura")).toEqual({ query: "fattura", intact: false });
+    expect(rebuilt("from:() fattura")).toEqual({ query: "fattura", intact: false });
+    for (const query of [
+      "from:(mario OR luigi)",
+      "from:(mario | luigi)",
+      "from:{mario luigi}",
+      "subject:(a (b) c)",
+      `subject:(a "b c")`,
+      "subject:(fattura marzo",
+      `subject:"riunione (rinviata)"`,
+    ]) {
+      expect(rebuilt(query), query).toBeNull();
+    }
+    expect(rebuilt("from:rossi)")).toEqual({ query: "from:rossi", intact: false });
+    // Brackets that only group are simply not written.
+    expect(rebuilt("(from:rossi fattura)")).toEqual({ query: "fattura from:rossi", intact: false });
+    expect(rebuilt(`"riunione (rinviata)" from:rossi`)).toEqual({ query: `"riunione (rinviata)" from:rossi`, intact: true });
+  });
+
+  it("drops an excluded word with its mark, and never joins alternatives", () => {
+    expect(rebuilt("fattura NOT rossi")).toEqual({ query: "fattura", intact: false });
+    expect(rebuilt("fattura -rossi")).toEqual({ query: "fattura", intact: false });
+    expect(rebuilt(`fattura NOT "mario rossi" marzo`)).toEqual({ query: "fattura marzo", intact: false });
+    expect(rebuilt("fattura NOT from:rossi")).toEqual({ query: "fattura", intact: false });
+    expect(rebuilt(`fattura -from:"mario rossi"`)).toEqual({ query: "fattura", intact: false });
+    expect(rebuilt("fattura NOT older_than:7d")).toEqual({ query: "fattura", intact: false });
+    expect(rebuilt("fattura AND rossi")).toEqual({ query: "fattura rossi", intact: false });
+    // Lower case, they are words like any other.
+    expect(rebuilt("fattura or not ricevuta")).toEqual({ query: "fattura or not ricevuta", intact: true });
+    for (const query of [
+      "fattura OR ricevuta",
+      "(fattura OR ricevuta) from:rossi",
+      "fattura | ricevuta",
+      "{fattura ricevuta}",
+      "from:rossi OR from:bianchi",
+      "fattura NOT (rossi bianchi)",
+      "fattura -(rossi bianchi)",
+      "NOT rossi",
+    ]) {
+      expect(rebuilt(query), query).toBeNull();
+    }
+  });
+
+  it("gives null for a query that is empty once read, and drops what contradicts itself", () => {
+    for (const query of [`from:""`, `from:"`, `label:"" subject:""`, "is:unread is:read", "...", "?", `""`, "()", ":) !!"]) {
+      expect(rebuilt(query), query).toBeNull();
+    }
+    expect(rebuilt("from:rossi is:unread is:read")).toEqual({ query: "from:rossi", intact: false });
+    expect(rebuilt("... from:rossi ?")).toEqual({ query: "from:rossi", intact: true });
+    expect(rebuilt(`from:"" fattura`)).toEqual({ query: "fattura", intact: false });
+  });
+
+  it("leaves no quote mark open", () => {
+    expect(rebuilt(`"hello from:mario"`)).toEqual({ query: "hello from:mario", intact: false });
+    expect(rebuilt(`fattura "saldo`)).toEqual({ query: "fattura saldo", intact: false });
+    expect(rebuilt(`subject:"saldo fattura`)).toEqual({ query: "fattura subject:saldo", intact: true });
+  });
+
+  it("writes «me» as the user's address when there is exactly one, and drops it otherwise", () => {
+    expect(rebuilt("from:me", mine)).toEqual({ query: "from:federico@example.it", intact: true });
+    expect(rebuilt("to:ME fattura", mine)).toEqual({ query: "fattura to:federico@example.it", intact: true });
+    expect(rebuilt("from:me to:rossi", mine)).toEqual({ query: "from:federico@example.it to:rossi", intact: true });
+
+    const two = { ...ctx, accountEmails: ["a@example.it", "b@example.it"] };
+    expect(rebuilt("from:me to:rossi", two)).toEqual({ query: "to:rossi", intact: false });
+    expect(rebuilt("to:me", two)).toBeNull();
+    // Addresses not given, or none known.
+    expect(rebuilt("from:me to:rossi")).toEqual({ query: "to:rossi", intact: false });
+    expect(rebuilt("from:me fattura", { ...ctx, accountEmails: [" "] })).toEqual({ query: "fattura", intact: false });
+    // Only the whole word.
+    expect(rebuilt("from:mercato from:me@example.it", mine)).toEqual({ query: "from:me@example.it", intact: false });
+    expect(rebuilt("subject:me label:me", mine)).toEqual({ query: "subject:me", intact: false });
+  });
+
+  it("counts Gmail's months and years back to a day that exists", () => {
+    const on = (year: number, month: number, date: number) => ({ now: new Date(year, month - 1, date, 15, 0), labels: [] });
+    expect(rebuilt("newer_than:1m", on(2026, 3, 31))?.query).toBe("after:2026/02/28");
+    expect(rebuilt("newer_than:1m", on(2026, 12, 31))?.query).toBe("after:2026/11/30");
+    expect(rebuilt("newer_than:1y", on(2028, 2, 29))?.query).toBe("after:2027/02/28");
+    expect(rebuilt("older_than:1m", on(2026, 5, 31))?.query).toBe("before:2026/04/30");
+    expect(rebuilt("newer_than:2m", on(2028, 4, 30))?.query).toBe("after:2028/02/29");
+    // A day that exists is kept.
+    expect(rebuilt("newer_than:1m", on(2026, 3, 15))?.query).toBe("after:2026/02/15");
+    expect(rebuilt("newer_than:12m", on(2026, 1, 15))?.query).toBe("after:2025/01/15");
+    expect(rebuilt("older_than:3y", on(2026, 12, 23))?.query).toBe("before:2023/12/23");
+    // Days were right already, also across a year's end.
+    expect(rebuilt("newer_than:7d", on(2026, 1, 3))?.query).toBe("after:2025/12/27");
+  });
+
+  it("only ever gives a query that reads back as itself", () => {
+    const answers = [
+      "from:rossi has:attachment",
+      "subject:(fattura marzo) is:unread",
+      "fattura NOT rossi label:lavoro",
+      `"hello from:mario"`,
+      "from:me to:me fattura",
+      "(a b) c -d e:f g",
+      `from:"Mario Rossi" subject:"saldo finale" "testo esatto" after:2026/01/01 before:2026/02/01`,
+      "has:attachment from:",
+      "is:unread to: ",
+      "newer_than:3m is:starred",
+      `cc:"Mario Rossi" fattura`,
+      "fattura\nfrom:rossi\n\nis:read",
+    ];
+    for (const answer of answers) {
+      const result = rebuildGeneratedQuery(answer, mine);
+      if (!result) continue;
+      expect(result.query, answer).not.toBe("");
+      expect(result.query, answer).not.toMatch(/[(){}]/);
+      expect(parseSearchQuery(result.query), answer).toEqual(result.parsed);
+      expect(serializeSearchQuery(parseSearchQuery(result.query)), answer).toBe(result.query);
+      expect((result.query.match(/"/g) ?? []).length % 2, answer).toBe(0);
+    }
+  });
 
   it("says whether everything the model wrote survived", () => {
     expect(rebuildGeneratedQuery("from:rossi has:attachment", ctx)).toMatchObject({ query: "from:rossi has:attachment", intact: true });
