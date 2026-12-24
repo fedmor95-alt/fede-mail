@@ -87,8 +87,13 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     // The form open for this account has nothing left to save to.
     setEditing((current) => (current && !current.picking && current.account?.id === account.id ? null : current));
     try {
+      // What the kind has to do first (ending a session, say) never keeps the account from being deleted.
+      const said = await getAiAccountKind(account.kind)
+        ?.beforeDelete?.(account)
+        .catch(() => null);
       await removeAccountFromLines(account.id);
       await deleteAiAccount(account.id);
+      setNotice(said ?? null);
     } catch {
       setNotice("Non sono riuscito a eliminare l'account. Riprova.");
     }
@@ -120,6 +125,7 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
           {accounts.map((account) => {
             const check = checks[account.id]?.result;
             const failed = check && check !== "checking" && !check.ok ? check.message : null;
+            const RowExtra = getAiAccountKind(account.kind)?.rowExtra;
             return (
               <li key={account.id} className="rounded-md border border-border-primary px-3 py-2">
                 <div className="flex items-center gap-2">
@@ -157,6 +163,11 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
                     onClick={() => setDeleting(account)}
                   />
                 </div>
+                {RowExtra && (
+                  <div className="mt-1.5 ml-4">
+                    <RowExtra account={account} onEdit={() => startEdit(account)} />
+                  </div>
+                )}
                 {failed && <p className="text-xs text-danger mt-1.5">{failed}</p>}
                 {shown === account.id && check === "checking" && (
                   <p className="text-xs text-text-tertiary mt-1.5">Prova in corso...</p>
@@ -227,7 +238,10 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
         onClose={() => setDeleting(null)}
         onConfirm={() => void confirmDelete()}
         title="Eliminare l'account?"
-        message={`«${deleting?.label ?? ""}» viene eliminato insieme alla sua chiave, e tolto dalla linea di fallback e dai lavori automatici.`}
+        message={
+          (deleting && getAiAccountKind(deleting.kind)?.deleteMessage?.(deleting.label)) ??
+          `«${deleting?.label ?? ""}» viene eliminato insieme alla sua chiave, e tolto dalla linea di fallback e dai lavori automatici.`
+        }
         confirmLabel="Elimina"
         variant="danger"
       />

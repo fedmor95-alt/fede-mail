@@ -882,6 +882,15 @@ describe("signOutChatGpt", () => {
     expect(accounts.get("acc-1")!.secret).toBeNull();
   });
 
+  it("does not wait for ever for a service that never answers", async () => {
+    fake.postForm = () => new Promise(() => {});
+
+    const result = await signOutChatGpt("acc-1", { timeoutMs: 20, env: env() });
+
+    expect(result).toEqual({ revoked: false });
+    expect(accounts.get("acc-1")!.secret).toBeNull();
+  });
+
   it("does not retry a revocation the endpoint turned down", async () => {
     fake.revokeAnswer = { status: 400, body: { error: "invalid_request" } };
     const before = fake.forms.length;

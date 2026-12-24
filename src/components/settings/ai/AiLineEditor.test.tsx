@@ -388,4 +388,117 @@ describe("AiLineEditor", () => {
       expect(added.map((row) => row.id)).toEqual([1, 2, 3]);
     });
   });
+
+  // OpenAI's terms ask for the user's express consent before a personal plan works in the background.
+  describe("a ChatGPT account on the line for automatic jobs", () => {
+    const chatgpt = aiAccount({ id: "c1", kind: "chatgpt", label: "ChatGPT", revision: "rc" });
+    const consent = "Userà il tuo piano ChatGPT anche per i lavori automatici.";
+    const claudeStep = { accountId: "a1", model: "claude-haiku-5-5" };
+
+    it("is added only after the user says yes", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+
+      expect(screen.getByText(consent)).toBeInTheDocument();
+      expect(onChange).not.toHaveBeenCalled();
+      expect(shownSteps()).toEqual([]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Va bene" }));
+
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
+      expect(shownSteps()).toEqual([{ accountId: "c1", model: "" }]);
+      // The question is gone; the sentence stays under the step as a reminder.
+      expect(screen.queryByRole("button", { name: "Va bene" })).toBeNull();
+      expect(screen.getByText(consent)).toBeInTheDocument();
+    });
+
+    it("is not added when the user says no", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(shownSteps()).toEqual([]);
+      expect(screen.queryByText(consent)).toBeNull();
+    });
+
+    it("takes over a step only after the user says yes", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
+
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+
+      expect(screen.getByText(consent)).toBeInTheDocument();
+      expect(onChange).not.toHaveBeenCalled();
+      // Until then the step is what it was.
+      expect(shownSteps()).toEqual([claudeStep]);
+
+      fireEvent.click(screen.getByRole("button", { name: "Va bene" }));
+
+      expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
+      expect(shownSteps()).toEqual([{ accountId: "c1", model: "" }]);
+    });
+
+    it("leaves the step alone when the user says no", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
+
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(shownSteps()).toEqual([claudeStep]);
+      expect(screen.queryByText(consent)).toBeNull();
+    });
+
+    it("drops the question when the line is changed some other way", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+
+      fireEvent.click(screen.getByLabelText("Togli il passo 1"));
+
+      expect(onChange).toHaveBeenLastCalledWith([]);
+      expect(screen.queryByText(consent)).toBeNull();
+    });
+
+    it("is proposed after the accounts that work in the background by themselves", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[chatgpt, claude]} initial={[]} onChange={onChange} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+
+      expect(onChange).toHaveBeenCalledWith([claudeStep]);
+      expect(screen.queryByText(consent)).toBeNull();
+    });
+
+    it("says under its step that the plan is used for automatic jobs too", () => {
+      render(
+        <AiLineEditor
+          tier="background"
+          accounts={[claude, chatgpt]}
+          steps={[claudeStep, { accountId: "c1", model: "gpt-plan" }]}
+          onChange={vi.fn()}
+        />,
+      );
+
+      expect(screen.getAllByText(consent)).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Va bene" })).toBeNull();
+    });
+
+    it("needs no question on the line for what the user asks for", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="interactive" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+
+      expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
+      expect(screen.queryByText(consent)).toBeNull();
+    });
+  });
 });

@@ -340,12 +340,25 @@ function isEndpointUrl(value: unknown): value is string {
   }
 }
 
+/** How long the issuer's small public documents may take to arrive. */
+const DOCUMENT_TIMEOUT_MS = 15_000;
+
 async function getJson(env: ChatGptEnv, url: string): Promise<Record<string, unknown>> {
-  const response = await env.transport.fetch(url, { method: "GET", headers: { Accept: "application/json" } });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = record(await response.json());
-  if (!body) throw new Error("not a JSON object");
-  return body;
+  const giveUp = new AbortController();
+  const timer = setTimeout(() => giveUp.abort(), DOCUMENT_TIMEOUT_MS);
+  try {
+    const response = await env.transport.fetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: giveUp.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body = record(await response.json());
+    if (!body) throw new Error("not a JSON object");
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function loadDiscovery(env: ChatGptEnv): Promise<Discovery> {
@@ -888,8 +901,12 @@ async function revokeRefreshToken(
 export interface SignOutOptions {
   /** How many times the revocation is tried when the service cannot be reached (default 3). */
   attempts?: number;
+  /** How long the revocation may take in all before the tokens are removed anyway (default 12 s). */
+  timeoutMs?: number;
   env?: Partial<ChatGptEnv>;
 }
+
+const REVOKE_TIMEOUT_MS = 12_000;
 
 export interface SignOutResult {
   /** False when OpenAI did not confirm the end of the session: the user can remove the app in ChatGPT's settings. */
@@ -911,7 +928,16 @@ export async function signOutChatGpt(accountId: string, options: SignOutOptions 
       if (account?.kind === "chatgpt" && account.secret) await forgetCredentials(accountId);
       return { revoked: true };
     }
-    const revoked = await revokeRefreshToken(env, stored.clientId, stored.refreshToken, options.attempts ?? 3);
+    // The user asked to be disconnected: a service that does not answer must not keep them waiting.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLate = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), options.timeoutMs ?? REVOKE_TIMEOUT_MS);
+    });
+    const revoked = await Promise.race([
+      revokeRefreshToken(env, stored.clientId, stored.refreshToken, options.attempts ?? 3).catch(() => false),
+      tooLate,
+    ]);
+    clearTimeout(timer);
     await forgetCredentials(accountId);
     return { revoked };
   });

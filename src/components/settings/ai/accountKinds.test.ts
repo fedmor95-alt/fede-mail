@@ -8,12 +8,39 @@ import {
 } from "./accountKinds";
 
 describe("account kinds", () => {
-  it("offers the kinds this unit serves, and leaves ChatGPT to the unit that builds it", () => {
-    expect(listAiAccountKinds().map((k) => k.kind)).toEqual(["claude", "openai", "gemini", "ollama", "openai_compatible"]);
-    expect(getAiAccountKind("chatgpt")).toBeNull();
+  it("offers every kind, ChatGPT last", () => {
+    expect(listAiAccountKinds().map((k) => k.kind)).toEqual([
+      "claude",
+      "openai",
+      "gemini",
+      "ollama",
+      "openai_compatible",
+      "chatgpt",
+    ]);
   });
 
-  // An account can outlive the code that registers its kind (a build without that unit).
+  it("adds a ChatGPT account by sign-in, and keeps it out of automatic jobs until the user says so", () => {
+    const chatgpt = getAiAccountKind("chatgpt")!;
+
+    // Nothing to type: its own component runs the sign-in.
+    expect(chatgpt.fields).toEqual([]);
+    expect(chatgpt.component).toBeTypeOf("function");
+    expect(chatgpt.rowExtra).toBeTypeOf("function");
+    expect(chatgpt.beforeDelete).toBeTypeOf("function");
+    expect(chatgpt.freeTextModel).toBe(false);
+    expect(chatgpt.joinsBackgroundLine).toBe(false);
+    expect(chatgpt.backgroundConsent).toBe("Userà il tuo piano ChatGPT anche per i lavori automatici.");
+    expect(chatgpt.deleteMessage?.("ChatGPT (fede@example.com)")).toBe(
+      "«ChatGPT (fede@example.com)» viene disconnesso da ChatGPT ed eliminato, e tolto dalla linea di fallback e dai lavori automatici.",
+    );
+    // The other kinds ask for no consent and join the automatic line by themselves.
+    for (const kind of ["claude", "openai", "gemini", "ollama", "openai_compatible"] as const) {
+      expect(getAiAccountKind(kind)?.backgroundConsent).toBeUndefined();
+      expect(getAiAccountKind(kind)?.joinsBackgroundLine).toBe(true);
+    }
+  });
+
+  // An account can outlive the code that registers its kind.
   it("names a kind nobody registered in words, never by its internal id", () => {
     expect(aiAccountKindLabel("chatgpt")).toBe("ChatGPT");
     expect(aiAccountKindLabel("future_kind" as never)).toBe("Account AI");
@@ -43,7 +70,7 @@ describe("account kinds", () => {
     ]);
   });
 
-  it("lets another unit add a kind with its own form", () => {
+  it("lets a kind be registered again with its own form", () => {
     const Form = () => null;
     registerAiAccountKind({
       kind: "chatgpt",
