@@ -8,7 +8,7 @@ vi.mock("@/services/db/connection", async (importOriginal) => {
 
 import { getDb } from "@/services/db/connection";
 import { runMigrations } from "./migrations";
-import { searchMessages } from "./search";
+import { searchMessages, searchPartialMatches, searchThreadsByWords } from "./search";
 import { getSmartFolderSearchQuery, getSmartFolderUnreadCount } from "../search/smartFolderQuery";
 import { addTestMail, openRealSqlite, type TestMail } from "@/test/realSqlite";
 
@@ -143,8 +143,22 @@ describe("search on a real SQLite database", () => {
     });
 
     it("puts first the message that has the text exactly as typed", async () => {
-      expect(await ids("fattura di marzo")).toEqual(["exact"]);
+      // "di" is not asked for: the message without it has the words that matter.
+      expect(await ids("fattura di marzo")).toEqual(["exact", "both-words"]);
       expect((await ids("fattura marzo"))[0]).toBe("exact");
+      // Quoted, the text is wanted as it is.
+      expect(await ids(`"fattura di marzo"`)).toEqual(["exact"]);
+    });
+
+    it("finds a text typed with an article or a preposition, wherever the message has it", async () => {
+      await add({ id: "m1", subject: "Bolletta gas", snippet: "Ecco qui", body: "la bolletta di gennaio è pronta", date: day(2026, 1, 5) });
+      await add({ id: "m2", subject: "Bolletta di gennaio", snippet: "vedi allegato", date: day(2026, 1, 6) });
+
+      // The short word is only in the text of m1, and nowhere in m2.
+      expect((await ids("la bolletta")).sort()).toEqual(["m1", "m2"]);
+      expect((await ids("la bolletta"))[0]).toBe("m1");
+      expect((await ids("bolletta di gennaio")).sort()).toEqual(["m1", "m2"]);
+      expect((await ids(`"bolletta di gennaio"`)).sort()).toEqual(["m1", "m2"]);
     });
 
     it("does the same next to operators", async () => {
@@ -172,32 +186,112 @@ describe("search on a real SQLite database", () => {
       expect(await ids("mario@rossi.it")).toEqual(["exact"]);
       expect(await ids("is:unread mario@rossi.it")).toEqual(["exact"]);
       // The table is still there.
-      expect(await ids("fattura di marzo")).toEqual(["exact"]);
+      expect(await ids(`"fattura di marzo"`)).toEqual(["exact"]);
     });
 
-    it("applies the words too short for the index to subject, sender and preview", async () => {
+    it("applies the words too short for the index wherever the index looks", async () => {
       // "5G" cannot be found by the trigram index.
       expect(await ids("offerte 5G")).toEqual(["other"]);
       expect(await ids("5G")).toEqual(["other"]);
       expect(await ids("offerte 9Z")).toEqual([]);
+
+      // Also in the text of a message, not only in its subject and preview.
+      await add({ id: "in-body", subject: "Offerte", snippet: "Le novità", body: "Da domani la rete 6E è attiva", date: day(2026, 3, 14) });
+      expect(await ids("offerte 6E")).toEqual(["in-body"]);
+      expect(await ids("6E")).toEqual(["in-body"]);
+      // The text exactly as typed is enough, wherever its short word is.
+      await add({ id: "typed", subject: "Rete", snippet: "Ciao", body: "attiva la rete 7K da oggi", date: day(2026, 3, 15) });
+      expect(await ids("rete 7K")).toEqual(["typed"]);
     });
 
-    it("when no message has every word, gives the best partial matches", async () => {
+    it("finds nothing for text that has no word in it", async () => {
+      for (const text of ["??", "!!", `""`, "()", "...", "((", "?!", "« »", "::", "\u0000\u0000\u0000", `""""`, ":)", "''"]) {
+        expect(await ids(text), text).toEqual([]);
+        expect(await ids(text, "acc1"), text).toEqual([]);
+        expect(await searchMessages(text, undefined, 50, { match: "any" }), text).toEqual([]);
+        expect(await searchPartialMatches(text), text).toEqual([]);
+      }
+    });
+
+    it("takes % and _ in an operator's value as the characters they are", async () => {
+      await add({ id: "percent", fromName: "aXb", fromAddress: "x@example.com", subject: "Sconto del 100%", date: day(2026, 3, 16) });
+      await add({ id: "underscore", fromName: "a_b", fromAddress: "y@example.com", to: "c_d@example.com", subject: "file_finale", date: day(2026, 3, 17) });
+
+      expect(await ids("subject:%")).toEqual(["percent"]);
+      expect(await ids("subject:_")).toEqual(["underscore"]);
+      expect(await ids("from:a_b")).toEqual(["underscore"]);
+      expect(await ids("to:%")).toEqual([]);
+      expect(await ids("to:c_d")).toEqual(["underscore"]);
+    });
+
+    it("does not fail on input far longer than anything typed", async () => {
+      const manyShortWords = Array.from({ length: 1200 }, (_, i) => `${String.fromCharCode(0x4e00 + i)}x`).join(" ");
+      const manyLetters = Array.from({ length: 1200 }, (_, i) => String.fromCharCode(0x4e00 + i)).join(" ");
+      const hostile = [
+        manyShortWords,
+        manyLetters,
+        `from:${"a".repeat(60_000)}`,
+        `subject:${"b".repeat(60_000)} to:${"c".repeat(60_000)} label:${"d".repeat(60_000)}`,
+        "x".repeat(100_000),
+      ];
+      for (const query of hostile) {
+        await expect(searchMessages(query)).resolves.toBeInstanceOf(Array);
+        await expect(searchMessages(query, "acc1", 50, { match: "any" })).resolves.toBeInstanceOf(Array);
+        await expect(searchMessages(query, "acc1", 50, { perThread: true })).resolves.toBeInstanceOf(Array);
+        await expect(searchPartialMatches(query)).resolves.toBeInstanceOf(Array);
+      }
+    });
+
+    it("among messages that match equally well, lists the newest first", async () => {
+      // The same mail every month, stored from the oldest.
+      for (let month = 1; month <= 9; month++) {
+        await add({ id: `luce-${month}`, subject: "La tua bolletta della luce", snippet: "Importo da pagare", date: day(2025, month, 10) });
+      }
+      expect(await ids("bolletta luce", undefined, 4)).toEqual(["luce-9", "luce-8", "luce-7", "luce-6"]);
+    });
+
+    it("gives nothing, not partial matches, when no message has every word", async () => {
+      expect(await ids("fattura marzo idraulico")).toEqual([]);
+      expect(await ids("idraulico")).toEqual([]);
+    });
+
+    it("gives the best partial matches when asked to", async () => {
       // Nobody wrote all three words: the messages with most of them come first.
-      const found = await ids("fattura marzo idraulico");
+      const partial = async (query: string) =>
+        (await searchMessages(query, undefined, 50, { partialFallback: true })).map((r) => r.message_id);
+      const found = await partial("fattura marzo idraulico");
       expect(found.slice(0, 2).sort()).toEqual(["both-words", "exact"]);
       expect(found).toContain("one-word");
       expect(found).not.toContain("other");
+      expect((await searchPartialMatches("fattura marzo idraulico")).map((r) => r.message_id)).toEqual(found);
+
+      // A search that finds something is not touched.
+      expect((await partial("fattura marzo")).sort()).toEqual(["both-words", "exact"]);
+      // Operators still apply in full.
+      expect(await partial("fattura marzo idraulico from:anna")).toEqual(["both-words"]);
     });
 
     it("leaves the words that say nothing out of the partial matches", async () => {
       // "della" is in the newsletter's subject, but it is not what is being looked for.
-      expect(await ids("idraulico della fattura")).toEqual(expect.arrayContaining(["exact", "both-words"]));
-      expect(await ids("idraulico della fattura")).not.toContain("other");
+      const found = (await searchPartialMatches("idraulico della fattura")).map((r) => r.message_id);
+      expect(found).toEqual(expect.arrayContaining(["exact", "both-words"]));
+      expect(found).not.toContain("other");
     });
 
-    it("finds nothing, without partial matches, for a single word nobody wrote", async () => {
-      expect(await ids("idraulico")).toEqual([]);
+    it("has no partial match for a single word nobody wrote", async () => {
+      expect(await searchPartialMatches("idraulico")).toEqual([]);
+      expect(await searchMessages("idraulico", undefined, 50, { partialFallback: true })).toEqual([]);
+    });
+
+    it("can give one message per conversation, the newest conversations first", async () => {
+      for (let n = 1; n <= 6; n++) {
+        await add({ id: `long-${n}`, threadId: "t-long", subject: "Fattura di marzo: sollecito", date: day(2026, 3, 20 + n) });
+      }
+      const rows = await searchMessages("fattura marzo", undefined, 50, { perThread: true });
+      expect(rows.map((r) => r.message_id)).toEqual(["long-6", "both-words", "exact"]);
+      // Without it, every message of the long conversation is a row.
+      const flat = await searchMessages("fattura marzo", undefined, 50);
+      expect(flat.filter((r) => r.thread_id === "t-long")).toHaveLength(6);
     });
 
     it("with match any, ranks the messages with more of the words first", async () => {
@@ -208,13 +302,75 @@ describe("search on a real SQLite database", () => {
 
     it("keeps to the account asked for", async () => {
       await add({ id: "elsewhere", accountId: "acc2", subject: "Fattura di marzo", date: day(2026, 3, 6) });
-      expect((await ids("fattura di marzo")).sort()).toEqual(["elsewhere", "exact"]);
-      expect(await ids("fattura di marzo", "acc2")).toEqual(["elsewhere"]);
+      expect((await ids(`"fattura di marzo"`)).sort()).toEqual(["elsewhere", "exact"]);
+      expect(await ids(`"fattura di marzo"`, "acc2")).toEqual(["elsewhere"]);
+      expect(await ids("fattura marzo", "acc2")).toEqual(["elsewhere"]);
     });
 
     it("searches an operator with a useless value as plain text", async () => {
       await add({ id: "literal", subject: "Scrivi has:nothing nel campo", date: day(2026, 3, 14) });
       expect(await ids("has:nothing")).toEqual(["literal"]);
     });
+  });
+});
+
+describe("searchThreadsByWords on a real SQLite database", () => {
+  const found = async (words: Parameters<typeof searchThreadsByWords>[0], accountId?: string, limit?: number) =>
+    (await searchThreadsByWords(words, accountId, limit)).map((r) => r.message_id);
+
+  beforeEach(async () => {
+    await add({ id: "both", threadId: "t-both", subject: "Fattura per Rossi", snippet: "In allegato", date: day(2026, 1, 10) });
+    await add({ id: "fattura-old", threadId: "t-f1", subject: "Fattura", snippet: "gennaio", date: day(2026, 1, 5) });
+    await add({ id: "fattura-new", threadId: "t-f2", subject: "Fattura", snippet: "marzo", date: day(2026, 3, 5) });
+    await add({ id: "plural", threadId: "t-plural", subject: "Le fatture di Rossi", snippet: "Riepilogo", date: day(2026, 2, 1) });
+    await add({ id: "none", threadId: "t-none", subject: "Vacanze", snippet: "Mare", date: day(2026, 3, 9) });
+  });
+
+  it("puts first the conversations with more of the words, then the newest", async () => {
+    expect(await found([{ word: "fattura" }, { word: "rossi" }])).toEqual(["both", "fattura-new", "plural", "fattura-old"]);
+  });
+
+  it("counts a word found by its stem, below the word as written", async () => {
+    const rows = await searchThreadsByWords([{ word: "fattura", stem: "fattur" }, { word: "rossi" }]);
+    expect(rows.map((r) => [r.message_id, r.matchedWords, r.exactWords])).toEqual([
+      ["both", 2, 2],
+      ["plural", 2, 1],
+      ["fattura-new", 1, 1],
+      ["fattura-old", 1, 1],
+    ]);
+  });
+
+  it("gives one message per conversation: the one with the most words, then the newest", async () => {
+    await add({ id: "both-reply", threadId: "t-both", subject: "Re: Fattura per Rossi", snippet: "Grazie", date: day(2026, 1, 12) });
+    await add({ id: "both-aside", threadId: "t-both", subject: "Re: Fattura", snippet: "A presto", date: day(2026, 1, 14) });
+
+    expect(await found([{ word: "fattura" }, { word: "rossi" }])).toEqual(["both-reply", "fattura-new", "plural", "fattura-old"]);
+  });
+
+  it("keeps to the account and to the limit", async () => {
+    await add({ id: "elsewhere", accountId: "acc2", threadId: "t-both", subject: "Fattura Rossi", date: day(2026, 4, 1) });
+
+    expect(await found([{ word: "fattura" }, { word: "rossi" }], "acc2")).toEqual(["elsewhere"]);
+    expect(await found([{ word: "fattura" }, { word: "rossi" }], "acc1", 2)).toEqual(["both", "fattura-new"]);
+    // The same thread id in two accounts is two conversations.
+    expect((await found([{ word: "fattura" }, { word: "rossi" }])).slice(0, 2)).toEqual(["elsewhere", "both"]);
+  });
+
+  it("looks for words too short for the index only when there is no other", async () => {
+    await add({ id: "short", threadId: "t-short", subject: "Rete 5G", snippet: "Attiva", date: day(2026, 3, 1) });
+
+    expect(await found([{ word: "5G" }])).toEqual(["short"]);
+    expect(await found([{ word: "5G" }, { word: "vacanze" }])).toEqual(["none"]);
+    expect(await found([])).toEqual([]);
+    expect(await found([{ word: `"` }, { word: " " }])).toEqual([]);
+  });
+
+  it("does not fail on words that are FTS5 syntax, or on very many of them", async () => {
+    const hostile = [`NEAR(a b)`, `"aperta`, "col:umn", "a*b^c", "x".repeat(50_000), "AND", "NOT", "{graffe}"];
+    await expect(searchThreadsByWords(hostile.map((word) => ({ word, stem: word.slice(0, -1) })))).resolves.toEqual([]);
+    const many = Array.from({ length: 500 }, (_, i) => ({ word: `parola${i}` }));
+    await expect(searchThreadsByWords([...many, { word: "fattura" }])).resolves.toEqual([]);
+    // The first words are the ones looked for.
+    expect(await found([{ word: "vacanze" }, ...many])).toEqual(["none"]);
   });
 });

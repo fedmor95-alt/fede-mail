@@ -172,6 +172,28 @@ describe("countSearchOperators / hasSearchCriteria", () => {
     expect(hasSearchCriteria(parseSearchQuery("has:nothing"))).toBe(false);
     expect(hasSearchCriteria(parseSearchQuery("   "))).toBe(false);
   });
+
+  it("does not take punctuation alone for something to search", () => {
+    for (const text of ["??", "...", `""`, "()", "« »", "?!", ":)", "''"]) {
+      expect(hasSearchCriteria(parseSearchQuery(text)), text).toBe(false);
+    }
+    expect(hasSearchCriteria(parseSearchQuery("5G"))).toBe(true);
+    expect(hasSearchCriteria(parseSearchQuery("?? is:unread"))).toBe(true);
+  });
+});
+
+describe("operator values and quote marks", () => {
+  it("ignores an operator whose value is only quote marks", () => {
+    expect(parseSearchQuery(`from:""`)).toEqual({ freeText: "" });
+    expect(parseSearchQuery(`subject:" ciao`)).toEqual({ freeText: "ciao" });
+    expect(hasSearchCriteria(parseSearchQuery(`label:""`))).toBe(false);
+  });
+
+  it("never keeps a quote mark in a value", () => {
+    // A quote opened before the operator closes after its value.
+    expect(parseSearchQuery(`"hello from:mario"`)).toEqual({ freeText: `"hello`, from: "mario" });
+    expect(parseSearchQuery(`to:"anna`)).toEqual({ freeText: "", to: "anna" });
+  });
 });
 
 describe("serializeSearchQuery", () => {
@@ -199,6 +221,18 @@ describe("serializeSearchQuery", () => {
       expect(serializeSearchQuery(parseSearchQuery(written))).toBe(written);
     }
     expect(serializeSearchQuery(parseSearchQuery(`from:"Mario Rossi"`))).toBe(`from:"Mario Rossi"`);
+  });
+
+  it("stays the same query when the text ends with the bare name of an operator", () => {
+    for (const query of ["has:attachment from:", "is:unread to:", "ciao subject: after:2026/03/01", "from:"]) {
+      const parsed = parseSearchQuery(query);
+      const written = serializeSearchQuery(parsed);
+      expect(parseSearchQuery(written), query).toEqual(parsed);
+      expect(serializeSearchQuery(parseSearchQuery(written))).toBe(written);
+    }
+    // The text goes last, where nothing can be taken for the operator's value.
+    expect(serializeSearchQuery(parseSearchQuery("has:attachment from:"))).toBe("has:attachment from:");
+    expect(serializeSearchQuery(parseSearchQuery("is:unread to:"))).toBe("is:unread to:");
   });
 
   it("writes nothing for an empty query", () => {

@@ -30,6 +30,29 @@ describe("significantTerms", () => {
     expect(significantTerms("Rossi e rossi, a ROSSI x")).toEqual(["Rossi"]);
   });
 
+  it("leaves out the words of the request itself: what to do, how many, how recent", () => {
+    expect(significantTerms("Riassumi le ultime mail di Rossi")).toEqual(["Rossi"]);
+    expect(significantTerms("Dammi tutte le novità di oggi sul progetto Alfa")).toEqual(["novità", "progetto", "Alfa"]);
+    expect(significantTerms("Elencami tutto quello che è arrivato ieri riguardo al mutuo")).toEqual(["mutuo"]);
+    expect(significantTerms("Give me the latest about something regarding taxes")).toEqual(["taxes"]);
+  });
+
+  it("leaves out what an apostrophe leaves of an English contraction", () => {
+    expect(significantTerms("what doesn't work with the invoice?")).toEqual(["work", "invoice"]);
+    expect(significantTerms("they haven't paid and we won't ship")).toEqual(["paid", "ship"]);
+  });
+
+  it("keeps a word written with a capital inside a sentence: it is a name, whatever the list says", () => {
+    expect(significantTerms("C'è qualcosa da Will sull'IT?")).toEqual(["Will", "IT"]);
+    expect(significantTerms("what doesn't work with the invoice from May?")).toEqual(["work", "invoice", "May"]);
+    expect(significantTerms("mi ha scritto la Posta certificata?")).toEqual(["Posta", "certificata"]);
+  });
+
+  it("but not at the start of a sentence, where every word has a capital", () => {
+    expect(significantTerms("Will the invoice arrive?")).toEqual(["invoice", "arrive"]);
+    expect(significantTerms("Ha scritto Rossi? Dimmi cosa vuole. Trova la fattura")).toEqual(["Rossi", "vuole", "fattura"]);
+  });
+
   it("gives nothing for a question made only of words that say nothing", () => {
     expect(significantTerms("che cosa?")).toEqual([]);
     expect(significantTerms("   ")).toEqual([]);

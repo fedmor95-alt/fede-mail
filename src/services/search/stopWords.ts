@@ -1,7 +1,10 @@
 /**
  * Words that say nothing about what a mail is about, in Italian and in
  * English: articles, prepositions, pronouns, auxiliaries, question words,
- * and the verbs and nouns people use to ask ("trova", "tell", "mail").
+ * the verbs and nouns people use to ask ("trova", "riassumi", "tell",
+ * "mail"), the words that only say how many or how recent ("tutte",
+ * "ultime", "oggi": a date is not found by its name), and what an
+ * apostrophe leaves of a contraction ("dell", "doesn").
  */
 export const STOP_WORDS: ReadonlySet<string> = new Set([
   // English
@@ -19,6 +22,11 @@ export const STOP_WORDS: ReadonlySet<string> = new Set([
   "more", "most", "some", "such", "no", "only", "own", "same", "than",
   "too", "if", "tell", "know", "find", "get", "got", "show", "search",
   "please", "mails", "emails", "message", "messages",
+  "give", "summarize", "summarise", "latest", "today", "yesterday",
+  "something", "anything", "regarding",
+  // English contractions, as the apostrophe leaves them
+  "doesn", "don", "didn", "isn", "aren", "wasn", "weren", "won", "wouldn",
+  "couldn", "shouldn", "hasn", "haven", "hadn", "ain", "ll", "ve", "re",
   // Italian
   "il", "lo", "la", "le", "gli", "un", "uno", "una", "di", "da", "con",
   "su", "per", "tra", "fra", "del", "dello", "della", "dei", "degli", "delle",
@@ -37,6 +45,9 @@ export const STOP_WORDS: ReadonlySet<string> = new Set([
   "arriva", "arrivata", "arrivato", "ricevuto", "ricevuta", "mail", "email",
   "posta", "messaggio", "messaggi", "dell", "dall", "nell", "sull", "all",
   "qual", "cos", "dov", "quell", "quest",
+  "riassumi", "riassumimi", "dammi", "fammi", "elenca", "elencami",
+  "tutto", "tutta", "tutti", "tutte", "ultimo", "ultima", "ultimi", "ultime",
+  "oggi", "ieri", "qualcosa", "qualche", "riguardo",
 ]);
 
 export function isStopWord(word: string): boolean {
@@ -55,13 +66,19 @@ const EDGE_PUNCTUATION = /^[?!.,;:"«»“”()[\]{}<>]+|[?!.,;:"«»“”()[\]
  * dropped (an address or a file name keeps its dots), elisions split
  * ("dell'ordine" is "ordine"), stop words and single characters left out,
  * each word once, in the order they were written.
+ *
+ * A word written with a capital letter in the middle of a sentence is a
+ * name, whatever the list says: "Will", "May", "IT", "la Posta".
  */
 export function significantTerms(text: string): string[] {
   const seen = new Set<string>();
   const terms: string[] = [];
+  let startsSentence = true;
   for (const piece of text.split(/[\s'’`]+/)) {
     const word = piece.replace(EDGE_PUNCTUATION, "");
-    if ([...word].length < 2 || isStopWord(word)) continue;
+    const isName = !startsSentence && /^\p{Lu}/u.test(word);
+    if (piece) startsSentence = /[.?!]["»”)\]]*$/.test(piece);
+    if ([...word].length < 2 || (!isName && isStopWord(word))) continue;
     const key = word.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

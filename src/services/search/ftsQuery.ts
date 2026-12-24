@@ -56,14 +56,23 @@ function quoted(term: string): string {
 }
 
 /**
+ * Rows that contain the text word for word, as it was typed. Null when the
+ * text is too short for the index to find.
+ */
+export function ftsMatchPhrase(text: string): string | null {
+  const whole = text.replace(/["\u0000]/g, "").replace(/\s+/g, " ").trim();
+  return [...whole].length < MIN_FTS_CHARS ? null : quoted(whole);
+}
+
+/**
  * Rows that contain every term. `phrase`, when given, is the text as it was
- * typed: rows that contain it word for word come first.
+ * typed: rows that contain it word for word match too, and come first.
  */
 export function ftsMatchAll(terms: string[], phrase?: string): string {
   const all = terms.map(quoted).join(" AND ");
-  const whole = phrase?.replace(/["\u0000]/g, "").replace(/\s+/g, " ").trim() ?? "";
-  if ([...whole].length < MIN_FTS_CHARS || terms.length === 0) return all;
-  return `${quoted(whole)} OR (${all})`;
+  const whole = phrase === undefined ? null : ftsMatchPhrase(phrase);
+  if (whole === null || terms.length === 0) return all;
+  return `${whole} OR (${all})`;
 }
 
 /** Rows that contain at least one term; the ones with more of them (and the rarer ones) rank first. */

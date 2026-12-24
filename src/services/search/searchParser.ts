@@ -3,6 +3,7 @@
  * Supported operators: from:, to:, subject:, has:attachment, is:unread, is:read,
  * is:starred, before:, after:, label:
  */
+import { splitFreeText } from "./ftsQuery";
 
 export interface ParsedSearchQuery {
   freeText: string;
@@ -104,19 +105,20 @@ export function parseSearchQuery(input: string): ParsedSearchQuery {
 
   while ((match = OPERATOR_REGEX.exec(input)) !== null) {
     const operator = match[1]!.toLowerCase();
-    const value = match[2] ?? match[3] ?? "";
+    // A quote mark is never part of a value: `from:""` and `from:"` say nothing.
+    const value = (match[2] ?? match[3] ?? "").replace(/"/g, "").trim();
 
     matches.push({ start: match.index, end: match.index + match[0].length });
 
     switch (operator) {
       case "from":
-        result.from = value;
+        if (value) result.from = value;
         break;
       case "to":
-        result.to = value;
+        if (value) result.to = value;
         break;
       case "subject":
-        result.subject = value;
+        if (value) result.subject = value;
         break;
       case "has":
       case "is": {
@@ -136,7 +138,7 @@ export function parseSearchQuery(input: string): ParsedSearchQuery {
         break;
       }
       case "label":
-        result.label = value;
+        if (value) result.label = value;
         break;
     }
   }
@@ -177,9 +179,14 @@ export function countSearchOperators(parsed: ParsedSearchQuery): number {
   ].filter(Boolean).length;
 }
 
-/** Whether the query selects anything at all: an operator that took effect, or some text. */
+/**
+ * Whether the query selects anything at all: an operator that took effect,
+ * or text with at least one word in it (punctuation alone is not a word).
+ */
 export function hasSearchCriteria(parsed: ParsedSearchQuery): boolean {
-  return parsed.freeText.trim() !== "" || countSearchOperators(parsed) > 0;
+  if (countSearchOperators(parsed) > 0) return true;
+  const { terms, shortTerms } = splitFreeText(parsed.freeText);
+  return terms.length + shortTerms.length > 0;
 }
 
 function pad(n: number): string {
@@ -197,14 +204,20 @@ function operatorValue(value: string): string {
   return /\s/.test(clean) ? `"${clean}"` : clean;
 }
 
+const BARE_OPERATOR_AT_END = new RegExp(`(?:^|\\s)(?:${SEARCH_OPERATORS.map((op) => op.name).join("|")}):$`, "i");
+
 /**
- * The query written back as text, in one fixed order: parsing the result
- * gives the same query again. Values with spaces are quoted.
+ * The query written back as text, in one fixed order (the free text, then
+ * the operators): parsing the result gives the same query again. Values
+ * with spaces are quoted.
  */
 export function serializeSearchQuery(parsed: ParsedSearchQuery): string {
   const parts: string[] = [];
   const freeText = parsed.freeText.replace(/\s+/g, " ").trim();
-  if (freeText) parts.push(freeText);
+  // Text that ends with the bare name of an operator ("from:") would take
+  // whatever is written after it as its value: it goes last instead.
+  const freeTextLast = BARE_OPERATOR_AT_END.test(freeText);
+  if (freeText && !freeTextLast) parts.push(freeText);
 
   const valued: [SearchOperatorName, string | undefined][] = [
     ["from", parsed.from],
@@ -223,6 +236,7 @@ export function serializeSearchQuery(parsed: ParsedSearchQuery): string {
   if (parsed.isStarred) parts.push("is:starred");
   if (parsed.after !== undefined) parts.push(`after:${formatSearchDate(parsed.after)}`);
   if (parsed.before !== undefined) parts.push(`before:${formatSearchDate(parsed.before)}`);
+  if (freeText && freeTextLast) parts.push(freeText);
 
   return parts.join(" ");
 }

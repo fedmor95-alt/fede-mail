@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ftsMatchAll, ftsMatchAny, likeContains, splitFreeText } from "./ftsQuery";
+import { ftsMatchAll, ftsMatchAny, ftsMatchPhrase, likeContains, splitFreeText } from "./ftsQuery";
 
 describe("splitFreeText", () => {
   it("splits on spaces and tells apart the words too short for the index", () => {
@@ -54,6 +54,13 @@ describe("ftsMatchAll / ftsMatchAny", () => {
     // Nothing to put in front when the whole text is too short for the index.
     expect(ftsMatchAll(["abc"], "ab")).toBe(`"abc"`);
     expect(ftsMatchAll([], "qualcosa")).toBe("");
+  });
+
+  it("writes the text as typed as one phrase, when the index can find it", () => {
+    expect(ftsMatchPhrase("  la   fattura ")).toBe(`"la fattura"`);
+    expect(ftsMatchPhrase(`dice "ciao`)).toBe(`"dice ciao"`);
+    expect(ftsMatchPhrase("ab")).toBeNull();
+    expect(ftsMatchPhrase(`""`)).toBeNull();
   });
 });
 
