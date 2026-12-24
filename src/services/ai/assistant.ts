@@ -52,6 +52,8 @@ export interface AssistantExchange {
   answer: string;
   /** The sources that answer was given: a follow-up can still refer to them. */
   sources?: AssistantSource[];
+  /** True when the mailbox was searched for that answer, whatever was found. */
+  searchedMailbox?: boolean;
 }
 
 export interface AssistantUser {
@@ -77,8 +79,12 @@ export interface AssistantRequest {
 
 export interface AssistantCallOptions extends AiCallOptions {
   onPhase?: (phase: AssistantPhase) => void;
-  /** Called once the mailbox has been looked into, before the answer starts. */
-  onSources?: (sources: AssistantSource[]) => void;
+  /**
+   * Called before the answer starts with the sources it is given: the mail
+   * just found (`searched` true), or the sources of an earlier answer the
+   * question points at (`searched` false).
+   */
+  onSources?: (sources: AssistantSource[], searched: boolean) => void;
 }
 
 export interface AssistantAnswer {
@@ -123,35 +129,73 @@ export function suggestionOf(question: string): AssistantSuggestionId | null {
   return ASSISTANT_SUGGESTIONS.find((s) => plain(s.label) === asked)?.id ?? null;
 }
 
+/**
+ * The end of a word that may finish with an accented letter ("più", "giù"):
+ * `\b` only knows ASCII letters, so it never matches after one.
+ */
+const END = "(?![a-zà-ÿ0-9_])";
+
+/** A question that starts by asking: it is answered, never taken as an order to write. */
+const STARTS_AS_QUESTION = new RegExp(
+  `^\\s*(?:chi|che|cosa|come|com'|quando|quant[oaie]|qual[ei]?|perch[eé]|dove|dov'|what|who|whom|whose|when|why|how|which|where)${END}`,
+  "i",
+);
+
+/** "prepara", "scrivimi", "butta giù", "fammi": the ways of asking for something to be written. */
+const WRITE_VERB =
+  "(?:prepar(?:a|ami|agli|ale|are|armi|i|iamo)|scriv(?:i|imi|igli|ile|ere|ermi|iamo)|abbozz(?:a|ami|are|i)|butta(?:mi|gli|le)?\\s+gi[uù]|buttar(?:e|mi)\\s+gi[uù]|compon(?:i|imi)|comporre|stendi|stendere|gener(?:a|ami|are|i)|crea(?:mi|re)?|fammi|fai|fare)";
+
+/**
+ * What may stand between that verb and the reply it asks for: "una", "due
+ * righe di", "a Giulia una breve". Anything else ("un riassunto della",
+ * "cosa dice la") means the reply is one that exists, not one to write.
+ */
+const BEFORE_REPLY =
+  "(?:(?:mi|gli|le|ci|tu|per favore|pure|subito|ora|adesso|un|una|la|il|le|due|tre|qualche|poche|delle|di|riga|righe|parole|breve|brevi|veloce|rapida|corta|lunga|gentile|cortese|educata|formale|informale|cordiale|semplice|nuova|altra|bella|buona|mail|e-?mail|messaggio|testo)\\s+|(?:a|ad|per)\\s+\\S+\\s+){0,6}";
+
 const DRAFT_REQUEST = [
   // "prepara una risposta", "scrivimi una bozza", "butta giù due righe di risposta"
-  /\b(?:prepar\w+|scriv\w+|abbozz\w+|butta(?:mi)? giù|compon\w+|genera\w*|crea(?:mi)?|fammi|fai)\b.{0,40}\b(?:rispost[ae]|replica|bozz[ae])\b/i,
-  /\bbozz[ae] d(?:i|ella) (?:rispost[ae]|replica)\b/i,
-  // "rispondi che va bene", "rispondigli di no"
-  /^\s*rispondi(?:gli|le|mi)?\b/i,
-  /\b(?:draft|write|prepare|compose)\b.{0,30}\b(?:reply|response|answer)\b/i,
-  /^\s*reply\b/i,
+  new RegExp(`\\b${WRITE_VERB}${END}\\s+${BEFORE_REPLY}(?:rispost[ae]|replica|bozz[ae])${END}`, "i"),
+  // "rispondi che va bene", "rispondigli di no"; not "rispondimi" or "rispondi alla mia domanda", said to the assistant
+  new RegExp(
+    `^\\s*rispondi(?:gli|le)?${END}(?!\\s+(?:a me${END}|alla mia${END}|alle mie${END}|a quest[ao]\\s+(?:domanda|punto)|a questo\\s*:))`,
+    "i",
+  ),
+  /\b(?:draft|write|prepare|compose)\s+(?:me\s+)?(?:(?:a|an|the|my|some)\s+)?(?:(?:short|brief|quick|polite|kind|formal|friendly|nice|new)\s+)?(?:reply|response|answer)\b/i,
+  // Not "Reply-To".
+  /^\s*reply(?![\w-])/i,
 ];
 
 /** Whether the question asks for a reply to the open conversation to be written. */
 export function isDraftRequest(question: string): boolean {
+  if (STARTS_AS_QUESTION.test(question)) return false;
   return DRAFT_REQUEST.some((pattern) => pattern.test(question));
 }
 
 /**
  * A short request that only makes sense about a draft just written:
- * "più corta", "dagli del lei", "in inglese".
+ * "più corta", "più professionale", "dagli del lei", "in inglese".
  */
-const DRAFT_REVISION =
-  /\b(?:pi[uù]|meno|accorcia\w*|allunga\w*|riscriv\w+|riformula\w*|cambia\w*|aggiung\w+|togli\w*|formale|informale|cordiale|gentile|breve|cort[ao]|lung[ao]|tono|dagli del|dalle del|dammi del|del (?:lei|tu|voi)|in (?:inglese|italiano|francese|tedesco|spagnolo)|traduc\w+|shorter|longer|formal|friendlier|rewrite)\b/i;
+const DRAFT_REVISION = new RegExp(
+  `(?:^|[^a-zà-ÿ])(?:pi[uù]|meno|accorci\\w*|allung\\w*|riscriv\\w+|riformul\\w*|cambi\\w*|aggiung\\w+|togli\\w*|formale|informale|cordiale|gentile|breve|cort[ao]|lung[ao]|tono|dagli del|dalle del|dammi del|del (?:lei|tu|voi)|in (?:inglese|italiano|francese|tedesco|spagnolo)|traduc\\w+|shorter|longer|formal|friendlier|rewrite)${END}`,
+  "i",
+);
 
 /**
  * What the answer to a question is: a draft of a reply, or an answer. A
- * request to adjust the draft written just before is still a draft.
+ * request to adjust the draft written just before is still a draft; a
+ * question about something else ("quanto è lunga la garanzia?") is not.
  */
 export function resolveAssistantIntent(question: string, previous: AssistantIntent | null = null): AssistantIntent {
   if (isDraftRequest(question)) return "draft";
-  if (previous === "draft" && question.trim().length <= 120 && DRAFT_REVISION.test(question)) return "draft";
+  if (
+    previous === "draft" &&
+    question.trim().length <= 120 &&
+    !STARTS_AS_QUESTION.test(question) &&
+    DRAFT_REVISION.test(question)
+  ) {
+    return "draft";
+  }
   return "answer";
 }
 
@@ -190,13 +234,78 @@ export type MailboxNeed = "no" | "yes" | "ask";
 /**
  * Whether the mailbox must be looked into, decided without any model:
  * "yes" and "no" are certain, "ask" leaves it to a small model call.
+ * `afterMailboxAnswer` says the answer just before came from the mailbox: a
+ * typed question may then carry that search on ("e quelle di aprile?")
+ * without any word that says so, and only a model that sees the chat can tell.
  */
-export function mailboxNeed(question: string, hasThread: boolean, intent: AssistantIntent = "answer"): MailboxNeed {
+export function mailboxNeed(
+  question: string,
+  hasThread: boolean,
+  intent: AssistantIntent = "answer",
+  afterMailboxAnswer = false,
+): MailboxNeed {
   if (!hasThread) return "yes";
   const suggestion = suggestionOf(question);
   if (suggestion === "related") return "yes";
   if (suggestion !== null || intent === "draft") return "no";
-  return hasMailboxHint(question) ? "ask" : "no";
+  return hasMailboxHint(question) || afterMailboxAnswer ? "ask" : "no";
+}
+
+const ARTICLE = "(?:la|il|nella|nel|della|del|sulla|sul|alla|al|dalla|dal)";
+const MAIL_NOUN = "(?:mail|e-?mail|messagg(?:io|i)|font[ei]|risultat[oi]|conversazion[ei]|fattur[ae]|document[oi])";
+const ORDINALS = ["prim", "second", "terz", "quart", "quint", "sest", "settim", "ottav", "non", "decim"];
+const ENGLISH_ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+/** After a number, what makes it a date, an amount or a time instead of a source. */
+const NOT_A_SOURCE =
+  "(?!\\s*(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre|euro|€|%|per cento|giorn|or[ae]\\b|ann[oi]|mes[ei]|settiman|minut|[/.:,]\\d))";
+
+/** "[2]", "fonte 2", "la 2", "the mail 2": a source by its number. */
+const SOURCE_BY_NUMBER = [
+  /\[\s*(\d{1,2})\s*\]/gi,
+  new RegExp(`(?:\\b(?:fonte|mail|e-?mail|messaggio|risultato|numero|source|result|message|number)|\\bn\\.|#)\\s*(\\d{1,2})\\b${NOT_A_SOURCE}`, "gi"),
+  new RegExp(`\\b${ARTICLE}\\s+(\\d{1,2})\\b${NOT_A_SOURCE}`, "gi"),
+];
+/** "la seconda", "nella terza mail": a source by its place, when nothing else follows that it could count. */
+const SOURCE_BY_PLACE = new RegExp(
+  `\\b${ARTICLE}\\s+(${ORDINALS.join("|")})[ao]${END}(?:\\s+${MAIL_NOUN}${END}|\\s*(?:[?!.,;:]|$))`,
+  "gi",
+);
+const SOURCE_BY_PLACE_EN = new RegExp(
+  `\\bthe\\s+(${ENGLISH_ORDINALS.join("|")})\\s+(?:one|mail|e-?mail|message|source|result|invoice)\\b`,
+  "gi",
+);
+/** "quella mail", "le mail trovate", "le fonti", "tra queste": the sources as a whole. */
+const SOURCES_AS_A_WHOLE = new RegExp(
+  [
+    `\\b(?:quell[ae]|quel|quei|quegli)\\s+${MAIL_NOUN}${END}`,
+    `\\b(?:mail|e-?mail|messaggi|risultati|conversazioni|fatture|documenti)\\s+(?:trovat[ei]|che hai trovato|(?:qui )?sopra|elencat[ei]|citat[ei])${END}`,
+    "\\ble fonti\\b",
+    `\\b(?:tra|fra)\\s+(?:quest[ei]|quell[ei])${END}`,
+    "\\b(?:those|these)\\s+(?:mails|e-?mails|messages|results|sources|invoices)\\b",
+  ].join("|"),
+  "i",
+);
+
+/**
+ * Whether a question points at the numbered sources of an earlier answer
+ * ("cosa dice la [2]?", "apri la seconda", "riassumi quelle mail"). Only
+ * then are they read again: any other question is answered without them.
+ */
+export function refersToSources(question: string, sources: AssistantSource[]): boolean {
+  if (sources.length === 0) return false;
+  const known = new Set(sources.map((s) => s.n));
+  for (const pattern of SOURCE_BY_NUMBER) {
+    for (const match of question.matchAll(pattern)) {
+      if (known.has(Number(match[1]))) return true;
+    }
+  }
+  for (const match of question.matchAll(SOURCE_BY_PLACE)) {
+    if (known.has(ORDINALS.indexOf((match[1] ?? "").toLowerCase()) + 1)) return true;
+  }
+  for (const match of question.matchAll(SOURCE_BY_PLACE_EN)) {
+    if (known.has(ENGLISH_ORDINALS.indexOf((match[1] ?? "").toLowerCase()) + 1)) return true;
+  }
+  return SOURCES_AS_A_WHOLE.test(question);
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +327,7 @@ Answer with JSON only, no other text, in exactly this shape: {"needsMailbox": tr
 Rules:
 - "needsMailbox" is true only when the question asks about, or cannot be answered without, messages outside the open conversation: other threads, earlier mail from someone, an invoice or a document sent another time, when something was sent or received, a request to find or search.
 - "needsMailbox" is false when the open conversation is enough: summaries, what is asked of the user, what someone said in it, writing a reply.
+- When the chat shows that the answer before came from a search in the mailbox and the question carries that search on with a change (another month or year, another sender, another kind of document: "e quelle di aprile?", "and from Bianchi?"), "needsMailbox" is true and "searchText" is the earlier search with that change made.
 - "searchText": when "needsMailbox" is true, 2 to 6 words to look for in the mailbox (names, companies, topics, kinds of document), written as they would appear in the mail and in the language of the mail. No operators, no quotes. Use the conversation and the chat to resolve words like "him" or "that invoice". An empty string when "needsMailbox" is false.`;
 
 export interface MailboxLookup {
@@ -310,11 +420,19 @@ function threadBrief(messages: DbMessage[], maxChars: number): string {
   return wrapEmailContent(lines.join("\n"), maxChars);
 }
 
+/** Whether an answer came from the mailbox: it was searched, or the sources of an earlier search were read again. */
+function fromMailbox(turn: AssistantExchange | undefined): boolean {
+  return !!turn && (turn.searchedMailbox === true || (turn.sources?.length ?? 0) > 0);
+}
+
 function recentChat(history: AssistantExchange[], maxChars: number): string {
   const turns = history.slice(-2);
   if (turns.length === 0) return "";
   const each = Math.max(80, Math.floor(maxChars / (turns.length * 2)));
-  const lines = turns.map((t) => `User: ${fitText(t.question, each)}\nAssistant: ${fitText(t.answer, each)}`);
+  const lines = turns.map((t) => {
+    const who = fromMailbox(t) ? "Assistant (after a search in the mailbox)" : "Assistant";
+    return `User: ${fitText(t.question, each)}\n${who}: ${fitText(t.answer, each)}`;
+  });
   return `\n\nChat so far:\n${lines.join("\n")}`;
 }
 
@@ -346,13 +464,30 @@ async function askMailboxLookup(
   return value;
 }
 
+/**
+ * The result of some work, or ABORTED as soon as the user stops: reading
+ * mail (which may download it) takes no stop signal of its own, and what
+ * it had started is left to finish out of the way.
+ */
+function orStopped<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(new AiError("ABORTED"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new AiError("ABORTED"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 /** The text each source is read from: the whole message when it is stored, otherwise the excerpt. */
-async function sourceTexts(sources: AssistantSource[]): Promise<Map<number, string>> {
+async function sourceTexts(sources: AssistantSource[], signal?: AbortSignal): Promise<Map<number, string>> {
   const byAccount = new Map<string, AssistantSource[]>();
   for (const source of sources) byAccount.set(source.accountId, [...(byAccount.get(source.accountId) ?? []), source]);
 
   const texts = new Map<number, string>();
   for (const [accountId, list] of byAccount) {
+    // Stopped: nothing more is fetched.
+    if (signal?.aborted) break;
     try {
       const { ensureBodies } = await import("@/services/messageBodies");
       const messages = await ensureBodies(
@@ -472,24 +607,50 @@ export const MAX_HISTORY_TURNS = 12;
 const HISTORY_SHARE = 0.25;
 /** The share the mailbox sources may take next to the open conversation. */
 const SOURCES_SHARE = 0.35;
-/** Below this the open conversation says nothing useful: another model must be tried. */
+/** What the open conversation is kept, at least, next to the sources (all of it when it is shorter). */
 const MIN_THREAD_CHARS = 400;
+/** Below this the sources say nothing useful: another model must be tried. */
+const MIN_SOURCES_CHARS = 200;
 
 const THREAD_LABEL = "Open conversation:\n";
 const SOURCES_LABEL = "Mailbox sources:\n";
 const NO_SOURCES = "Mailbox sources: none. The search found no other mail about this.";
 
+function sameSources(a: AssistantSource[] | undefined, b: AssistantSource[] | null): boolean {
+  if (!a || !b || a.length === 0 || a.length !== b.length) return false;
+  return a.every((source, i) => {
+    const other = b[i];
+    return !!other && other.n === source.n && other.messageId === source.messageId && other.accountId === source.accountId;
+  });
+}
+
+/** An earlier answer without the marks that pointed at its sources. */
+function withoutCitations(turn: AssistantExchange): string {
+  const known = new Set((turn.sources ?? []).map((s) => s.n));
+  if (known.size === 0) return turn.answer;
+  return turn.answer.replace(new RegExp(`[ \\t]*${CITATION.source}`, "g"), (mark) =>
+    citationNumbers(mark).every((n) => known.has(n)) ? "" : mark,
+  );
+}
+
 /**
  * The chat so far as messages, newest turns first in priority: the oldest
  * are left out when they do not fit, and a newest turn too long on its own
- * keeps its question and a shortened answer.
+ * keeps its question and a shortened answer. Sources are numbered from 1 at
+ * every search, so an earlier answer keeps its "[2]" only when its sources
+ * are the ones given now (`current`): any other number would point at
+ * different mail.
  */
-export function fitHistory(history: AssistantExchange[], maxChars: number): AiMessage[] {
+export function fitHistory(
+  history: AssistantExchange[],
+  maxChars: number,
+  current: AssistantSource[] | null = null,
+): AiMessage[] {
   const kept: AiMessage[] = [];
   let left = maxChars;
   for (const turn of history.slice(-MAX_HISTORY_TURNS).reverse()) {
     const question = turn.question.trim();
-    const answer = turn.answer.trim();
+    const answer = (sameSources(turn.sources, current) ? turn.answer : withoutCitations(turn)).trim();
     if (!question || !answer) continue;
     const cost = question.length + answer.length;
     if (cost <= left) {
@@ -542,29 +703,38 @@ export function buildAssistantMessages(context: AssistantContext, budget: { maxI
   const room = roomFor(budget, context.system, about, ask) - glue;
 
   const hasMail = context.thread !== null || (context.sources?.length ?? 0) > 0;
-  const past = fitHistory(context.history, hasMail ? Math.floor(room * HISTORY_SHARE) : room);
+  const past = fitHistory(context.history, hasMail ? Math.floor(room * HISTORY_SHARE) : room, context.sources);
   let left = room - past.reduce((sum, m) => sum + m.content.length, 0);
+
+  const threadChars = context.thread ? buildThreadContext(context.thread, { maxChars: Infinity }).length : 0;
 
   let sourcesBlock = "";
   if (context.sources !== null) {
     if (context.sources.length === 0) {
       sourcesBlock = NO_SOURCES;
+      left -= NO_SOURCES.length;
     } else {
       const excerpts: MailExcerpt[] = context.sources.map((source) => ({
         header: sourceHeader(source),
         text: context.sourceTexts?.get(source.n) || source.excerpt,
       }));
-      // Next to a conversation the sources take their share, and whatever the conversation leaves free.
-      const threadChars = context.thread ? buildThreadContext(context.thread, { maxChars: Infinity }).length : 0;
-      const share = context.thread ? Math.max(Math.floor(room * SOURCES_SHARE), left - threadChars) : left;
-      sourcesBlock = SOURCES_LABEL + buildExcerptsContext(excerpts, Math.max(0, Math.min(share, left)));
+      // The conversation is set aside first: all of it when it is short,
+      // otherwise what the sources' share leaves. The sources take the rest.
+      const reserved = context.thread
+        ? Math.min(threadChars, Math.max(MIN_THREAD_CHARS, left - Math.floor(room * SOURCES_SHARE)))
+        : 0;
+      const sourcesRoom = left - reserved;
+      if (sourcesRoom < MIN_SOURCES_CHARS) throw new AiError("CONTEXT_TOO_LONG");
+      const fitted = buildExcerptsContext(excerpts, sourcesRoom);
+      sourcesBlock = SOURCES_LABEL + fitted;
+      left -= fitted.length;
     }
-    left -= sourcesBlock.length;
   }
 
   let threadBlock = "";
   if (context.thread) {
-    if (left < MIN_THREAD_CHARS) throw new AiError("CONTEXT_TOO_LONG");
+    // A conversation shorter than the minimum only needs its own length.
+    if (left < Math.min(MIN_THREAD_CHARS, threadChars)) throw new AiError("CONTEXT_TOO_LONG");
     threadBlock =
       THREAD_LABEL +
       buildThreadContext(context.thread, { maxChars: left, newestFirstPriority: context.intent === "draft" });
@@ -650,22 +820,28 @@ export async function answerAssistant(
   let thread: DbMessage[] = [];
   if (hasThread) {
     onPhase?.("reading");
-    thread = await openThread(req);
-    stopIfAborted(call.signal);
+    thread = await orStopped(openThread(req), call.signal);
     if (thread.length === 0) throw new AiError("BAD_RESPONSE", CANNOT_READ);
   }
+
+  const previous = history[history.length - 1];
+  const typed = suggestionOf(question) === null;
+  // The numbered sources still on the page: those of the latest answer that had any.
+  const earlier = [...history].reverse().find((turn) => (turn.sources?.length ?? 0) > 0)?.sources ?? null;
+  // A typed question that points at them ("cosa dice la [2]?") is answered from them, without a new search.
+  const pointed = intent === "answer" && typed && earlier !== null && refersToSources(question, earlier);
 
   // The mailbox, only when the question needs it.
   let sources: AssistantSource[] | null = null;
   let searchedMailbox = false;
-  const need = mailboxNeed(question, hasThread, intent);
+  const need = pointed ? "no" : mailboxNeed(question, hasThread, intent, fromMailbox(previous));
   if (need !== "no") {
     let searchText = question;
     let search = true;
+    // A follow-up says too little to be searched alone.
+    const withBefore = previous && isFollowUp(question) ? `${previous.question} ${question}` : null;
     if (!hasThread) {
-      // A follow-up says too little to be searched alone.
-      const before = history[history.length - 1]?.question;
-      if (before && isFollowUp(question)) searchText = `${before} ${question}`;
+      if (withBefore) searchText = withBefore;
     } else if (suggestionOf(question) === "related") {
       searchText = relatedSearchText(thread, req.user) || question;
     } else if (need === "ask") {
@@ -676,7 +852,14 @@ export async function answerAssistant(
         if (decision.searchText) searchText = decision.searchText;
       } catch (err) {
         if (isAborted(err) || call.signal?.aborted) throw new AiError("ABORTED");
-        // No decision: the question has a word that points at the mailbox, so it is searched.
+        // No decision. A question with a word that points at the mailbox is
+        // searched as it is. One that only comes after a mailbox answer is
+        // searched, with the question before it, when it leans on it;
+        // otherwise the conversation answers it.
+        if (!hasMailboxHint(question)) {
+          if (withBefore) searchText = withBefore;
+          else search = false;
+        }
       }
     }
     if (search) {
@@ -684,17 +867,16 @@ export async function answerAssistant(
       // Only a sentence the user wrote is worth turning into operators.
       sources = await lookUpMailbox(searchText, req, !hasThread, call.signal);
       searchedMailbox = true;
-      onSources?.(sources);
+      onSources?.(sources, true);
     }
   }
 
-  // A follow-up may point at the sources of the answer before ("cosa dice la [2]?").
-  if (sources === null && intent === "answer") {
-    const earlier = history[history.length - 1]?.sources;
-    if (earlier && earlier.length > 0) sources = earlier;
+  if (pointed) {
+    sources = earlier;
+    onSources?.(earlier, false);
   }
 
-  const texts = sources && sources.length > 0 ? await sourceTexts(sources) : undefined;
+  const texts = sources && sources.length > 0 ? await orStopped(sourceTexts(sources, call.signal), call.signal) : undefined;
   stopIfAborted(call.signal);
 
   const given = intent === "draft" ? null : sources;
@@ -729,6 +911,6 @@ export async function answerAssistant(
     cited: citedSources(text, shown),
     searchedMailbox,
     servedBy: { label: result.servedBy.label, model: result.servedBy.model },
-    fellBack: result.attempts.length > 0,
+    fellBack: result.fellBack,
   };
 }

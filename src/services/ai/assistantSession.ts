@@ -51,7 +51,7 @@ export async function loadAssistantUser(accountId: string): Promise<AssistantUse
 function answered(turns: AssistantTurn[]): AssistantExchange[] {
   return turns
     .filter((t) => t.status === "done" && t.answer.trim())
-    .map((t) => ({ question: t.question, answer: t.answer, sources: t.sources }));
+    .map((t) => ({ question: t.question, answer: t.answer, sources: t.sources, searchedMailbox: t.searchedMailbox }));
 }
 
 /**
@@ -97,8 +97,8 @@ export async function askAssistant(
         onPhase: (phase) => {
           if (live()) patchTurn(key, turnId, { phase });
         },
-        onSources: (sources) => {
-          if (live()) patchTurn(key, turnId, { sources, searchedMailbox: true });
+        onSources: (sources, searched) => {
+          if (live()) patchTurn(key, turnId, { sources, searchedMailbox: searched });
         },
       },
     );

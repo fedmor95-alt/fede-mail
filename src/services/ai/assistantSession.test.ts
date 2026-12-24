@@ -138,7 +138,10 @@ describe("asking", () => {
     expect(turns()[0]?.answer).toBe("");
     options.onDelta?.("Giulia manda un preventivo [1].");
 
-    options.onSources?.([SOURCE]);
+    // Sources read again from an earlier answer are shown, but they are not a search.
+    options.onSources?.([SOURCE], false);
+    expect(turns()[0]).toMatchObject({ sources: [SOURCE], searchedMailbox: false });
+    options.onSources?.([SOURCE], true);
     expect(turns()[0]).toMatchObject({ sources: [SOURCE], searchedMailbox: true });
 
     request.resolve(
@@ -161,7 +164,7 @@ describe("asking", () => {
   });
 
   it("sends the answered turns as the chat so far, not the failed or stopped ones", async () => {
-    answerAssistant.mockResolvedValueOnce(answer({ text: "Uno.", sources: [SOURCE] }));
+    answerAssistant.mockResolvedValueOnce(answer({ text: "Uno.", sources: [SOURCE], searchedMailbox: true }));
     await askAssistant(CHAT, "Prima");
     answerAssistant.mockRejectedValueOnce(new AiError("TIMEOUT"));
     await askAssistant(CHAT, "Seconda");
@@ -169,7 +172,8 @@ describe("asking", () => {
 
     expect(turns().map((t) => t.status)).toEqual(["done", "error", "done"]);
     const req = answerAssistant.mock.calls[2]?.[0] as AssistantRequest;
-    expect(req.history).toEqual([{ question: "Prima", answer: "Uno.", sources: [SOURCE] }]);
+    // With its sources and whether the mailbox was searched: a follow-up is read against both.
+    expect(req.history).toEqual([{ question: "Prima", answer: "Uno.", sources: [SOURCE], searchedMailbox: true }]);
   });
 
   it("decides whether a reply is being written, also from the turn before", async () => {
@@ -307,7 +311,7 @@ describe("asking again", () => {
     const req = answerAssistant.mock.calls[2]?.[0] as AssistantRequest;
     expect(req.intent).toBe("draft");
     // The answer being replaced is not part of the chat sent along.
-    expect(req.history).toEqual([{ question: "Prima", answer: "Uno.", sources: [] }]);
+    expect(req.history).toEqual([{ question: "Prima", answer: "Uno.", sources: [], searchedMailbox: false }]);
   });
 
   it("retries a failed question", async () => {

@@ -45,6 +45,7 @@ import {
   isDraftRequest,
   isFollowUp,
   mailboxNeed,
+  refersToSources,
   relatedSearchText,
   resolveAssistantIntent,
   suggestionOf,
@@ -97,8 +98,13 @@ function retrieved(n: number, over: Record<string, unknown> = {}) {
   return { ...thread, ...over };
 }
 
-function answerWith(text: string, attempts: unknown[] = []) {
-  runAi.mockResolvedValue({ text, servedBy: { accountId: "a1", label: "Claude", kind: "claude", model: "m-1" }, attempts });
+function answerWith(text: string, attempts: unknown[] = [], fellBack = attempts.length > 0) {
+  runAi.mockResolvedValue({
+    text,
+    servedBy: { accountId: "a1", label: "Claude", kind: "claude", model: "m-1" },
+    attempts,
+    fellBack,
+  });
 }
 
 /** The messages the last runAi call would send to a model with this much input. */
@@ -144,6 +150,12 @@ describe("what the question asks for", () => {
     "rispondigli di no",
     "Puoi scrivere una risposta breve?",
     "Draft a reply saying yes",
+    // "giù" ends with an accented letter
+    "butta giù due righe di risposta",
+    "buttami giù una bozza",
+    "Scrivi a Giulia una risposta gentile",
+    "Mi prepari una mail di risposta?",
+    "Reply saying we accept",
   ])("takes %j as a request for a draft", (question) => {
     expect(isDraftRequest(question)).toBe(true);
   });
@@ -155,6 +167,17 @@ describe("what the question asks for", () => {
     "Ha risposto qualcuno?",
     "Quando è la scadenza?",
     "Qual è la risposta alla domanda di Marco?",
+    // A reply that exists is talked about, not asked for.
+    "Fammi un riassunto della risposta di Giulia",
+    "Scrivimi cosa dice la risposta di Anna",
+    "Genera un riassunto dell'ultima risposta",
+    "Write a summary of Anna's reply",
+    // Said to the assistant, not about the mail.
+    "Rispondi alla mia domanda: quanto costa?",
+    "Rispondimi: quanto costa?",
+    "Reply-To di questa mail qual è?",
+    "Cosa posso scrivere in una risposta?",
+    "In generale una risposta serve?",
   ])("does not take %j as a request for a draft", (question) => {
     expect(isDraftRequest(question)).toBe(false);
   });
@@ -169,6 +192,20 @@ describe("what the question asks for", () => {
     // After a draft, a new question is a question.
     expect(resolveAssistantIntent("quando scade il preventivo?", "draft")).toBe("answer");
   });
+
+  it.each(["più professionale", "più diretta", "più sintetica", "più amichevole", "un po' più calda", "Puoi farla più corta?", "meno formale"])(
+    "takes %j after a draft as a change to it, accents and all",
+    (question) => {
+      expect(resolveAssistantIntent(question, "draft")).toBe("draft");
+    },
+  );
+
+  it.each(["Quanto è lunga la garanzia?", "Cosa cambia rispetto al preventivo di prima?", "Perché è così formale?"])(
+    "takes %j after a draft as a question, whatever words it shares with a change",
+    (question) => {
+      expect(resolveAssistantIntent(question, "draft")).toBe("answer");
+    },
+  );
 });
 
 describe("whether the mailbox is needed", () => {
@@ -215,6 +252,66 @@ describe("whether the mailbox is needed", () => {
     expect(mailboxNeed("Entro quando devo confermare?", true)).toBe("no");
     // A word that does: a model is asked.
     expect(mailboxNeed("Ci sono altre mail di Giulia?", true)).toBe("ask");
+  });
+
+  it("asks a model about any typed question that comes right after a mailbox answer", () => {
+    for (const question of ["E quelle di aprile?", "E di Bianchi invece?", "Ce ne sono anche del 2025?", "E l'anno scorso?"]) {
+      expect(mailboxNeed(question, true)).toBe("no");
+      expect(mailboxNeed(question, true, "answer", true)).toBe("ask");
+    }
+    // The suggestions and a draft stay what they are.
+    expect(mailboxNeed("Riassumi", true, "answer", true)).toBe("no");
+    expect(mailboxNeed("Cosa mi viene chiesto?", true, "answer", true)).toBe("no");
+    expect(mailboxNeed("Rispondi che va bene", true, "draft", true)).toBe("no");
+  });
+
+  describe("a question that points at the sources of an earlier answer", () => {
+    const six = [1, 2, 3, 4, 5, 6].map((n) => source(n));
+
+    it.each([
+      "Cosa dice la [2]?",
+      "cosa c'è scritto nella 3?",
+      "Apri la seconda",
+      "Riassumi la prima mail",
+      "Quanto è l'importo della terza fattura?",
+      "E la fonte 4?",
+      "mail 5",
+      "Riassumi quelle mail",
+      "Quale di quei messaggi è il più recente?",
+      "Tra queste, qual è la più recente?",
+      "Riassumi le mail trovate",
+      "Cosa dicono le fonti?",
+      "What does source 2 say?",
+      "Summarise the second one",
+      "Summarise those emails",
+    ])("sees it in %j", (question) => {
+      expect(refersToSources(question, six)).toBe(true);
+    });
+
+    it.each([
+      "Riassumi",
+      "Cosa mi viene chiesto?",
+      "Quanto costa l'impianto?",
+      "E quelle di aprile?",
+      "Chi ha scritto questa mail?",
+      // Numbers that are dates, amounts or years, and ordinals that count something else.
+      "Cosa è successo il 5 marzo?",
+      "Ha pagato il 3%?",
+      "E nel 2025?",
+      "Qual è la prima cosa da fare?",
+      "Secondo te cosa dovrei rispondere?",
+      "Cosa dice il secondo punto?",
+      "È la prima volta che scrive?",
+      // No source has that number.
+      "Cosa dice la [9]?",
+      "Apri la settima",
+    ])("sees none in %j", (question) => {
+      expect(refersToSources(question, six)).toBe(false);
+    });
+
+    it("sees none when there are no sources", () => {
+      expect(refersToSources("Cosa dice la [2]?", [])).toBe(false);
+    });
   });
 
   it("knows a follow-up, which is searched with the question before it", () => {
@@ -360,6 +457,28 @@ describe("what the model is sent", () => {
     expect(kept[1]?.content).toContain("[…]");
   });
 
+  it("takes the old numbers out of earlier answers, unless their sources are the ones given now", () => {
+    const old = [source(1), source(2)];
+    const history = [
+      { question: "Ci sono fatture?", answer: "La fattura di marzo è in [2]. Le altre no [1, 2].", sources: old },
+      // No sources: a number in brackets here is not a citation.
+      { question: "E il codice?", answer: "Il codice è [7]." },
+    ];
+    // A new search numbers other mail from 1: the old numbers would point at it.
+    expect(fitHistory(history, 10_000, [source(1, { messageId: "new-1" }), source(2, { messageId: "new-2" })]).map((m) => m.content)).toEqual([
+      "Ci sono fatture?",
+      "La fattura di marzo è in. Le altre no.",
+      "E il codice?",
+      "Il codice è [7].",
+    ]);
+    // No sources now: the same.
+    expect(fitHistory(history, 10_000)[1]?.content).toBe("La fattura di marzo è in. Le altre no.");
+    // The same sources again: the numbers still say the truth.
+    expect(fitHistory(history, 10_000, [source(1), source(2)])[1]?.content).toBe(
+      "La fattura di marzo è in [2]. Le altre no [1, 2].",
+    );
+  });
+
   it("never sends more turns than its ceiling, and skips unanswered ones", () => {
     const many = Array.from({ length: MAX_HISTORY_TURNS + 5 }, (_, i) => ({ question: `d${i}`, answer: `r${i}` }));
     expect(fitHistory(many, 100_000)).toHaveLength(MAX_HISTORY_TURNS * 2);
@@ -382,6 +501,71 @@ describe("what the model is sent", () => {
     // Older turns went first: fewer than the ten that were there.
     expect(messages.length).toBeLessThan(21);
     expect(messages.length).toBeGreaterThan(1);
+  });
+
+  describe("a short conversation next to long sources", () => {
+    const oneLine = [
+      createMockDbMessage({
+        id: "short",
+        subject: "Fattura di marzo",
+        body_text: "Buongiorno, in allegato la fattura di marzo. Grazie.",
+        date: new Date(2026, 11, 20).getTime(),
+      }),
+    ];
+    const longSources = (chars: number) => {
+      const sources = [1, 2, 3, 4, 5, 6].map((n) => source(n));
+      const sourceTexts = new Map(sources.map((s) => [s.n, `Testo della fonte ${s.n}. ${"parola ".repeat(Math.ceil(chars / 7))}`]));
+      return { sources, sourceTexts };
+    };
+
+    it.each([
+      [16_000, 5_300],
+      [120_000, 24_000],
+      [6_000, 5_300],
+    ])("keeps the whole conversation and fills the rest with sources (input %i, sources of %i)", (budget, chars) => {
+      const ctx = context({ thread: oneLine, question: "Trova mail collegate", ...longSources(chars) });
+      const messages = buildAssistantMessages(ctx, { maxInputChars: budget });
+      const content = lastUser(messages);
+      // Nothing of the conversation was cut to make room.
+      expect(content).toContain("Buongiorno, in allegato la fattura di marzo. Grazie.");
+      expect(content).not.toContain("Open conversation:\n<email_content>\n[Shortened");
+      expect(content).toContain("Mailbox sources:\n<email_content>");
+      expect(content).toContain("[1]\nSubject: Fattura 1");
+      expect(content.endsWith("Question: Trova mail collegate")).toBe(true);
+      const total = messages.reduce((sum, m) => sum + m.content.length, 0) + ctx.system.length;
+      expect(total).toBeLessThanOrEqual(budget);
+      // The sources really use what the conversation left free.
+      expect(total).toBeGreaterThan(budget * 0.9);
+    });
+
+    it("does not cut a conversation that is just above the minimum", () => {
+      const body = `Inizio. ${"parola ".repeat(70)}Fine del messaggio.`;
+      const thread = [createMockDbMessage({ id: "mid", subject: "Medio", body_text: body, date: 1 })];
+      const ctx = context({ thread, ...longSources(5_300) });
+      const content = lastUser(buildAssistantMessages(ctx, { maxInputChars: 16_000 }));
+      expect(content).toContain(body);
+    });
+
+    it("gives the conversation its share when both are long", () => {
+      const long = [createMockDbMessage({ id: "long", subject: "Lungo", body_text: `Inizio. ${"parola ".repeat(3000)}Fine.`, date: 1 })];
+      const ctx = context({ thread: long, ...longSources(5_300) });
+      const messages = buildAssistantMessages(ctx, { maxInputChars: 16_000 });
+      const content = lastUser(messages);
+      const threadPart = content.slice(content.indexOf("Open conversation:"), content.indexOf("Mailbox sources:"));
+      const sourcesPart = content.slice(content.indexOf("Mailbox sources:"), content.indexOf("Question:"));
+      const room = 16_000 - ctx.system.length;
+      expect(threadPart.length).toBeGreaterThan(room * 0.5);
+      expect(sourcesPart.length).toBeGreaterThan(room * 0.25);
+      expect(messages.reduce((sum, m) => sum + m.content.length, 0) + ctx.system.length).toBeLessThanOrEqual(16_000);
+    });
+
+    it("gives up only when the model cannot take the conversation and a useful part of the sources", () => {
+      const ctx = context({ thread: THREAD, ...longSources(5_300) });
+      const tiny = ctx.system.length + 700;
+      expect(() => buildAssistantMessages(ctx, { maxInputChars: tiny })).toThrowError(
+        expect.objectContaining({ code: "CONTEXT_TOO_LONG" }),
+      );
+    });
   });
 
   it("gives up on a model that cannot take a meaningful part", () => {
@@ -569,17 +753,139 @@ describe("answerAssistant", () => {
     expect(result.intent).toBe("draft");
   });
 
-  it("keeps the sources of the answer before within reach of a follow-up", async () => {
-    answerWith("La seconda dice 200 euro [2].");
-    const history = [{ question: "Ci sono altre fatture?", answer: "Sì [1] [2].", sources: [source(1), source(2)] }];
-    const result = await ask("Cosa dice la seconda?", { history });
-    expect(retrieveForQuestion).not.toHaveBeenCalled();
-    expect(result.searchedMailbox).toBe(false);
-    expect(result.sources.map((s) => s.n)).toEqual([1, 2]);
-    expect(result.cited).toEqual([2]);
-    const messages = sent();
-    expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
-    expect(lastUser(messages)).toContain("[2]\nSubject: Fattura 2");
+  describe("after an answer from the mailbox", () => {
+    const six = [1, 2, 3, 4, 5, 6].map((n) => source(n));
+    const searched = [
+      {
+        question: "Trova le fatture di Rossi di marzo",
+        answer: "Ce ne sono due [1] [2].",
+        sources: six,
+        searchedMailbox: true,
+      },
+    ];
+
+    it("reads its sources again only for a question that points at them", async () => {
+      getMessagesByIds.mockResolvedValue([createMockDbMessage({ id: "s-2", body_text: "Testo intero della seconda: 200 euro." })]);
+      answerWith("La seconda dice 200 euro [2].");
+      const seen: [AssistantSource[], boolean][] = [];
+      const result = await ask("Cosa dice la seconda?", { history: searched }, {
+        onSources: (s: AssistantSource[], wasSearched: boolean) => seen.push([s, wasSearched]),
+      });
+
+      expect(runAiJson).not.toHaveBeenCalled();
+      expect(retrieveForQuestion).not.toHaveBeenCalled();
+      expect(result.searchedMailbox).toBe(false);
+      expect(result.sources.map((s) => s.n)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(result.cited).toEqual([2]);
+      // Known before the answer starts, so its "[2]" is a link while it is written; not a new search.
+      expect(seen).toEqual([[six, false]]);
+      const messages = sent();
+      expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+      // Same sources, same numbers: the earlier answer keeps its marks.
+      expect(messages[1]?.content).toBe("Ce ne sono due [1] [2].");
+      expect(lastUser(messages)).toContain("[2]\nSubject: Fattura 2");
+      expect(lastUser(messages)).toContain("Testo intero della seconda: 200 euro.");
+    });
+
+    it.each(["Riassumi", "Cosa mi viene chiesto?"])("answers the suggestion %j without them and without a search", async (question) => {
+      const result = await ask(question, { history: searched });
+      expect(runAiJson).not.toHaveBeenCalled();
+      expect(retrieveForQuestion).not.toHaveBeenCalled();
+      expect(getMessagesByIds).not.toHaveBeenCalled();
+      expect(result.sources).toEqual([]);
+      expect(result.searchedMailbox).toBe(false);
+      const messages = sent();
+      expect(lastUser(messages)).not.toContain("Mailbox sources");
+      expect((runAi.mock.calls[0]?.[1] as AiRunRequest).system).not.toContain("Mailbox sources");
+      // The old numbers point at nothing now.
+      expect(messages[1]?.content).toBe("Ce ne sono due.");
+    });
+
+    it("does not pass the sources on from question to question", async () => {
+      // What the chat holds after "Riassumi" was answered: no sources on that turn.
+      const history = [...searched, { question: "Riassumi", answer: "Giulia manda un preventivo.", sources: [], searchedMailbox: false }];
+      await ask("Quanto costa l'impianto?", { history });
+      expect(runAiJson).not.toHaveBeenCalled();
+      expect(getMessagesByIds).not.toHaveBeenCalled();
+      expect(lastUser(sent())).not.toContain("Mailbox sources");
+    });
+
+    it("still finds them when a later question points at them", async () => {
+      const history = [...searched, { question: "Riassumi", answer: "Giulia manda un preventivo.", sources: [], searchedMailbox: false }];
+      const result = await ask("Cosa dice la [1]?", { history });
+      expect(result.sources).toHaveLength(6);
+      expect(lastUser(sent())).toContain("[1]\nSubject: Fattura 1");
+    });
+
+    it.each(["E quelle di aprile?", "E di Bianchi invece?", "Ce ne sono anche del 2025?", "E l'anno scorso?"])(
+      "asks a model, which sees the chat, whether %j carries the search on, and searches what it says",
+      async (question) => {
+        runAiJson.mockResolvedValue({ value: { needsMailbox: true, searchText: "fatture Rossi nuove" } });
+        retrieveForQuestion.mockResolvedValue({ threads: [retrieved(7), retrieved(8)], usedQuery: "" });
+        answerWith("Ce n'è una [1].");
+        const result = await ask(question, { history: searched });
+
+        expect(runAiJson).toHaveBeenCalledTimes(1);
+        const req = runAiJson.mock.calls[0]?.[1] as AiRunRequest;
+        const decision = typeof req.messages === "function" ? req.messages({ maxInputChars: 120_000 }) : req.messages;
+        expect(decision[0]?.content).toContain("User: Trova le fatture di Rossi di marzo");
+        expect(decision[0]?.content).toContain("Assistant (after a search in the mailbox): Ce ne sono due [1] [2].");
+        expect(decision[0]?.content.endsWith(`Question: ${question}`)).toBe(true);
+
+        expect(retrieveForQuestion).toHaveBeenCalledWith("fatture Rossi nuove", "acc-1", expect.any(Object));
+        expect(result.searchedMailbox).toBe(true);
+        // The new mail, numbered from 1; the old sources are gone.
+        expect(result.sources.map((s) => [s.n, s.threadId])).toEqual([
+          [1, "t-7"],
+          [2, "t-8"],
+        ]);
+        const messages = sent();
+        expect(lastUser(messages)).toContain("[1]\nSubject: Fattura 7");
+        expect(lastUser(messages)).not.toContain("Subject: Fattura 1\n");
+        // The earlier answer goes out without its "[1] [2]", which would now point at the new mail.
+        expect(messages[1]?.content).toBe("Ce ne sono due.");
+      },
+    );
+
+    it("tells the model that decides how a search is carried on", () => {
+      expect(LOOKUP_PROMPT).toContain("carries that search on");
+    });
+
+    it("answers from the conversation when the model says the question is about it", async () => {
+      runAiJson.mockResolvedValue({ value: { needsMailbox: false, searchText: "" } });
+      const result = await ask("Quanto costa l'impianto?", { history: searched });
+      expect(runAiJson).toHaveBeenCalledTimes(1);
+      expect(retrieveForQuestion).not.toHaveBeenCalled();
+      expect(result.sources).toEqual([]);
+      expect(lastUser(sent())).not.toContain("Mailbox sources");
+    });
+
+    it("when the decision cannot be had, searches a question that leans on the one before, with it", async () => {
+      runAiJson.mockRejectedValue(new AiError("BAD_RESPONSE"));
+      await ask("E quelle di aprile?", { history: searched });
+      expect(retrieveForQuestion.mock.calls[0]?.[0]).toBe("Trova le fatture di Rossi di marzo E quelle di aprile?");
+
+      retrieveForQuestion.mockClear();
+      runAi.mockClear();
+      const result = await ask("Quanto costa l'impianto di cui parla Giulia?", { history: searched });
+      expect(retrieveForQuestion).not.toHaveBeenCalled();
+      expect(result.searchedMailbox).toBe(false);
+    });
+
+    it("also follows a search that found nothing", async () => {
+      runAiJson.mockResolvedValue({ value: { needsMailbox: true, searchText: "fatture Rossi aprile" } });
+      const history = [{ question: "Trova le fatture di Rossi di marzo", answer: "Non ne trovo.", sources: [], searchedMailbox: true }];
+      await ask("E quelle di aprile?", { history });
+      expect(retrieveForQuestion).toHaveBeenCalledWith("fatture Rossi aprile", "acc-1", expect.any(Object));
+    });
+
+    it("never gives the sources to a draft", async () => {
+      const result = await ask("Rispondi che la seconda fattura è sbagliata", { history: searched });
+      expect(result.intent).toBe("draft");
+      expect(result.sources).toEqual([]);
+      expect(runAiJson).not.toHaveBeenCalled();
+      expect(lastUser(sent())).not.toContain("Mailbox sources");
+    });
   });
 
   describe("with no conversation open", () => {
@@ -616,6 +922,36 @@ describe("answerAssistant", () => {
       expect(retrieveForQuestion).toHaveBeenCalled();
     });
 
+    it("reads the earlier sources again, without a new search, for a question that points at them", async () => {
+      const history = [
+        { question: "Fatture Enel", answer: "Ce ne sono due [1] [2].", sources: [source(1), source(2)], searchedMailbox: true },
+      ];
+      const result = await askMailbox("Cosa dice la 2?", { history });
+      expect(retrieveForQuestion).not.toHaveBeenCalled();
+      expect(result.sources.map((s) => s.n)).toEqual([1, 2]);
+      expect(result.searchedMailbox).toBe(false);
+    });
+
+    it("takes the old numbers out of earlier answers when a new search numbers other mail", async () => {
+      retrieveForQuestion.mockResolvedValue({ threads: [retrieved(7), retrieved(8), retrieved(9)], usedQuery: "" });
+      answerWith("È nella seconda [2].");
+      const history = [
+        {
+          question: "Fatture Enel di marzo",
+          answer: "La fattura di marzo è in [2].",
+          sources: [source(1), source(2), source(3)],
+          searchedMailbox: true,
+        },
+      ];
+      const result = await askMailbox("Chi mi ha scritto del contratto Rossi?", { history });
+      const messages = sent();
+      expect(messages[1]?.content).toBe("La fattura di marzo è in.");
+      expect(messages.slice(0, -1).some((m) => /\[\d+\]/.test(m.content))).toBe(false);
+      // What the answer cites now is the new mail.
+      expect(result.cited).toEqual([2]);
+      expect(result.sources.find((s) => s.n === 2)?.threadId).toBe("t-8");
+    });
+
     it("searches a bare follow-up together with the question before it", async () => {
       const history = [{ question: "Quanto ho pagato la bolletta Enel di marzo?", answer: "80 euro [1]." }];
       await askMailbox("E ad aprile?", { history });
@@ -638,9 +974,14 @@ describe("answerAssistant", () => {
     expect(req.onRestart).toBe(onRestart);
   });
 
-  it("reports when another model answered", async () => {
+  it("reports when another model answered, as the router says it", async () => {
     answerWith("Risposta.", [{ accountId: "a0", model: "m-0", error: "TIMEOUT" }]);
     expect((await ask("Riassumi")).fellBack).toBe(true);
+    // The first model was left alone (in cool-down): no failed attempt, but still not the one that answered.
+    answerWith("Risposta.", [], true);
+    expect((await ask("Riassumi")).fellBack).toBe(true);
+    answerWith("Risposta.", [], false);
+    expect((await ask("Riassumi")).fellBack).toBe(false);
   });
 
   it("refuses, in Italian, when the assistant or all of AI is off", async () => {
@@ -676,6 +1017,32 @@ describe("answerAssistant", () => {
     runAiJson.mockResolvedValue({ value: { needsMailbox: true, searchText: "fatture" } });
     retrieveForQuestion.mockRejectedValue(new AiError("ABORTED"));
     await expect(ask("Ci sono altre fatture di Giulia?")).rejects.toMatchObject({ code: "ABORTED" });
+    expect(runAi).not.toHaveBeenCalled();
+  });
+
+  it("stops at once while the text of the sources is being fetched, and fetches no more", async () => {
+    const controller = new AbortController();
+    retrieveForQuestion.mockResolvedValue({
+      threads: [retrieved(1), retrieved(2, { accountId: "acc-2" })],
+      usedQuery: "",
+    });
+    // The first account's messages never arrive.
+    getMessagesByIds.mockImplementation(() => new Promise(() => {}));
+    const pending = ask("Trova mail collegate", {}, { signal: controller.signal });
+    await vi.waitFor(() => expect(getMessagesByIds).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
+    expect(getMessagesByIds).toHaveBeenCalledTimes(1);
+    expect(runAi).not.toHaveBeenCalled();
+  });
+
+  it("stops at once while the conversation is being loaded", async () => {
+    const controller = new AbortController();
+    loadThreadMessagesForAi.mockImplementation(() => new Promise(() => {}));
+    const pending = ask("Riassumi", { messages: undefined }, { signal: controller.signal });
+    await vi.waitFor(() => expect(loadThreadMessagesForAi).toHaveBeenCalled());
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
     expect(runAi).not.toHaveBeenCalled();
   });
 
