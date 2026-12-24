@@ -5,7 +5,7 @@ vi.mock("@/services/search/unifiedSearch", () => ({ runUnifiedSearch: vi.fn() })
 vi.mock("@/services/search/naturalQuery", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/search/naturalQuery")>();
   // The real test of what is a sentence; only the model and the database are faked.
-  return { ...actual, interpretQuery: vi.fn(), loadQueryContext: vi.fn() };
+  return { ...actual, interpretQueryWithOutcome: vi.fn(), loadQueryContext: vi.fn() };
 });
 vi.mock("@/services/ai/router", () => ({ runAiJson: vi.fn() }));
 vi.mock("@/services/ai/features", () => ({
@@ -24,7 +24,12 @@ vi.mock("@/services/db/smartFolders", () => ({
 
 import { SearchBar } from "./SearchBar";
 import { runUnifiedSearch } from "@/services/search/unifiedSearch";
-import { interpretQuery, loadQueryContext, type QueryInterpretation } from "@/services/search/naturalQuery";
+import {
+  interpretQueryWithOutcome,
+  loadQueryContext,
+  type QueryInterpretation,
+  type QueryInterpretationOutcome,
+} from "@/services/search/naturalQuery";
 import { isAiFeatureUsable } from "@/services/ai/features";
 import { getSetting, setSetting } from "@/services/db/settings";
 import { insertSmartFolder } from "@/services/db/smartFolders";
@@ -43,7 +48,13 @@ const ACCOUNTS: Account[] = [
   { id: "cal", email: "cal@example.it", displayName: null, avatarUrl: null, isActive: true, provider: "caldav" },
 ];
 
-type OnUpdate = (threads: Thread[], pending: boolean) => void;
+type OnUpdate = (threads: Thread[], pending: boolean, details?: { partial: boolean }) => void;
+/** What the service says for an interpretation, or for a model that had nothing better than the words typed. */
+const outcomeOf = (value: QueryInterpretation | null): QueryInterpretationOutcome =>
+  value ? { status: "interpreted", interpretation: value } : { status: "nothing" };
+const FAILED: QueryInterpretationOutcome = { status: "failed" };
+const PARTIAL_NOTE = "Nessun messaggio contiene tutte le parole: questi ne contengono solo alcune.";
+const NOT_INTERPRETED = "Nessuna interpretazione: ho cercato il testo così com'è.";
 interface Run {
   query: string;
   accountIds: string[];
@@ -56,9 +67,9 @@ const thread = (id: string) => ({ id, accountId: "a1", subject: id }) as unknown
 
 /** An interpretation that arrives when the test says so. */
 function interpretationOnDemand() {
-  let answer: (value: QueryInterpretation | null) => void = () => {};
+  let answer: (value: QueryInterpretationOutcome) => void = () => {};
   let fail: (reason: unknown) => void = () => {};
-  vi.mocked(interpretQuery).mockImplementation(
+  vi.mocked(interpretQueryWithOutcome).mockImplementation(
     () =>
       new Promise((resolve, reject) => {
         answer = resolve;
@@ -66,7 +77,8 @@ function interpretationOnDemand() {
       }),
   );
   return {
-    answer: (value: QueryInterpretation | null) => act(async () => answer(value)),
+    answer: (value: QueryInterpretation | null) => act(async () => answer(outcomeOf(value))),
+    outcome: (value: QueryInterpretationOutcome) => act(async () => answer(value)),
     fail: (reason: unknown) => act(async () => fail(reason)),
   };
 }
@@ -77,6 +89,11 @@ const type = (text: string) => fireEvent.change(input(), { target: { value: text
 const pressEnter = async () => {
   await act(async () => {
     fireEvent.keyDown(input(), { key: "Enter" });
+  });
+};
+const wait = async (ms: number) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
   });
 };
 
@@ -102,7 +119,7 @@ beforeEach(() => {
   vi.mocked(getSetting).mockResolvedValue(null);
   vi.mocked(setSetting).mockResolvedValue(undefined);
   vi.mocked(loadQueryContext).mockResolvedValue(CTX);
-  vi.mocked(interpretQuery).mockResolvedValue(INTERPRETED);
+  vi.mocked(interpretQueryWithOutcome).mockResolvedValue(outcomeOf(INTERPRETED));
   vi.mocked(insertSmartFolder).mockResolvedValue("sf1");
   useAccountStore.setState({ accounts: ACCOUNTS, activeAccountId: "a1", unifiedView: true });
   useThreadStore.getState().clearSearch();
@@ -121,7 +138,7 @@ describe("SearchBar", () => {
       expect(runs).toHaveLength(0);
       await waitFor(() => expect(queries()).toEqual(["fattura"]));
       expect(runs[0]?.accountIds).toEqual(["a1", "a2"]);
-      expect(interpretQuery).not.toHaveBeenCalled();
+      expect(interpretQueryWithOutcome).not.toHaveBeenCalled();
 
       act(() => runs[0]!.onUpdate([thread("t1")], false));
       expect(useThreadStore.getState().searchResults?.map((t) => t.id)).toEqual(["t1"]);
@@ -146,6 +163,88 @@ describe("SearchBar", () => {
 
       expect(useThreadStore.getState().searchQuery).toBe("");
       expect(useThreadStore.getState().searchResults).toBeNull();
+      // The search that was running is stopped.
+      expect(runs[0]?.cancel).toHaveBeenCalled();
+
+      type("fattura");
+      await waitFor(() => expect(runs).toHaveLength(2));
+      fireEvent.click(screen.getByRole("button", { name: "Cancella la ricerca" }));
+
+      expect(useThreadStore.getState().searchQuery).toBe("");
+      expect(useThreadStore.getState().searchResults).toBeNull();
+      expect(runs[1]?.cancel).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["Escape", () => fireEvent.keyDown(input(), { key: "Escape" })],
+      ["the X", () => fireEvent.click(screen.getByRole("button", { name: "Cancella la ricerca" }))],
+      // What the mail list does when the folder or the account changes.
+      ["a change of folder", () => act(() => useThreadStore.getState().clearSearch())],
+    ])("starts no search when %s comes before the short wait is over", async (_name, clear) => {
+      await renderBar();
+      type("fattura");
+
+      clear();
+      await wait(400);
+
+      // No search for a text that is no longer there, and the folder's own list is back.
+      expect(runs).toHaveLength(0);
+      expect(useThreadStore.getState()).toMatchObject({ searchQuery: "", searchResults: null, searchPending: false });
+    });
+
+    it("starts no search for a text cut down to one character within the wait", async () => {
+      await renderBar();
+      type("fattura");
+      type("f");
+      await wait(400);
+
+      expect(runs).toHaveLength(0);
+      expect(useThreadStore.getState()).toMatchObject({ searchQuery: "f", searchResults: null, searchPending: false });
+    });
+  });
+
+  describe("results that are only partial matches", () => {
+    it("says so under the bar, for as long as they are the ones shown", async () => {
+      await renderBar();
+      type("contratto affitto garage");
+      await waitFor(() => expect(runs).toHaveLength(1));
+
+      act(() => runs[0]!.onUpdate([], true, { partial: false }));
+      expect(screen.queryByRole("status")).toBeNull();
+      act(() => runs[0]!.onUpdate([thread("t1")], false, { partial: true }));
+      expect(screen.getByRole("status")).toHaveTextContent(PARTIAL_NOTE);
+
+      // Another search starts without the note, and gets it back only if its own results are partial.
+      type("contratto affitto");
+      expect(screen.queryByRole("status")).toBeNull();
+      await waitFor(() => expect(runs).toHaveLength(2));
+      act(() => runs[1]!.onUpdate([thread("t2")], false, { partial: false }));
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("takes the note away when the search is cleared", async () => {
+      await renderBar();
+      type("contratto affitto garage");
+      await waitFor(() => expect(runs).toHaveLength(1));
+      act(() => runs[0]!.onUpdate([thread("t1")], false, { partial: true }));
+      expect(screen.getByRole("status")).toHaveTextContent(PARTIAL_NOTE);
+
+      fireEvent.keyDown(input(), { key: "Escape" });
+
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("says it next to the interpretation, when it is the interpreted query that has no full match", async () => {
+      await renderBar();
+      type(SENTENCE);
+      await pressEnter();
+      expect(queries()).toEqual([SENTENCE, INTERPRETED.query]);
+
+      act(() => runs[1]!.onUpdate([thread("t1")], false, { partial: true }));
+
+      const strip = screen.getByRole("status");
+      expect(strip).toHaveTextContent("Interpretato come:");
+      expect(strip).toHaveTextContent(PARTIAL_NOTE);
     });
   });
 
@@ -169,7 +268,7 @@ describe("SearchBar", () => {
       type(SENTENCE);
       await pressEnter();
 
-      expect(interpretQuery).not.toHaveBeenCalled();
+      expect(interpretQueryWithOutcome).not.toHaveBeenCalled();
       expect(loadQueryContext).not.toHaveBeenCalled();
     });
 
@@ -184,7 +283,7 @@ describe("SearchBar", () => {
 
       type(SENTENCE);
       await pressEnter();
-      expect(interpretQuery).not.toHaveBeenCalled();
+      expect(interpretQueryWithOutcome).not.toHaveBeenCalled();
 
       fireEvent.click(toggle()!);
       expect(setSetting).toHaveBeenLastCalledWith("search_nl_enabled", "true");
@@ -200,7 +299,7 @@ describe("SearchBar", () => {
 
       type(SENTENCE);
       await pressEnter();
-      expect(interpretQuery).not.toHaveBeenCalled();
+      expect(interpretQueryWithOutcome).not.toHaveBeenCalled();
     });
 
     it("stops a sentence being interpreted when switched off", async () => {
@@ -208,7 +307,7 @@ describe("SearchBar", () => {
       await renderBar();
       type(SENTENCE);
       await pressEnter();
-      const signal = vi.mocked(interpretQuery).mock.calls[0]![2]!.signal!;
+      const signal = vi.mocked(interpretQueryWithOutcome).mock.calls[0]![2]!.signal!;
 
       fireEvent.click(toggle()!);
 
@@ -232,7 +331,7 @@ describe("SearchBar", () => {
       // No waiting for the debounce, and none for the model.
       expect(queries()).toEqual([SENTENCE]);
       expect(loadQueryContext).toHaveBeenCalledWith(["a1", "a2"]);
-      expect(interpretQuery).toHaveBeenCalledWith(SENTENCE, CTX, { signal: expect.any(AbortSignal) });
+      expect(interpretQueryWithOutcome).toHaveBeenCalledWith(SENTENCE, CTX, { signal: expect.any(AbortSignal) });
       expect(screen.getByRole("status")).toHaveTextContent("Sto interpretando la frase…");
 
       act(() => runs[0]!.onUpdate([thread("plain")], false));
@@ -250,7 +349,7 @@ describe("SearchBar", () => {
       await pressEnter();
 
       expect(queries()).toEqual([SENTENCE]);
-      expect(interpretQuery).toHaveBeenCalledTimes(1);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
       await pending.answer(null);
     });
 
@@ -288,12 +387,12 @@ describe("SearchBar", () => {
       type(SENTENCE);
       await pressEnter();
       await pressEnter();
-      expect(interpretQuery).toHaveBeenCalledTimes(1);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
 
       await pending.answer(INTERPRETED);
       await pressEnter();
 
-      expect(interpretQuery).toHaveBeenCalledTimes(1);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
       expect(queries()).toEqual([SENTENCE, INTERPRETED.query]);
     });
 
@@ -312,7 +411,7 @@ describe("SearchBar", () => {
 
       // Operators are the user's own words now: Enter asks no model.
       await pressEnter();
-      expect(interpretQuery).toHaveBeenCalledTimes(1);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
     });
 
     it("«Cerca il testo esatto» goes back to the plain search and does not interpret that text again", async () => {
@@ -328,22 +427,105 @@ describe("SearchBar", () => {
       expect(screen.queryByRole("status")).toBeNull();
 
       await pressEnter();
-      expect(interpretQuery).toHaveBeenCalledTimes(1);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
 
       // Also after typing something else and coming back to it.
       type("altro");
       type(SENTENCE);
       await pressEnter();
-      expect(interpretQuery).toHaveBeenCalledTimes(1);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
 
       // Another sentence is interpreted as usual.
       type("le mail della banca di ieri");
       await pressEnter();
-      expect(interpretQuery).toHaveBeenCalledTimes(2);
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(2);
+    });
+
+    it("after «Modifica», does not send back to a model a query that a model wrote", async () => {
+      // An interpretation made of keywords alone reads like a sentence.
+      const keywords = { query: "preventivo tetto casa", explanation: "Messaggi sul preventivo del tetto." };
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValue(outcomeOf(keywords));
+      await renderBar();
+      type("trovami le mail sul preventivo del tetto di casa");
+      await pressEnter();
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Modifica" }));
+      expect(input().value).toBe("preventivo tetto casa");
+      await pressEnter();
+
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("status")).toBeNull();
+      // Searched as it is, like anything typed.
+      await waitFor(() => expect(queries().at(-1)).toBe("preventivo tetto casa"));
+
+      // Changed by hand into another sentence, it is the user's again.
+      type("preventivo tetto casa di Rossi");
+      await pressEnter();
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks only once about a sentence a model could make nothing of", async () => {
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValue(outcomeOf(null));
+      await renderBar();
+      type("contratto affitto milano");
+
+      await pressEnter();
+      expect(screen.getByRole("status")).toHaveTextContent(NOT_INTERPRETED);
+      await wait(6100);
+      expect(screen.queryByRole("status")).toBeNull();
+      await pressEnter();
+      await pressEnter();
+
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
+      // The note comes back, so that Enter is not left without an answer.
+      expect(screen.getByRole("status")).toHaveTextContent(NOT_INTERPRETED);
+
+      // Also after other searches in between.
+      type("altro");
+      type("contratto affitto milano");
+      await pressEnter();
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks again about a sentence whose request failed", async () => {
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValueOnce(FAILED);
+      await renderBar();
+      type(SENTENCE);
+
+      await pressEnter();
+      expect(screen.getByRole("status")).toHaveTextContent(NOT_INTERPRETED);
+      await pressEnter();
+
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("status")).toHaveTextContent("Interpretato come:");
+    });
+
+    it("stops a sentence still being interpreted when the list clears the search by itself", async () => {
+      const pending = interpretationOnDemand();
+      await renderBar();
+      type(SENTENCE);
+      await pressEnter();
+      const signal = vi.mocked(interpretQueryWithOutcome).mock.calls[0]![2]!.signal!;
+      expect(screen.getByRole("status")).toHaveTextContent("Sto interpretando la frase…");
+
+      // What the mail list does when the folder or the account changes.
+      act(() => useThreadStore.getState().clearSearch());
+
+      expect(signal.aborted).toBe(true);
+      expect(screen.queryByRole("status")).toBeNull();
+      await pending.answer(INTERPRETED);
+      expect(queries()).toEqual([SENTENCE]);
+      expect(useThreadStore.getState().searchResults).toBeNull();
+      // A stopped request teaches nothing about the sentence: it can be asked again.
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValue(outcomeOf(INTERPRETED));
+      type(SENTENCE);
+      await pressEnter();
+      expect(interpretQueryWithOutcome).toHaveBeenCalledTimes(2);
     });
 
     it("leaves the plain results and shows a discreet note when nothing can be made of it", async () => {
-      vi.mocked(interpretQuery).mockResolvedValue(null);
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValue(outcomeOf(null));
       await renderBar();
       type(SENTENCE);
 
@@ -374,7 +556,7 @@ describe("SearchBar", () => {
     });
 
     it("takes the note away by itself after a while", async () => {
-      vi.mocked(interpretQuery).mockResolvedValue(null);
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValue(outcomeOf(null));
       await renderBar();
       type(SENTENCE);
       await pressEnter();
@@ -395,7 +577,7 @@ describe("SearchBar", () => {
       await renderBar();
       type(SENTENCE);
       await pressEnter();
-      const signal = vi.mocked(interpretQuery).mock.calls[0]![2]!.signal!;
+      const signal = vi.mocked(interpretQueryWithOutcome).mock.calls[0]![2]!.signal!;
 
       type("fattura rossi");
 
@@ -435,7 +617,7 @@ describe("SearchBar", () => {
       const view = await renderBar();
       type(SENTENCE);
       await pressEnter();
-      const signal = vi.mocked(interpretQuery).mock.calls[0]![2]!.signal!;
+      const signal = vi.mocked(interpretQueryWithOutcome).mock.calls[0]![2]!.signal!;
 
       view.unmount();
 
@@ -460,7 +642,7 @@ describe("SearchBar", () => {
 
       await pressEnter();
 
-      expect(interpretQuery).not.toHaveBeenCalled();
+      expect(interpretQueryWithOutcome).not.toHaveBeenCalled();
       expect(loadQueryContext).not.toHaveBeenCalled();
       expect(screen.queryByRole("status")).toBeNull();
       // Searched as typed, as always.
