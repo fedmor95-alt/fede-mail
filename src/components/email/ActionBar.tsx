@@ -14,6 +14,7 @@ import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, Bell
 import type { DbMessage } from "@/services/db/messages";
 import { insertFollowUpReminder, getFollowUpForThread, cancelFollowUpForThread } from "@/services/db/followUpReminders";
 import { Button } from "@/components/ui/Button";
+import { ASSISTANT_SHORTCUT, formatShortcut } from "@/constants/shortcuts";
 
 interface ActionBarProps {
   thread: Thread;
@@ -22,6 +23,7 @@ interface ActionBarProps {
   defaultReplyMode?: "reply" | "replyAll";
   contactSidebarVisible?: boolean;
   taskSidebarVisible?: boolean;
+  assistantPanelVisible?: boolean;
   onReply?: () => void;
   onReplyAll?: () => void;
   onForward?: () => void;
@@ -30,13 +32,15 @@ interface ActionBarProps {
   onPopOut?: () => void;
   onToggleContactSidebar?: () => void;
   onToggleTaskSidebar?: () => void;
+  /** Given only when the assistant can be used: the button is not shown otherwise. */
+  onToggleAssistantPanel?: () => void;
 }
 
 function Separator() {
   return <div className="w-px h-5 bg-border-secondary mx-1 shrink-0" />;
 }
 
-export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar }: ActionBarProps) {
+export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, assistantPanelVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar, onToggleAssistantPanel }: ActionBarProps) {
   const updateThread = useThreadStore((s) => s.updateThread);
   const removeThread = useThreadStore((s) => s.removeThread);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
@@ -324,6 +328,17 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
         <Button variant="secondary" iconOnly icon={<Printer size={15} />} onClick={onPrint} title="Stampa" />
         <Button variant="secondary" iconOnly icon={<Download size={15} />} onClick={onExport} title="Esporta come .eml" />
         <Button variant="secondary" iconOnly icon={<ExternalLink size={15} />} onClick={onPopOut} title="Apri in una nuova finestra" />
+        {onToggleAssistantPanel && (
+          <Button
+            variant="secondary"
+            iconOnly
+            icon={<span aria-hidden="true" className={`block w-[15px] text-[15px] leading-[15px] text-center ${assistantPanelVisible ? "text-accent" : ""}`}>✦</span>}
+            onClick={onToggleAssistantPanel}
+            title={`${assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"} (${formatShortcut(ASSISTANT_SHORTCUT)})`}
+            aria-label={assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"}
+            aria-pressed={!!assistantPanelVisible}
+          />
+        )}
         <Button
           variant="secondary"
           iconOnly

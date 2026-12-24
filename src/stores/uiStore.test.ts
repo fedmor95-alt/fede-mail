@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { useUIStore } from "./uiStore";
+import { SIDE_PANELS, frontSidePanel, useUIStore } from "./uiStore";
 
 vi.mock("@/services/db/settings", () => ({
   setSetting: vi.fn(() => Promise.resolve()),
@@ -212,4 +212,91 @@ describe("uiStore", () => {
     expect(useUIStore.getState().reduceMotion).toBe(false);
   });
 
+});
+
+describe("the panels on the right of the conversation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useUIStore.setState({
+      assistantPanelVisible: false,
+      contactSidebarVisible: false,
+      taskSidebarVisible: false,
+      sidePanelFront: null,
+      assistantFocusRequest: 0,
+    });
+  });
+
+  it("keeps the assistant closed until it is asked for", async () => {
+    const { useUIStore: fresh } = await vi.importActual<typeof import("./uiStore")>("./uiStore");
+    expect(fresh.getInitialState().assistantPanelVisible).toBe(false);
+    expect(fresh.getInitialState().sidePanelFront).toBeNull();
+  });
+
+  it("opens the assistant in front, remembers it and asks for the focus", () => {
+    useUIStore.getState().toggleAssistantPanel();
+    expect(useUIStore.getState()).toMatchObject({
+      assistantPanelVisible: true,
+      sidePanelFront: "assistant",
+      assistantFocusRequest: 1,
+    });
+    expect(setSetting).toHaveBeenCalledWith("assistant_panel_visible", "true");
+
+    useUIStore.getState().toggleAssistantPanel();
+    expect(useUIStore.getState().assistantPanelVisible).toBe(false);
+    expect(setSetting).toHaveBeenCalledWith("assistant_panel_visible", "false");
+    expect(useUIStore.getState().assistantFocusRequest).toBe(1);
+  });
+
+  it("brings the assistant forward when it is open behind another panel", () => {
+    useUIStore.setState({ assistantPanelVisible: true, taskSidebarVisible: true, sidePanelFront: "tasks" });
+    useUIStore.getState().toggleAssistantPanel();
+    expect(useUIStore.getState()).toMatchObject({ assistantPanelVisible: true, sidePanelFront: "assistant" });
+    expect(setSetting).not.toHaveBeenCalled();
+  });
+
+  it("restores the assistant's state without writing it back", () => {
+    useUIStore.getState().setAssistantPanelVisible(true);
+    expect(useUIStore.getState().assistantPanelVisible).toBe(true);
+    expect(setSetting).not.toHaveBeenCalled();
+  });
+
+  it("keeps the contact and task toggles as plain toggles, in front when opened", () => {
+    useUIStore.setState({ assistantPanelVisible: true, sidePanelFront: "assistant" });
+    useUIStore.getState().toggleTaskSidebar();
+    expect(useUIStore.getState()).toMatchObject({ taskSidebarVisible: true, sidePanelFront: "tasks" });
+    expect(setSetting).toHaveBeenCalledWith("task_sidebar_visible", "true");
+    useUIStore.getState().toggleTaskSidebar();
+    expect(useUIStore.getState().taskSidebarVisible).toBe(false);
+    expect(setSetting).toHaveBeenCalledWith("task_sidebar_visible", "false");
+
+    useUIStore.getState().toggleContactSidebar();
+    expect(useUIStore.getState()).toMatchObject({ contactSidebarVisible: true, sidePanelFront: "contact" });
+    expect(setSetting).toHaveBeenCalledWith("contact_sidebar_visible", "true");
+    // Open behind the assistant, the plain toggle still closes it.
+    useUIStore.setState({ sidePanelFront: "assistant" });
+    useUIStore.getState().toggleContactSidebar();
+    expect(useUIStore.getState().contactSidebarVisible).toBe(false);
+    // The assistant was never touched.
+    expect(useUIStore.getState().assistantPanelVisible).toBe(true);
+  });
+
+  it("closes a panel from its own button and remembers it; a closed one stays as it is", () => {
+    useUIStore.setState({ assistantPanelVisible: true, taskSidebarVisible: true });
+    useUIStore.getState().closeSidePanel("tasks");
+    expect(useUIStore.getState()).toMatchObject({ taskSidebarVisible: false, assistantPanelVisible: true });
+    expect(setSetting).toHaveBeenCalledWith("task_sidebar_visible", "false");
+
+    vi.mocked(setSetting).mockClear();
+    useUIStore.getState().closeSidePanel("contact");
+    expect(setSetting).not.toHaveBeenCalled();
+  });
+
+  it("puts in front the panel asked for last, otherwise the first open one", () => {
+    expect(frontSidePanel(["assistant", "contact", "tasks"], null)).toBe("assistant");
+    expect(frontSidePanel(["assistant", "contact", "tasks"], "tasks")).toBe("tasks");
+    // The one asked for is closed: the first of those open.
+    expect(frontSidePanel(["contact", "tasks"], "assistant")).toBe("contact");
+    expect(frontSidePanel([], "assistant")).toBeNull();
+    expect(SIDE_PANELS).toEqual(["assistant", "contact", "tasks"]);
+  });
 });

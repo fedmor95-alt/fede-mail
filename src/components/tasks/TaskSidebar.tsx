@@ -24,7 +24,7 @@ interface TaskSidebarProps {
 export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
   const threadTasks = useTaskStore((s) => s.threadTasks);
   const setThreadTasks = useTaskStore((s) => s.setThreadTasks);
-  const toggleTaskSidebar = useUIStore((s) => s.toggleTaskSidebar);
+  const closeSidePanel = useUIStore((s) => s.closeSidePanel);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,7 +109,7 @@ export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
             <ExternalLink size={13} />
           </button>
           <button
-            onClick={toggleTaskSidebar}
+            onClick={() => closeSidePanel("tasks")}
             className="p-1 text-text-tertiary hover:text-text-primary transition-colors"
           >
             <X size={14} />

@@ -14,6 +14,12 @@ export type MarkAsReadBehavior = "instant" | "2s" | "manual";
 export type FontScale = "small" | "default" | "large" | "xlarge";
 export type InboxViewMode = "unified" | "split";
 
+/** The panels that share the slot on the right of the open conversation. */
+export type SidePanelId = "assistant" | "contact" | "tasks";
+
+/** The order of the panels in the slot, and of their tabs. */
+export const SIDE_PANELS: readonly SidePanelId[] = ["assistant", "contact", "tasks"];
+
 export interface SidebarNavItem {
   id: string;
   visible: boolean;
@@ -38,6 +44,12 @@ interface UIState {
   sendAndArchive: boolean;
   inboxViewMode: InboxViewMode;
   taskSidebarVisible: boolean;
+  /** The assistant's chat is shown next to the open conversation. */
+  assistantPanelVisible: boolean;
+  /** The panel the user asked for last: the one in front when several are open. */
+  sidePanelFront: SidePanelId | null;
+  /** Grows each time the assistant is asked for: its input then takes the focus. */
+  assistantFocusRequest: number;
   sidebarNavConfig: SidebarNavItem[] | null;
   reduceMotion: boolean;
   isOnline: boolean;
@@ -62,12 +74,80 @@ interface UIState {
   setInboxViewMode: (mode: InboxViewMode) => void;
   toggleTaskSidebar: () => void;
   setTaskSidebarVisible: (visible: boolean) => void;
+  /**
+   * Opens or closes the assistant from anywhere (command palette, shortcut);
+   * open behind another panel, it comes to the front instead of closing.
+   */
+  toggleAssistantPanel: () => void;
+  /**
+   * A panel's button in the reading pane. `shown` are the panels on screen
+   * right now: one that is open behind another comes to the front instead
+   * of closing.
+   */
+  toggleSidePanel: (panel: SidePanelId, shown: readonly SidePanelId[]) => void;
+  setAssistantPanelVisible: (visible: boolean) => void;
+  /** Hides a panel of the right slot (its own close button). */
+  closeSidePanel: (panel: SidePanelId) => void;
+  setSidePanelFront: (panel: SidePanelId) => void;
   setSidebarNavConfig: (config: SidebarNavItem[]) => void;
   restoreSidebarNavConfig: (config: SidebarNavItem[]) => void;
   setReduceMotion: (reduce: boolean) => void;
   setOnline: (online: boolean) => void;
   setPendingOpsCount: (count: number) => void;
   setSyncingFolder: (folder: string | null) => void;
+}
+
+const SIDE_PANEL_SETTING: Record<SidePanelId, string> = {
+  assistant: "assistant_panel_visible",
+  contact: "contact_sidebar_visible",
+  tasks: "task_sidebar_visible",
+};
+
+type SidePanelFlags = Pick<
+  UIState,
+  "assistantPanelVisible" | "contactSidebarVisible" | "taskSidebarVisible" | "sidePanelFront"
+>;
+
+function isSidePanelOpen(state: SidePanelFlags, panel: SidePanelId): boolean {
+  if (panel === "assistant") return state.assistantPanelVisible;
+  return panel === "contact" ? state.contactSidebarVisible : state.taskSidebarVisible;
+}
+
+/**
+ * The panel in front among the given ones (those that are open and can be
+ * shown): the one asked for last, otherwise the first in the slot's order.
+ */
+export function frontSidePanel(open: readonly SidePanelId[], asked: SidePanelId | null): SidePanelId | null {
+  if (asked && open.includes(asked)) return asked;
+  return SIDE_PANELS.find((panel) => open.includes(panel)) ?? null;
+}
+
+function sidePanelVisibility(panel: SidePanelId, visible: boolean): Partial<SidePanelFlags> {
+  if (panel === "assistant") return { assistantPanelVisible: visible };
+  return panel === "contact" ? { contactSidebarVisible: visible } : { taskSidebarVisible: visible };
+}
+
+/**
+ * What a panel's button does: it opens the panel and puts it in front, or
+ * closes it. When the caller says which panels are on screen (`shown`), a
+ * panel that is open behind another one comes to the front instead:
+ * closing it unseen would look like nothing happened.
+ */
+function toggledSidePanel(
+  state: SidePanelFlags & Pick<UIState, "assistantFocusRequest">,
+  panel: SidePanelId,
+  shown: readonly SidePanelId[] | null,
+): Partial<UIState> {
+  const open = shown ?? [];
+  // Asked for (opened, or brought to the front), the assistant's input takes the focus.
+  const asked: Partial<UIState> =
+    panel === "assistant"
+      ? { sidePanelFront: panel, assistantFocusRequest: state.assistantFocusRequest + 1 }
+      : { sidePanelFront: panel };
+  const isOpen = isSidePanelOpen(state, panel);
+  if (isOpen && open.includes(panel) && frontSidePanel(open, state.sidePanelFront) !== panel) return asked;
+  setSetting(SIDE_PANEL_SETTING[panel], String(!isOpen)).catch(() => {});
+  return isOpen ? sidePanelVisibility(panel, false) : { ...sidePanelVisibility(panel, true), ...asked };
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -88,6 +168,9 @@ export const useUIStore = create<UIState>((set) => ({
   sendAndArchive: false,
   inboxViewMode: "unified",
   taskSidebarVisible: false,
+  assistantPanelVisible: false,
+  sidePanelFront: null,
+  assistantFocusRequest: 0,
   sidebarNavConfig: null,
   reduceMotion: false,
   isOnline: true,
@@ -102,12 +185,7 @@ export const useUIStore = create<UIState>((set) => ({
       return { sidebarCollapsed: collapsed };
     }),
   setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
-  toggleContactSidebar: () =>
-    set((state) => {
-      const visible = !state.contactSidebarVisible;
-      setSetting("contact_sidebar_visible", String(visible)).catch(() => {});
-      return { contactSidebarVisible: visible };
-    }),
+  toggleContactSidebar: () => set((state) => toggledSidePanel(state, "contact", null)),
   setContactSidebarVisible: (contactSidebarVisible) => set({ contactSidebarVisible }),
   setReadingPanePosition: (readingPanePosition) => {
     setSetting("reading_pane_position", readingPanePosition).catch(() => {});
@@ -157,13 +235,25 @@ export const useUIStore = create<UIState>((set) => ({
     setSetting("inbox_view_mode", inboxViewMode).catch(() => {});
     set({ inboxViewMode });
   },
-  toggleTaskSidebar: () =>
-    set((state) => {
-      const visible = !state.taskSidebarVisible;
-      setSetting("task_sidebar_visible", String(visible)).catch(() => {});
-      return { taskSidebarVisible: visible };
-    }),
+  toggleTaskSidebar: () => set((state) => toggledSidePanel(state, "tasks", null)),
   setTaskSidebarVisible: (taskSidebarVisible) => set({ taskSidebarVisible }),
+  toggleAssistantPanel: () =>
+    set((state) =>
+      toggledSidePanel(
+        state,
+        "assistant",
+        SIDE_PANELS.filter((panel) => isSidePanelOpen(state, panel)),
+      ),
+    ),
+  toggleSidePanel: (panel, shown) => set((state) => toggledSidePanel(state, panel, shown)),
+  setAssistantPanelVisible: (assistantPanelVisible) => set({ assistantPanelVisible }),
+  closeSidePanel: (panel) =>
+    set((state) => {
+      if (!isSidePanelOpen(state, panel)) return state;
+      setSetting(SIDE_PANEL_SETTING[panel], "false").catch(() => {});
+      return sidePanelVisibility(panel, false);
+    }),
+  setSidePanelFront: (sidePanelFront) => set({ sidePanelFront }),
   setSidebarNavConfig: (sidebarNavConfig) => {
     setSetting("sidebar_nav_config", JSON.stringify(sidebarNavConfig)).catch(() => {});
     set({ sidebarNavConfig });

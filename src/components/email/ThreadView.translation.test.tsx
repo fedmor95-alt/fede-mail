@@ -36,6 +36,8 @@ vi.mock("@/services/db/imageAllowlist", () => ({ getAllowlistedSenders: vi.fn(as
 vi.mock("./ThreadSummary", () => ({ ThreadSummary: () => null }));
 vi.mock("./SmartReplySuggestions", () => ({ SmartReplySuggestions: () => null }));
 vi.mock("./ContactSidebar", () => ({ ContactSidebar: () => null }));
+vi.mock("./ThreadSidePanels", () => ({ ThreadSidePanels: () => null, shownSidePanels: () => [] }));
+vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => false }));
 vi.mock("./InlineReply", () => ({ InlineReply: () => null }));
 vi.mock("./RawMessageModal", () => ({ RawMessageModal: () => null }));
 vi.mock("@/components/tasks/TaskSidebar", () => ({ TaskSidebar: () => null }));

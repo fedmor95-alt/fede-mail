@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { SHORTCUTS, getDefaultKeyMap, formatShortcut } from "./shortcuts";
+import { ASSISTANT_SHORTCUT, SHORTCUTS, getDefaultKeyMap, formatShortcut } from "./shortcuts";
 
 describe("SHORTCUTS", () => {
   it("has at least 3 categories (Navigation, Actions, App)", () => {
@@ -69,5 +69,24 @@ describe("formatShortcut", () => {
     expect(formatShortcut("?", true)).toBe("?");
     expect(formatShortcut("g then i", true)).toBe("g then i");
     expect(formatShortcut("Backspace", true)).toBe("⌫");
+  });
+});
+
+describe("the assistant's shortcut", () => {
+  const items = SHORTCUTS.flatMap((c) => c.items);
+
+  it("is registered in the App group, with the binding shown on its button", () => {
+    const app = SHORTCUTS.find((c) => c.category === "App");
+    const item = app?.items.find((i) => i.id === "app.toggleAssistant");
+    expect(item).toEqual({ id: "app.toggleAssistant", keys: ASSISTANT_SHORTCUT, desc: "Mostra/nascondi l'assistente" });
+    expect(ASSISTANT_SHORTCUT).toBe("Ctrl+Shift+Y");
+    expect(getDefaultKeyMap()["app.toggleAssistant"]).toBe("Ctrl+Shift+Y");
+  });
+
+  it("is a binding no other shortcut uses", () => {
+    const bindings = items.flatMap((i) => [i.keys, ...(i.alt ? [i.alt] : [])]).map((b) => b.toLowerCase());
+    expect(bindings.filter((b) => b === ASSISTANT_SHORTCUT.toLowerCase())).toHaveLength(1);
+    // And every default binding is still unique.
+    expect(new Set(bindings).size).toBe(bindings.length);
   });
 });
