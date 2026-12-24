@@ -132,20 +132,20 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
                   <div className="space-y-1.5">
                     {result.sourceMessages.slice(0, 5).map((msg) => (
                       <button
-                        key={msg.message_id}
-                        onClick={() => handleNavigateToThread(msg.thread_id)}
+                        key={msg.messageId}
+                        onClick={() => handleNavigateToThread(msg.threadId)}
                         className="w-full text-left px-3 py-2 rounded-md bg-bg-secondary hover:bg-bg-hover transition-colors group"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-medium text-text-primary truncate">
-                            {msg.from_name ?? msg.from_address ?? "Sconosciuto"}
+                            {msg.from.replace(/\s*<[^<>]*>$/, "") || msg.from || "Sconosciuto"}
                           </span>
                           <span className="text-[0.625rem] text-text-tertiary shrink-0 ml-2">
                             {new Date(msg.date).toLocaleDateString()}
                           </span>
                         </div>
                         <div className="text-xs text-text-secondary truncate mt-0.5 flex items-center gap-1">
-                          {msg.subject ?? "(nessun oggetto)"}
+                          {msg.subject || "(nessun oggetto)"}
                           <ExternalLink size={10} className="opacity-0 group-hover:opacity-100 shrink-0" />
                         </div>
                       </button>
