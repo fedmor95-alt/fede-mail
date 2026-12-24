@@ -38,7 +38,10 @@ import {
   Zap,
   Code,
   RefreshCw,
+  Languages,
 } from "lucide-react";
+import { useTranslationUsable } from "@/hooks/translationShared";
+import { TRANSLATE_MESSAGE_EVENT } from "@/hooks/useMessageTranslation";
 import { triggerSync } from "@/services/gmail/syncManager";
 import { useUIStore } from "@/stores/uiStore";
 import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
@@ -70,6 +73,8 @@ export function ContextMenuPortal() {
   const data = useContextMenuStore((s) => s.data);
   const closeMenu = useContextMenuStore((s) => s.closeMenu);
   const [snoozeTarget, setSnoozeTarget] = useState<{ threadIds: string[]; accountId: string } | null>(null);
+  // Known before any menu opens, so the entry does not appear late.
+  const canTranslate = useTranslationUsable();
 
   // Snooze asked for outside a menu (swipe on a list row)
   useEffect(() => {
@@ -113,7 +118,7 @@ export function ContextMenuPortal() {
         />
       )}
       {menuType === "message" && (
-        <MessageMenu position={position} data={data} onClose={closeMenu} />
+        <MessageMenu position={position} data={data} onClose={closeMenu} canTranslate={canTranslate} />
       )}
       {snoozeTarget && (
         <SnoozeDialog
@@ -618,10 +623,12 @@ function MessageMenu({
   position,
   data,
   onClose,
+  canTranslate,
 }: {
   position: { x: number; y: number };
   data: Record<string, unknown>;
   onClose: () => void;
+  canTranslate: boolean;
 }) {
   const openComposer = useComposerStore((s) => s.openComposer);
 
@@ -723,6 +730,20 @@ function MessageMenu({
       icon: Copy,
       action: handleCopy,
     },
+    ...(canTranslate
+      ? [
+          {
+            id: "translate",
+            label: "Traduci messaggio",
+            icon: Languages,
+            action: () => {
+              window.dispatchEvent(
+                new CustomEvent(TRANSLATE_MESSAGE_EVENT, { detail: { messageId, accountId } }),
+              );
+            },
+          },
+        ]
+      : []),
     ...(accountId
       ? [
           { id: "sep-2", label: "", separator: true },
