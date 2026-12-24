@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   chatGptCredentialMark,
+  isChatGptConnected,
   parseCredentials,
+  parseRetainedIdentity,
   readRegistration,
   serializeCredentials,
+  serializeRetainedIdentity,
   withRegistration,
   type ChatGptCredentials,
 } from "./credentials";
@@ -51,6 +54,57 @@ describe("credentials", () => {
       expiresAt: 0,
       savedAt: 0,
     });
+  });
+});
+
+describe("what is kept when a session ends by itself", () => {
+  const identity = { clientId: "oaiapp_abc", subject: "user-1", idToken: "id.token.1" };
+
+  it("holds who the account is and its ID token, and nothing that gives access", () => {
+    const secret = serializeRetainedIdentity({ ...credentials, ...identity });
+
+    expect(JSON.parse(secret)).toEqual({ version: 1, ...identity });
+    expect(parseRetainedIdentity(secret)).toEqual(identity);
+    // It is not a sign-in: whoever needs tokens finds none.
+    expect(parseCredentials(secret)).toBeNull();
+  });
+
+  it("is read from a full token set too", () => {
+    expect(parseRetainedIdentity(serializeCredentials(credentials))).toEqual(identity);
+  });
+
+  it("is nothing without an ID token, or from a damaged secret", () => {
+    expect(parseRetainedIdentity(serializeCredentials({ ...credentials, idToken: null }))).toBeNull();
+    expect(parseRetainedIdentity(JSON.stringify({ clientId: "c", idToken: "i" }))).toBeNull();
+    expect(parseRetainedIdentity(null)).toBeNull();
+    expect(parseRetainedIdentity("")).toBeNull();
+    expect(parseRetainedIdentity("not json")).toBeNull();
+    expect(parseRetainedIdentity("[]")).toBeNull();
+  });
+});
+
+describe("the moment before which a refresh is not expected", () => {
+  it("is kept with the tokens when there is one", () => {
+    const withMoment = { ...credentials, earliestRefreshAt: 1500 };
+
+    expect(parseCredentials(serializeCredentials(withMoment))).toEqual(withMoment);
+    expect(parseCredentials(JSON.stringify({ ...credentials, earliestRefreshAt: "soon" }))).toEqual(credentials);
+  });
+});
+
+describe("isChatGptConnected", () => {
+  const registration = { clientId: "oaiapp_abc", subject: "user-1", issuer: "https://auth.openai.com", email: null, name: null };
+  const meta = (extra: Record<string, unknown> = {}) => withRegistration({}, { ...registration, ...extra });
+
+  it("takes a registration and a secret", () => {
+    expect(isChatGptConnected({ hasSecret: true, meta: meta() })).toBe(true);
+    expect(isChatGptConnected({ hasSecret: false, meta: meta() })).toBe(false);
+    expect(isChatGptConnected({ hasSecret: true, meta: {} })).toBe(false);
+    expect(isChatGptConnected(null)).toBe(false);
+  });
+
+  it("does not take the secret left by a session that ended for a sign-in", () => {
+    expect(isChatGptConnected({ hasSecret: true, meta: meta({ signedOut: true }) })).toBe(false);
   });
 });
 

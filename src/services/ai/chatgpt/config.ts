@@ -118,12 +118,15 @@ export interface ChatGptEnv {
   transport: ChatGptTransport;
   /** Milliseconds since the epoch. */
   now: () => number;
+  /** Resolves after the given milliseconds: the pause before something is tried again. */
+  wait: (ms: number) => Promise<void>;
 }
 
 export const defaultChatGptEnv: ChatGptEnv = {
   endpoints: CHATGPT_ENDPOINTS,
   transport: tauriTransport,
   now: () => Date.now(),
+  wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
 /** The app's own environment with the given parts replaced. */

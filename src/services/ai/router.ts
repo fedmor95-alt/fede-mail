@@ -42,8 +42,8 @@ export interface AiLineStepStatus {
   model: string;
   /** Why the step cannot be used at all, or null. */
   problem: AiErrorCode | null;
-  /** Set while the account is being left alone after a failure. */
-  cooldown: { code: AiErrorCode; until: number } | null;
+  /** Set while the account is being left alone after a failure; `message` is the sentence that failure came with. */
+  cooldown: { code: AiErrorCode; until: number; message?: string } | null;
 }
 
 /** Characters of input a step is given when its account does not say otherwise. */
@@ -68,7 +68,7 @@ const COOLDOWN_MS: Partial<Record<AiErrorCode, number>> = {
   TIMEOUT: 30_000,
 };
 
-const cooldowns = new Map<string, { code: AiErrorCode; until: number }>();
+const cooldowns = new Map<string, { code: AiErrorCode; until: number; message?: string }>();
 const cooldownListeners = new Set<() => void>();
 
 function cooldownsChanged(): void {
@@ -351,7 +351,7 @@ async function runLine<T>(
         error = err;
         const pause = COOLDOWN_MS[error.code];
         if (pause) {
-          cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause });
+          cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause, message: error.message });
           cooldownsChanged();
         }
       }

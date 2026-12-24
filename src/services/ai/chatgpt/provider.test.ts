@@ -1,6 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AiError } from "../errors";
+import { CHATGPT_PLAN_PAUSE_MS, getChatGptPlanPause, resetChatGptPlanPauses } from "./pause";
 import { buildResponsesBody, chatGptError, createChatGptProvider } from "./provider";
+
+beforeEach(() => resetChatGptPlanPauses());
 
 const request = {
   system: "Sei un assistente per la posta.",
@@ -58,7 +61,11 @@ interface Call {
   init: RequestInit;
 }
 
-function setup(answers: (Response | (() => Response | Promise<Response>))[], tokens: string[] = ["token-1"]) {
+function setup(
+  answers: (Response | (() => Response | Promise<Response>))[],
+  tokens: string[] = ["token-1"],
+  now?: () => number,
+) {
   const calls: Call[] = [];
   const fetch = vi.fn(async (url: string, init: RequestInit = {}) => {
     calls.push({ url, init });
@@ -77,6 +84,7 @@ function setup(answers: (Response | (() => Response | Promise<Response>))[], tok
     apiBaseUrl: "https://api.test/v1/",
     fetch,
     getAccessToken,
+    now,
   });
   return { provider, calls, tokenRequests };
 }
@@ -180,6 +188,26 @@ describe("the stream", () => {
     const { provider } = setup([new Response(body, { status: 200 })]);
 
     expect(await provider.generate(request)).toBe("Perché no");
+  });
+
+  it("reads lines that end with a carriage return alone", async () => {
+    const whole = (delta("Solo") + delta(" CR") + completed()).replace(/\n/g, "\r");
+    const half = Math.floor(whole.length / 2);
+
+    expect(await setup([stream([whole])]).provider.generate(request)).toBe("Solo CR");
+    expect(await setup([stream([whole.slice(0, half), whole.slice(half)])]).provider.generate(request)).toBe("Solo CR");
+  });
+
+  it("does not read a line ending cut between its two bytes as an empty line", async () => {
+    // The CR that ends a chunk waits for the LF that may open the next one. Taken alone it would end the
+    // line, and that LF would then read as a blank line: the event would close with half of its data.
+    const twoLines = 'data: {"type":"response.output_text.delta",\r\ndata: "delta":"Intero"}\r\n\r\n';
+    const cut = twoLines.indexOf("\r\n") + 1;
+    const { provider } = setup([
+      stream([twoLines.slice(0, cut), twoLines.slice(cut), completed().replace(/\n/g, "\r\n")]),
+    ]);
+
+    expect(await provider.generate(request)).toBe("Intero");
   });
 
   it("ignores comments, unknown events and lines that are not JSON", async () => {
@@ -478,8 +506,18 @@ describe("listModels", () => {
     expect((calls[0]!.init.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
   });
 
-  it("gives an empty list for an answer in another shape", async () => {
-    expect(await setup([json(200, { object: "list", data: [{ id: "gpt-4o" }] })]).provider.listModels()).toEqual([]);
+  it("reads the API's usual list too, should the catalogue come in that shape", async () => {
+    const usual = { object: "list", data: [{ id: "gpt-4o", object: "model" }, { object: "model" }, "x", { id: "gpt-5" }] };
+
+    expect(await setup([json(200, usual)]).provider.listModels()).toEqual([
+      { id: "gpt-4o", label: "gpt-4o" },
+      { id: "gpt-5", label: "gpt-5" },
+    ]);
+  });
+
+  it("gives an empty list for an answer in a shape it does not know", async () => {
+    expect(await setup([json(200, { object: "list", items: [{ id: "gpt-4o" }] })]).provider.listModels()).toEqual([]);
+    expect(await setup([json(200, ["gpt-4o"])]).provider.listModels()).toEqual([]);
   });
 
   it("maps a refusal like any other call", async () => {
@@ -491,10 +529,20 @@ describe("listModels", () => {
 
 describe("check", () => {
   it("passes when the models can be listed, without spending anything", async () => {
-    const { provider, calls } = setup([json(200, { models: [] })]);
+    const { provider, calls } = setup([json(200, { models: [{ slug: "gpt-big", visibility: "list" }] })]);
 
     expect(await provider.check()).toEqual({ ok: true });
     expect(calls.map((c) => c.url)).toEqual(["https://api.test/v1/models"]);
+  });
+
+  it("does not say it works when the account lists no model to choose", async () => {
+    for (const body of [{ models: [] }, { models: [{ slug: "gpt-hidden", visibility: "hide" }] }, { unknown: true }]) {
+      const result = await setup([json(200, body)]).provider.check();
+
+      expect(result.ok).toBe(false);
+      expect(result.ok === false && result.error.code).toBe("MODEL_NOT_FOUND");
+      expect(result.ok === false && result.error.message).toBe("ChatGPT non elenca nessun modello per questo account.");
+    }
   });
 
   it("answers with the reason when they cannot", async () => {
@@ -504,6 +552,103 @@ describe("check", () => {
 
     expect(result.ok).toBe(false);
     expect(result.ok === false && result.error.code).toBe("AUTH_ERROR");
+  });
+});
+
+describe("a plan that cannot be used for now", () => {
+  const limit = () =>
+    json(429, { error: { code: "subscription_sharing_usage_limit_exceeded", message: "Usage limit reached" } });
+  const answer = () => stream([delta("Fatto"), completed()]);
+
+  it("sends nothing more after the usage limit, until the pause is over", async () => {
+    const clock = { t: 1_000_000 };
+    const { provider, calls } = setup([limit(), answer()], ["token-1"], () => clock.t);
+
+    const first = await failure(provider.generate(request));
+    expect(first.code).toBe("QUOTA_EXCEEDED");
+    expect(calls).toHaveLength(1);
+
+    // Every later request gets the same error, and no mail text leaves the computer.
+    for (let i = 0; i < 3; i++) {
+      clock.t += 60_000;
+      const again = await failure(provider.generate(request));
+      expect(again.code).toBe("QUOTA_EXCEEDED");
+      expect(again.message).toBe(first.message);
+    }
+    expect(calls).toHaveLength(1);
+
+    // After the pause one request goes out to see how things are; its answer lifts the pause.
+    clock.t = 1_000_000 + CHATGPT_PLAN_PAUSE_MS;
+    expect(await provider.generate(request)).toBe("Fatto");
+    expect(calls).toHaveLength(2);
+    expect(getChatGptPlanPause("acc-1", clock.t)).toBeNull();
+  });
+
+  it.each([
+    ["an account that may not use the plan", 403, { error: { code: "subscription_sharing_user_not_eligible" } }, "AUTH_ERROR"],
+    ["a sign-in without the plan permission", 403, { error: { code: "chatpass_v2_scope_not_authorized" } }, "AUTH_ERROR"],
+    ["a refusal for region or policy", 403, { detail: "Country, region, or territory not supported" }, "AUTH_ERROR"],
+  ])("holds back after %s", async (_name, status, body, code) => {
+    const { provider, calls } = setup([json(status, body), answer()]);
+
+    const first = await failure(provider.generate(request));
+    const second = await failure(provider.generate(request));
+
+    expect(first.code).toBe(code);
+    expect(second.code).toBe(code);
+    expect(second.message).toBe(first.message);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("holds back when the limit arrives inside the stream", async () => {
+    const { provider, calls } = setup([
+      stream([
+        delta("Ini"),
+        event({ type: "response.failed", response: { error: { code: "subscription_sharing_usage_limit_exceeded" } } }),
+      ]),
+      answer(),
+    ]);
+
+    expect((await failure(provider.generate(request))).code).toBe("QUOTA_EXCEEDED");
+    expect((await failure(provider.generate(request))).code).toBe("QUOTA_EXCEEDED");
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["a service that is down", 503, { error: { message: "down" } }],
+    ["too many requests in a short time", 429, { error: { code: "rate_limit_exceeded" } }],
+    ["usage that cannot be checked right now", 503, { error: { code: "subscription_sharing_usage_unavailable" } }],
+    ["a model the plan does not offer", 400, { error: { code: "subscription_sharing_unsupported_capability", param: "model" } }],
+  ])("does not hold back after %s", async (_name, status, body) => {
+    const { provider, calls } = setup([json(status, body), answer()]);
+
+    await failure(provider.generate(request));
+
+    expect(await provider.generate(request)).toBe("Fatto");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("holds back only the account that got the answer", async () => {
+    const calls: string[] = [];
+    const make = (accountId: string, answers: Response[]) =>
+      createChatGptProvider({
+        accountId,
+        model: "gpt-test",
+        apiBaseUrl: "https://api.test/v1",
+        fetch: async () => {
+          calls.push(accountId);
+          return answers.shift()!;
+        },
+        getAccessToken: async () => "token",
+      });
+    const limited = make("acc-limited", [limit()]);
+    const other = make("acc-other", [answer()]);
+
+    await failure(limited.generate(request));
+
+    expect(await other.generate(request)).toBe("Fatto");
+    await failure(limited.generate(request));
+    expect(calls).toEqual(["acc-limited", "acc-other"]);
   });
 });
 

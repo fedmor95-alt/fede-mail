@@ -1,10 +1,12 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiAccount } from "../types";
 
-const { settings, accounts, updates } = vi.hoisted(() => ({
+const { settings, accounts, updates, saves } = vi.hoisted(() => ({
   settings: new Map<string, string>(),
   accounts: new Map<string, import("../types").AiAccount>(),
   updates: [] as { id: string; changes: Record<string, unknown>; quiet: boolean }[],
+  /** How many of the next writes to an account fail, as a locked database would make them. */
+  saves: { failing: 0 },
 }));
 
 vi.mock("@/services/db/settings", () => ({
@@ -37,6 +39,10 @@ vi.mock("@/services/db/aiAccounts", () => ({
     return account;
   }),
   updateAiAccount: vi.fn(async (id: string, changes: Record<string, unknown>, opts: { quiet?: boolean } = {}) => {
+    if (saves.failing > 0) {
+      saves.failing--;
+      throw new Error("database is locked");
+    }
     updates.push({ id, changes, quiet: opts.quiet === true });
     const found = accounts.get(id);
     if (found) accounts.set(id, { ...found, ...changes } as AiAccount);
@@ -62,12 +68,23 @@ import {
   signOutChatGpt,
 } from "./auth";
 import { CHATGPT_ENDPOINTS } from "./config";
-import { parseCredentials, readRegistration, serializeCredentials, type ChatGptCredentials } from "./credentials";
+import {
+  parseCredentials,
+  parseRetainedIdentity,
+  readRegistration,
+  serializeCredentials,
+  type ChatGptCredentials,
+} from "./credentials";
+import { getChatGptPlanPause, pauseChatGptPlan, resetChatGptPlanPauses } from "./pause";
 
 const PLAN_SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 
 let signer: TestSigner;
 let fake: FakeChatGpt;
+/** The pauses the code asked for; none of them is really waited. */
+let waited: number[] = [];
+/** Something to happen during those pauses (another window at work, say). */
+let whileWaiting: () => void = () => {};
 
 beforeAll(async () => {
   signer = await createTestSigner();
@@ -77,11 +94,23 @@ beforeEach(() => {
   settings.clear();
   accounts.clear();
   updates.length = 0;
+  saves.failing = 0;
+  waited = [];
+  whileWaiting = () => {};
   resetChatGptAuthState();
+  resetChatGptPlanPauses();
   fake = new FakeChatGpt(signer);
 });
 
-const env = () => ({ endpoints: TEST_ENDPOINTS, transport: fake, now: fake.now });
+const env = () => ({
+  endpoints: TEST_ENDPOINTS,
+  transport: fake,
+  now: fake.now,
+  wait: async (ms: number) => {
+    waited.push(ms);
+    whileWaiting();
+  },
+});
 const signIn = (options: Parameters<typeof signInWithChatGpt>[0] = {}) => signInWithChatGpt({ ...options, env: env() });
 
 async function failure(run: Promise<unknown>): Promise<ChatGptSignInError> {
@@ -305,7 +334,15 @@ describe("token endpoint answers", () => {
         scope: "x y",
         earliest_refresh_at: 1,
       }),
-    ).toEqual({ accessToken: "a", refreshToken: "r", idToken: "i", tokenType: "Bearer", expiresIn: 1800, scope: "x y" });
+    ).toEqual({
+      accessToken: "a",
+      refreshToken: "r",
+      idToken: "i",
+      tokenType: "Bearer",
+      expiresIn: 1800,
+      scope: "x y",
+      earliestRefreshAt: 1000,
+    });
     expect(readTokenResponse({ access_token: "a" })).toEqual({
       accessToken: "a",
       refreshToken: null,
@@ -313,7 +350,18 @@ describe("token endpoint answers", () => {
       tokenType: "Bearer",
       expiresIn: 3600,
       scope: null,
+      earliestRefreshAt: null,
     });
+  });
+
+  it("reads the moment before which a refresh is not expected, however it is written", () => {
+    const at = (value: unknown) => readTokenResponse({ access_token: "a", earliest_refresh_at: value })?.earliestRefreshAt;
+
+    expect(at(1_800_000_300)).toBe(1_800_000_300_000);
+    expect(at(1_800_000_300_000)).toBe(1_800_000_300_000);
+    expect(at("1800000300")).toBe(1_800_000_300_000);
+    expect(at("2027-01-15T08:05:00Z")).toBe(Date.parse("2027-01-15T08:05:00Z"));
+    for (const nothing of [undefined, null, "", "soon", 0, -5, Number.NaN, {}, true]) expect(at(nothing)).toBeNull();
   });
 
   it("gives null when there is no access token", () => {
@@ -845,6 +893,7 @@ describe("getChatGptAccessToken", () => {
   it.each(["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"])(
     "removes the tokens and asks to sign in again on %s",
     async (code) => {
+      const before = credentialsOf("acc-1");
       fake.time += 3600_000;
       fake.tokenOverride = () => ({ status: 400, body: { error: code } });
 
@@ -852,13 +901,79 @@ describe("getChatGptAccessToken", () => {
 
       expect(error.code).toBe("AUTH_ERROR");
       expect(error.message).toBe("L'accesso a ChatGPT è scaduto. Apri le impostazioni e accedi di nuovo.");
-      expect(accounts.get("acc-1")!.secret).toBeNull();
-      // The registration stays, so the next sign-in reuses the client id.
-      expect(readRegistration(accounts.get("acc-1")!.meta)?.clientId).toBe("oaiapp_test_client");
+      // No token is left: only who the account is, with the ID token of its sign-in.
+      const secret = accounts.get("acc-1")!.secret!;
+      expect(parseCredentials(secret)).toBeNull();
+      expect(JSON.parse(secret)).toEqual({
+        version: 1,
+        clientId: "oaiapp_test_client",
+        subject: "user-123",
+        idToken: before.idToken,
+      });
+      // The registration stays, so the next sign-in reuses the client id; it says the session is over.
+      expect(readRegistration(accounts.get("acc-1")!.meta)).toMatchObject({
+        clientId: "oaiapp_test_client",
+        signedOut: true,
+      });
       // Losing the sign-in is a change the rest of the app must hear about.
-      expect(updates.at(-1)).toMatchObject({ changes: { secret: null }, quiet: false });
+      expect(updates.at(-1)).toMatchObject({ changes: { secret }, quiet: false });
+      // From here on the account counts as one without a sign-in.
+      expect((await aiFailure(token())).message).toBe(
+        "Questo account non ha un accesso a ChatGPT. Apri le impostazioni e premi «Continua con ChatGPT».",
+      );
+      expect(fake.tokenRequests("refresh_token")).toHaveLength(1);
     },
   );
+
+  it("names the account to the next sign-in with the ID token of the session that ended", async () => {
+    const before = credentialsOf("acc-1");
+    fake.time += 3600_000;
+    fake.tokenOverride = () => ({ status: 400, body: { error: "refresh_token_expired" } });
+    await aiFailure(token());
+    fake.tokenOverride = () => undefined;
+
+    const result = await signIn({ accountId: "acc-1" });
+
+    expect(result).toMatchObject({ accountId: "acc-1", created: false });
+    const url = fake.authorizeUrls.at(-1)!;
+    expect(url.searchParams.get("id_token_hint")).toBe(before.idToken);
+    expect(url.searchParams.get("login_hint")).toBe("fede@example.com");
+    expect(url.searchParams.get("client_id")).toBe("oaiapp_test_client");
+    // Signed in again: tokens, and no note of an ended session.
+    expect(credentialsOf("acc-1").refreshToken).toBe(fake.currentRefreshToken);
+    expect(readRegistration(accounts.get("acc-1")!.meta)?.signedOut).toBeUndefined();
+  });
+
+  it("does not give as a hint an ID token kept for somebody else", async () => {
+    fake.time += 3600_000;
+    fake.tokenOverride = () => ({ status: 400, body: { error: "refresh_token_expired" } });
+    await aiFailure(token());
+    fake.tokenOverride = () => undefined;
+    const account = accounts.get("acc-1")!;
+    accounts.set("acc-1", {
+      ...account,
+      secret: JSON.stringify({ ...JSON.parse(account.secret!), subject: "someone-else" }),
+    });
+
+    await signIn({ accountId: "acc-1" });
+
+    expect(fake.authorizeUrls.at(-1)!.searchParams.has("id_token_hint")).toBe(false);
+  });
+
+  it("removes what was kept of an ended session when the user disconnects", async () => {
+    fake.time += 3600_000;
+    fake.tokenOverride = () => ({ status: 400, body: { error: "refresh_token_expired" } });
+    await aiFailure(token());
+    const forms = fake.forms.length;
+
+    expect(await signOutChatGpt("acc-1", { env: env() })).toEqual({ revoked: true });
+
+    expect(accounts.get("acc-1")!.secret).toBeNull();
+    expect(readRegistration(accounts.get("acc-1")!.meta)).toMatchObject({ clientId: "oaiapp_test_client" });
+    expect(readRegistration(accounts.get("acc-1")!.meta)?.signedOut).toBeUndefined();
+    // There was nothing left to revoke.
+    expect(fake.forms.length).toBe(forms);
+  });
 
   it("drops the registration too when the client itself is no longer known", async () => {
     fake.time += 3600_000;
@@ -916,7 +1031,203 @@ describe("getChatGptAccessToken", () => {
 
     const error = await aiFailure(token());
     expect(error.code).toBe("AUTH_ERROR");
-    expect(accounts.get("acc-1")!.secret).toBeNull();
+    expect(parseCredentials(accounts.get("acc-1")!.secret)).toBeNull();
+    expect(parseRetainedIdentity(accounts.get("acc-1")!.secret)?.subject).toBe("user-123");
+    expect(readRegistration(accounts.get("acc-1")!.meta)?.signedOut).toBe(true);
+  });
+
+  it("saves the renewed tokens at the second try when the first write fails", async () => {
+    fake.time += 3600_000;
+    saves.failing = 1;
+
+    const renewed = await token();
+
+    expect(renewed).toBe(credentialsOf("acc-1").accessToken);
+    expect(credentialsOf("acc-1").refreshToken).toBe(fake.currentRefreshToken);
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(1);
+    expect(waited).toEqual([150]);
+  });
+
+  it("keeps the renewed tokens when they cannot be saved, and never sends the spent refresh token again", async () => {
+    const spent = credentialsOf("acc-1").refreshToken;
+    const before = accounts.get("acc-1")!.secret;
+    fake.time += 3600_000;
+    saves.failing = Number.POSITIVE_INFINITY;
+
+    const error = await aiFailure(token());
+
+    // Not handed out: a token is used only once its pair is safely saved.
+    expect(error.code).toBe("NETWORK_ERROR");
+    expect(error.message).toBe(
+      "Non sono riuscito a salvare su questo computer il rinnovo dell'accesso a ChatGPT. Riprova tra poco.",
+    );
+    expect(waited).toEqual([150, 600]);
+    expect(accounts.get("acc-1")!.secret).toBe(before);
+
+    // Still failing: the save is tried again, the token endpoint is not asked again.
+    expect((await aiFailure(token())).code).toBe("NETWORK_ERROR");
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(1);
+
+    // The database answers again: the pair kept meanwhile is saved and used.
+    saves.failing = 0;
+    const renewed = await token();
+
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(1);
+    expect(fake.tokenRequests("refresh_token")[0]!.refresh_token).toBe(spent);
+    expect(credentialsOf("acc-1").refreshToken).toBe(fake.currentRefreshToken);
+    expect(renewed).toBe(credentialsOf("acc-1").accessToken);
+    expect(readRegistration(accounts.get("acc-1")!.meta)?.signedOut).toBeUndefined();
+
+    // And the session goes on from there as usual.
+    fake.time += 3600_000;
+    expect(await token()).toBe(credentialsOf("acc-1").accessToken);
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(2);
+  });
+
+  it("drops the tokens it could not save once the account holds a newer sign-in", async () => {
+    fake.time += 3600_000;
+    saves.failing = Number.POSITIVE_INFINITY;
+    await aiFailure(token());
+    saves.failing = 0;
+
+    // The user signed in again meanwhile (from another window, say).
+    await signIn({ accountId: "acc-1" });
+    const signedIn = credentialsOf("acc-1");
+    fake.time += 3600_000;
+
+    await token();
+
+    const refreshes = fake.tokenRequests("refresh_token");
+    expect(refreshes).toHaveLength(2);
+    expect(refreshes[1]!.refresh_token).toBe(signedIn.refreshToken);
+  });
+
+  it("does not renew before the moment the token endpoint named, while the token still works", async () => {
+    const saved = credentialsOf("acc-1");
+    const store = (earliestRefreshAt: number | undefined) =>
+      accounts.set("acc-1", {
+        ...accounts.get("acc-1")!,
+        secret: serializeCredentials({ ...saved, earliestRefreshAt }),
+      });
+
+    // One minute from the end, and a refresh is not expected for another thirty seconds.
+    fake.time = saved.expiresAt - 60_000;
+    store(fake.time + 30_000);
+    expect(await token()).toBe(saved.accessToken);
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(0);
+
+    // A token the API refused is renewed all the same.
+    expect(await token({ rejected: saved.accessToken })).not.toBe(saved.accessToken);
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(1);
+  });
+
+  it("renews near the end as before once that moment has passed, and keeps the new one it is given", async () => {
+    const saved = credentialsOf("acc-1");
+    fake.time = saved.expiresAt - 60_000;
+    accounts.set("acc-1", {
+      ...accounts.get("acc-1")!,
+      secret: serializeCredentials({ ...saved, earliestRefreshAt: fake.time - 1 }),
+    });
+
+    expect(await token()).not.toBe(saved.accessToken);
+    expect(fake.tokenRequests("refresh_token")).toHaveLength(1);
+    // The fake names a moment five minutes after each answer.
+    expect(credentialsOf("acc-1").earliestRefreshAt).toBe((Math.floor(fake.time / 1000) + 300) * 1000);
+  });
+
+  it("does not use an expired token because a refresh was not expected yet", async () => {
+    const saved = credentialsOf("acc-1");
+    fake.time = saved.expiresAt + 1;
+    accounts.set("acc-1", {
+      ...accounts.get("acc-1")!,
+      secret: serializeCredentials({ ...saved, earliestRefreshAt: fake.time + 60_000 }),
+    });
+
+    expect(await token()).not.toBe(saved.accessToken);
+  });
+
+  it("ends the session when a renewal comes back without the plan permission", async () => {
+    const before = credentialsOf("acc-1");
+    fake.time += 3600_000;
+    fake.grantedScope = "openid profile email offline_access";
+
+    const error = await aiFailure(token());
+
+    expect(error.code).toBe("AUTH_ERROR");
+    expect(error.message).toBe(
+      "Questo accesso non ha più il permesso di usare il piano ChatGPT. Apri le impostazioni e accedi di nuovo.",
+    );
+    // The tokens that came back are of no use here: revoked and not kept.
+    expect(fake.revoked).toEqual([fake.currentRefreshToken]);
+    expect(parseCredentials(accounts.get("acc-1")!.secret)).toBeNull();
+    expect(parseRetainedIdentity(accounts.get("acc-1")!.secret)?.idToken).toBe(before.idToken);
+    expect(readRegistration(accounts.get("acc-1")!.meta)).toMatchObject({ signedOut: true, needsConsent: true });
+
+    // The next sign-in asks for the permission again.
+    fake.grantedScope = PLAN_SCOPES;
+    await signIn({ accountId: "acc-1" });
+    expect(fake.authorizeUrls.at(-1)!.searchParams.get("prompt")).toBe("consent");
+    expect(readRegistration(accounts.get("acc-1")!.meta)?.needsConsent).toBeUndefined();
+  });
+
+  it("keeps the session when a renewal does not say what was granted", async () => {
+    fake.time += 3600_000;
+    fake.grantedScope = null;
+
+    expect(await token()).toBe(credentialsOf("acc-1").accessToken);
+    expect(credentialsOf("acc-1").scopes).toContain("chatgpt.tokens.use.direct");
+  });
+
+  it("waits a moment for the tokens another window is saving, where the windows share no lock", async () => {
+    fake.time += 3600_000;
+    const old = credentialsOf("acc-1");
+    let theirs: string | null = null;
+    // The other window's refresh went first; its save lands a moment after this window's refusal.
+    fake.tokenOverride = async (fields) => {
+      fake.tokenOverride = () => undefined;
+      const body = (await fake.postForm(TEST_ENDPOINTS.tokenUrl, fields)).body as Record<string, string>;
+      theirs = serializeCredentials({
+        ...old,
+        accessToken: body.access_token!,
+        refreshToken: body.refresh_token!,
+        expiresAt: fake.time + 3600_000,
+      });
+      return { status: 400, body: { error: { code: "refresh_token_reused" } } };
+    };
+    whileWaiting = () => {
+      if (waited.length === 2) accounts.set("acc-1", { ...accounts.get("acc-1")!, secret: theirs });
+    };
+
+    expect(await token()).toBe(parseCredentials(theirs)!.accessToken);
+    expect(waited).toEqual([150, 450]);
+    expect(accounts.get("acc-1")!.secret).toBe(theirs);
+  });
+
+  it("does not wait where the windows share the lock: nobody else can be half way through", async () => {
+    const request = vi.fn(async (_name: string, work: () => Promise<unknown>) => work());
+    vi.stubGlobal("navigator", { locks: { request } });
+    try {
+      fake.time += 3600_000;
+      fake.tokenOverride = () => ({ status: 400, body: { error: "refresh_token_reused" } });
+
+      expect((await aiFailure(token())).code).toBe("AUTH_ERROR");
+
+      expect(waited).toEqual([]);
+      expect(request).toHaveBeenCalledWith("velo-chatgpt-session-acc-1", expect.any(Function));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("lifts the pause of a used-up plan when the session ends or begins again", async () => {
+    const cause = { reason: "usage_limit" as const, code: "QUOTA_EXCEEDED" as const, message: "Limite." };
+    pauseChatGptPlan("acc-1", cause);
+    await signIn({ accountId: "acc-1" });
+    expect(getChatGptPlanPause("acc-1")).toBeNull();
+
+    pauseChatGptPlan("acc-1", cause);
+    await signOutChatGpt("acc-1", { env: env() });
+    expect(getChatGptPlanPause("acc-1")).toBeNull();
   });
 
   it("does not read another kind of account as a ChatGPT one", async () => {

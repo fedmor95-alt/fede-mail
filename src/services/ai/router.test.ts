@@ -42,7 +42,7 @@ import {
   runAi,
   runAiJson,
 } from "./router";
-import { AiError, type AiErrorCode } from "./errors";
+import { AiError, aiErrorMessageForCode, type AiErrorCode } from "./errors";
 import { notifyAiConfigChanged } from "./configEvents";
 import { resetAiStatusStore, useAiStatusStore } from "@/stores/aiStatusStore";
 import type { AiAccount, AiAccountKind, AiRequest } from "./types";
@@ -448,6 +448,27 @@ describe("router", () => {
       expect(second.servedBy.accountId).toBe("b");
       expect(second.attempts).toEqual([]);
       expect((await getLineStatus())[0]?.cooldown?.code).toBe("AUTH_ERROR");
+    });
+
+    it("keeps the sentence the failure came with, to say why the account is left alone", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(async () => {
+        throw new AiError("AUTH_ERROR", "Il tuo account non può usare il piano da altre app.");
+      });
+      const b = addAccount("b");
+      b.mockImplementationOnce(failing("RATE_LIMITED"));
+      addAccount("c");
+      setLine("interactive", "a", "b", "c");
+
+      await runAi(ask, hello);
+
+      const [first, second] = await getLineStatus();
+      expect(first?.cooldown).toMatchObject({
+        code: "AUTH_ERROR",
+        message: "Il tuo account non può usare il piano da altre app.",
+      });
+      // A failure with no words of its own carries the sentence of its code.
+      expect(second?.cooldown).toMatchObject({ code: "RATE_LIMITED", message: aiErrorMessageForCode("RATE_LIMITED") });
     });
 
     it.each<[AiErrorCode, number]>([

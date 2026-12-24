@@ -1,4 +1,4 @@
-import type { AiAccount, AiAccountMeta } from "../types";
+import type { AiAccount, AiAccountInfo, AiAccountMeta } from "../types";
 
 /**
  * What is kept, encrypted, in the `secret` of a `chatgpt` account: the tokens
@@ -22,6 +22,23 @@ export interface ChatGptCredentials {
   expiresAt: number;
   /** When this token set was received, in milliseconds since the epoch. */
   savedAt: number;
+  /**
+   * Before this moment (milliseconds since the epoch) the token endpoint does
+   * not expect a refresh, when its answer said so (`earliest_refresh_at`).
+   */
+  earliestRefreshAt?: number;
+}
+
+/**
+ * What stays in the `secret` when a session ended by itself (the refresh
+ * token expired or was revoked elsewhere): who the account is, with the ID
+ * token of its last sign-in, to tell OpenAI which account the next sign-in
+ * is for. It holds nothing that gives access to anything.
+ */
+export interface ChatGptRetainedIdentity {
+  clientId: string;
+  subject: string;
+  idToken: string;
 }
 
 /**
@@ -40,6 +57,11 @@ export interface ChatGptRegistration {
   welcomed?: boolean;
   /** The last sign-in came back without the plan permission: ask for consent again. */
   needsConsent?: boolean;
+  /**
+   * The session ended by itself: the secret holds no token any more, only
+   * the retained identity (see ChatGptRetainedIdentity). Removed by the next sign-in.
+   */
+  signedOut?: boolean;
 }
 
 function text(value: unknown): string | null {
@@ -75,7 +97,41 @@ export function parseCredentials(secret: string | null | undefined): ChatGptCred
     scopes: Array.isArray(value.scopes) ? value.scopes.filter((s): s is string => typeof s === "string") : [],
     expiresAt,
     savedAt: typeof value.savedAt === "number" && Number.isFinite(value.savedAt) ? value.savedAt : 0,
+    ...(typeof value.earliestRefreshAt === "number" && Number.isFinite(value.earliestRefreshAt)
+      ? { earliestRefreshAt: value.earliestRefreshAt }
+      : {}),
   };
+}
+
+/**
+ * Who a stored secret belongs to and the ID token of its last sign-in: read
+ * from a token set, or from what was kept of one when its session ended.
+ * Null when there is no ID token to give as a hint.
+ */
+export function parseRetainedIdentity(secret: string | null | undefined): ChatGptRetainedIdentity | null {
+  if (!secret) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(secret);
+  } catch {
+    return null;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const clientId = text(value.clientId);
+  const subject = text(value.subject);
+  const idToken = text(value.idToken);
+  return clientId && subject && idToken ? { clientId, subject, idToken } : null;
+}
+
+/** The secret of an account whose session ended: no access token, no refresh token. */
+export function serializeRetainedIdentity(identity: ChatGptRetainedIdentity): string {
+  return JSON.stringify({
+    version: 1,
+    clientId: identity.clientId,
+    subject: identity.subject,
+    idToken: identity.idToken,
+  });
 }
 
 export function serializeCredentials(credentials: ChatGptCredentials): string {
@@ -98,6 +154,7 @@ export function readRegistration(meta: AiAccountMeta | null | undefined): ChatGp
     name: text(value.name),
     ...(value.welcomed === true ? { welcomed: true } : {}),
     ...(value.needsConsent === true ? { needsConsent: true } : {}),
+    ...(value.signedOut === true ? { signedOut: true } : {}),
   };
 }
 
@@ -116,4 +173,15 @@ export function withRegistration(meta: AiAccountMeta, registration: ChatGptRegis
 export function chatGptCredentialMark(account: Pick<AiAccount, "secret">): string | null {
   const credentials = parseCredentials(account.secret);
   return credentials ? `${credentials.clientId}\u0000${credentials.subject}` : null;
+}
+
+/**
+ * Whether the account holds a sign-in it can work with, told without its
+ * secret (the settings page never has it): a completed registration, a
+ * secret, and no note that the session ended.
+ */
+export function isChatGptConnected(account: Pick<AiAccountInfo, "hasSecret" | "meta"> | null | undefined): boolean {
+  if (!account?.hasSecret) return false;
+  const registration = readRegistration(account.meta);
+  return registration !== null && !registration.signedOut;
 }

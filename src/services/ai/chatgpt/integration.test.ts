@@ -9,6 +9,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AiError } from "../errors";
 import type { AiAccount } from "../types";
 
 const { settings, accounts } = vi.hoisted(() => ({
@@ -24,6 +25,12 @@ vi.mock("@/services/db/settings", () => ({
   deleteSetting: vi.fn(async (key: string) => {
     settings.delete(key);
   }),
+  bumpDayCounter: vi.fn(async (key: string, day: string) => {
+    const [savedDay, count] = (settings.get(key) ?? "").split(":");
+    settings.set(key, `${day}:${savedDay === day ? Number(count) + 1 : 1}`);
+  }),
+  readDayCounter: (raw: string | null, day: string) =>
+    raw?.startsWith(`${day}:`) ? Number(raw.slice(day.length + 1)) || 0 : 0,
 }));
 
 vi.mock("@/services/db/aiAccounts", () => ({
@@ -58,12 +65,13 @@ import { registerAiProvider } from "../providers/registry";
 import { resetAiRouterState, runAi } from "../router";
 import { getChatGptAccessToken, resetChatGptAuthState, signInWithChatGpt, signOutChatGpt } from "./auth";
 import type { ChatGptEnv, ChatGptTransport, FormResponse } from "./config";
-import { chatGptCredentialMark, parseCredentials } from "./credentials";
+import { chatGptCredentialMark, parseCredentials, parseRetainedIdentity, readRegistration } from "./credentials";
+import { CHATGPT_PLAN_PAUSE_MS, getChatGptPlanNotice, resetChatGptPlanPauses } from "./pause";
 import { createChatGptProvider } from "./provider";
 
 const clock = { t: 1_800_000_000_000 };
 
-type ResponsesMode = "ok" | "limit" | "limit-mid-stream";
+type ResponsesMode = "ok" | "limit" | "limit-mid-stream" | "not-eligible";
 
 interface ResponsesCall {
   authorization: string | undefined;
@@ -271,6 +279,11 @@ class FakeOpenAi {
           error: { code: "subscription_sharing_usage_limit_exceeded", message: "Usage limit reached" },
         });
       }
+      if (this.mode === "not-eligible") {
+        return this.json(res, 403, {
+          error: { code: "subscription_sharing_user_not_eligible", message: "Not eligible" },
+        });
+      }
 
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       const send = (payload: Record<string, unknown>) =>
@@ -400,6 +413,7 @@ beforeAll(async () => {
         apiBaseUrl: `${openai.url}/v1`,
         fetch: globalThis.fetch,
         getAccessToken: (options) => getChatGptAccessToken(account.id, { ...options, env }),
+        now: () => clock.t,
       }),
     { credentialMark: chatGptCredentialMark },
   );
@@ -441,8 +455,10 @@ beforeEach(() => {
     },
     transport,
     now: () => clock.t,
+    wait: async () => {},
   };
   resetChatGptAuthState();
+  resetChatGptPlanPauses();
   resetAiRouterState();
   resetAiStatusStore();
   clearProviderClients();
@@ -596,7 +612,89 @@ describe("Sign in with ChatGPT over real HTTP", () => {
     expect(openai.responses.map((call) => call.authorization)).toEqual([`Bearer ${stale.accessToken}`]);
     expect(openai.tokenForms).toMatchObject([{ grant_type: "refresh_token", refresh_token: stale.refreshToken }]);
     // The tokens are gone from this computer; the account stays, to sign in again.
-    expect(accounts.get(accountId)!.secret).toBeNull();
+    const left = accounts.get(accountId)!;
+    expect(parseCredentials(left.secret)).toBeNull();
+    expect(left.secret).not.toContain(stale.accessToken);
+    expect(left.secret).not.toContain(stale.refreshToken!);
+    expect(readRegistration(left.meta)?.signedOut).toBe(true);
+
+    // Until then the router does not even try it.
+    const later = await runAi(task, request);
+    expect(later.attempts).toMatchObject([{ accountId, error: "NOT_CONFIGURED" }]);
+    expect(openai.responses).toHaveLength(1);
+    expect(openai.tokenForms).toHaveLength(1);
+
+    // The next sign-in tells OpenAI which account it is for.
+    const again = await signInWithChatGpt({ accountId, env });
+    expect(again).toMatchObject({ accountId, created: false });
+    expect(openai.authorizeRequests.at(-1)!.searchParams.get("id_token_hint")).toBe(
+      parseRetainedIdentity(left.secret)!.idToken,
+    );
+    expect((await runAi(task, request)).servedBy.accountId).toBe(accountId);
+  });
+
+  it("sends nothing more to OpenAI while the plan is used up, with ChatGPT alone on the line", async () => {
+    const accountId = await signIn();
+    useLine([accountId, "gpt-plan"]);
+    settings.set("ai_background_line", JSON.stringify([{ accountId, model: "gpt-plan" }]));
+    openai.mode = "limit";
+
+    // No other step to fall to: the router tries the account at every request.
+    for (let i = 0; i < 5; i++) {
+      const error = (await runAi(task, request).catch((err: unknown) => err)) as AiError;
+      expect(error.code).toBe("QUOTA_EXCEEDED");
+      expect(error.message).toContain("Impostazioni → Utilizzo");
+    }
+    // The automatic jobs too.
+    for (let i = 0; i < 20; i++) {
+      const error = (await runAi({ feature: "list_summaries", tier: "background" }, request).catch(
+        (err: unknown) => err,
+      )) as AiError;
+      expect(error.code).toBe("QUOTA_EXCEEDED");
+    }
+
+    // One request found the limit; no other carried the text of a mail there.
+    expect(openai.responses).toHaveLength(1);
+    // And the user was told once, not twenty-five times.
+    expect(getChatGptPlanNotice()).toMatchObject({ accountId, reason: "usage_limit" });
+
+    // When the pause is over one request goes out to see; the plan is back.
+    openai.mode = "ok";
+    clock.t += CHATGPT_PLAN_PAUSE_MS;
+    expect((await runAi(task, request)).text).toBe("Ciao, Fede");
+    expect(openai.responses).toHaveLength(2);
+    expect(getChatGptPlanNotice()).toBeNull();
+    expect((await runAi(task, request)).text).toBe("Ciao, Fede");
+    expect(openai.responses).toHaveLength(3);
+  });
+
+  it("stops asking too when the account may not use the plan from other apps", async () => {
+    const accountId = await signIn();
+    useLine([accountId, "gpt-plan"]);
+    openai.mode = "not-eligible";
+
+    for (let i = 0; i < 4; i++) {
+      const error = (await runAi(task, request).catch((err: unknown) => err)) as AiError;
+      expect(error.code).toBe("AUTH_ERROR");
+      expect(error.message).toContain("serve un piano Plus o Pro");
+    }
+
+    expect(openai.responses).toHaveLength(1);
+    // The tokens are good: it is not a reason to renew them or to end the session.
+    expect(openai.tokenForms.filter((form) => form.grant_type === "refresh_token")).toHaveLength(0);
+    expect(parseCredentials(accounts.get(accountId)!.secret)).not.toBeNull();
+  });
+
+  it("starts again at once after a new sign-in", async () => {
+    const accountId = await signIn();
+    useLine([accountId, "gpt-plan"]);
+    openai.mode = "limit";
+    await runAi(task, request).catch(() => {});
+    openai.mode = "ok";
+
+    await signInWithChatGpt({ accountId, env });
+
+    expect((await runAi(task, request)).text).toBe("Ciao, Fede");
   });
 
   it("revokes the session on disconnect, after which the router skips the account", async () => {

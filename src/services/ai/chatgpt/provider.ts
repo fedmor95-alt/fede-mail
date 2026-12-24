@@ -3,6 +3,12 @@ import { checkWith, classify } from "../providers/shared";
 import type { AiProviderClient, AiRequest, ModelOption } from "../types";
 import { getChatGptAccessToken } from "./auth";
 import { CHATGPT_ENDPOINTS, tauriTransport, type FetchLike } from "./config";
+import {
+  clearChatGptPlanPause,
+  getChatGptPlanPause,
+  pauseChatGptPlan,
+  type ChatGptPlanPauseReason,
+} from "./pause";
 
 export interface ChatGptProviderOptions {
   accountId: string;
@@ -14,6 +20,8 @@ export interface ChatGptProviderOptions {
   apiBaseUrl?: string;
   /** Defaults to the Tauri HTTP plugin (requests leave from Rust: no CSP, no CORS). */
   fetch?: FetchLike;
+  /** Milliseconds since the epoch; defaults to the computer's clock. */
+  now?: () => number;
 }
 
 const USAGE_LIMIT =
@@ -32,6 +40,7 @@ const UNSUPPORTED = "ChatGPT non accetta questa richiesta con il piano.";
 const MODEL_UNSUPPORTED = "Questo modello non si può usare con il piano ChatGPT. Scegline un altro.";
 const INTERRUPTED = "La risposta di ChatGPT si è interrotta a metà.";
 const INCOMPLETE = "La risposta di ChatGPT è rimasta incompleta.";
+const NO_MODELS = "ChatGPT non elenca nessun modello per questo account.";
 
 /** What a failed request, or a failed stream, said about itself. */
 export interface ChatGptFailure {
@@ -53,53 +62,64 @@ const STREAM_CODES: Record<string, AiErrorCode> = {
 };
 
 /**
- * Turns a failure of the plan-usage route into the error the router acts on.
- * The codes OpenAI documents for this route decide first; then the HTTP
- * status. Every one of them makes the router go on to the next step of the
- * line, and the first three also pause the account for a while.
+ * Reads a failure of the plan-usage route: the error the router acts on,
+ * and whether it is one of the answers after which nothing more should be
+ * sent on the plan for a while. The codes OpenAI documents for this route
+ * decide first; then the HTTP status.
  */
-export function chatGptError(failure: ChatGptFailure): AiError {
+function explain(failure: ChatGptFailure): { error: AiError; pause: ChatGptPlanPauseReason | null } {
   const { status, code, param, message } = failure;
   const detail = [status ? `HTTP ${status}` : "stream", code, param, message].filter(Boolean).join(" · ");
+  const plain = (error: AiError) => ({ error, pause: null });
 
   switch (code) {
     case "subscription_sharing_usage_limit_exceeded":
-      return new AiError("QUOTA_EXCEEDED", USAGE_LIMIT, detail);
+      return { error: new AiError("QUOTA_EXCEEDED", USAGE_LIMIT, detail), pause: "usage_limit" };
     case "subscription_sharing_user_not_eligible":
-      return new AiError("AUTH_ERROR", NOT_ELIGIBLE, detail);
+      return { error: new AiError("AUTH_ERROR", NOT_ELIGIBLE, detail), pause: "not_eligible" };
     case "subscription_sharing_usage_unavailable":
     case "subscription_sharing_user_unavailable":
-      return new AiError("NETWORK_ERROR", USAGE_UNAVAILABLE, detail);
+      return plain(new AiError("NETWORK_ERROR", USAGE_UNAVAILABLE, detail));
     case "subscription_sharing_unsupported_capability":
-      return param === "model"
-        ? new AiError("MODEL_NOT_FOUND", MODEL_UNSUPPORTED, detail)
-        : new AiError("BAD_RESPONSE", UNSUPPORTED, detail);
+      return plain(
+        param === "model"
+          ? new AiError("MODEL_NOT_FOUND", MODEL_UNSUPPORTED, detail)
+          : new AiError("BAD_RESPONSE", UNSUPPORTED, detail),
+      );
     case "subscription_sharing_route_not_supported":
-      return new AiError("BAD_RESPONSE", UNSUPPORTED, detail);
+      return plain(new AiError("BAD_RESPONSE", UNSUPPORTED, detail));
     case "subscription_sharing_invalid_user":
-      return new AiError("AUTH_ERROR", SIGN_IN_AGAIN, detail);
+      return plain(new AiError("AUTH_ERROR", SIGN_IN_AGAIN, detail));
     case "chatpass_v2_scope_not_authorized":
     case "chatpass_v2_invalid_authorization_context":
-      return new AiError("AUTH_ERROR", NO_PERMISSION, detail);
+      return { error: new AiError("AUTH_ERROR", NO_PERMISSION, detail), pause: "no_permission" };
   }
 
   if (status === null) {
     const known = code ? STREAM_CODES[code] : undefined;
-    return known ? new AiError(known, undefined, detail) : new AiError("NETWORK_ERROR", INTERRUPTED, detail);
+    return plain(known ? new AiError(known, undefined, detail) : new AiError("NETWORK_ERROR", INTERRUPTED, detail));
   }
 
   // No documented code: the status decides, read with whatever generic code came along.
   const generic = toAiError({ status, code: code ?? undefined, message: message ?? undefined }, "chatgpt");
   switch (status) {
     case 401:
-      return new AiError("AUTH_ERROR", SIGN_IN_AGAIN, detail);
+      return plain(new AiError("AUTH_ERROR", SIGN_IN_AGAIN, detail));
     case 403:
-      return new AiError("AUTH_ERROR", NOT_ALLOWED_HERE, detail);
+      return { error: new AiError("AUTH_ERROR", NOT_ALLOWED_HERE, detail), pause: "not_allowed" };
     case 503:
-      return new AiError("NETWORK_ERROR", SERVICE_UNAVAILABLE, detail);
+      return plain(new AiError("NETWORK_ERROR", SERVICE_UNAVAILABLE, detail));
     default:
-      return new AiError(generic.code, undefined, detail);
+      return plain(new AiError(generic.code, undefined, detail));
   }
+}
+
+/**
+ * Turns a failure of the plan-usage route into the error the router acts on.
+ * Every one of them makes the router go on to the next step of the line.
+ */
+export function chatGptError(failure: ChatGptFailure): AiError {
+  return explain(failure).error;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -161,8 +181,7 @@ async function readEvents(res: Response, onEvent: (event: Record<string, unknown
     }
     if (event) onEvent(event);
   };
-  const handleLine = (raw: string) => {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+  const handleLine = (line: string) => {
     if (line === "") {
       dispatch();
     } else if (line.startsWith("data:")) {
@@ -171,29 +190,40 @@ async function readEvents(res: Response, onEvent: (event: Record<string, unknown
     // `event:`, `id:` and comments carry nothing the JSON does not repeat in `type`
   };
 
+  // A line ends with CRLF, LF or CR alone. A CR at the very end of what has
+  // arrived waits for the next piece, which may begin with its LF.
+  let buffer = "";
+  const feed = (piece: string, last: boolean) => {
+    buffer += piece;
+    for (;;) {
+      const end = buffer.search(/[\r\n]/);
+      if (end === -1) break;
+      const isCr = buffer[end] === "\r";
+      if (isCr && end === buffer.length - 1 && !last) break;
+      handleLine(buffer.slice(0, end));
+      buffer = buffer.slice(end + (isCr && buffer[end + 1] === "\n" ? 2 : 1));
+    }
+    if (last) {
+      if (buffer) handleLine(buffer);
+      buffer = "";
+      dispatch();
+    }
+  };
+
   if (!res.body) {
-    for (const line of (await res.text()).split("\n")) handleLine(line);
-    dispatch();
+    feed(await res.text(), true);
     return;
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline: number;
-      while ((newline = buffer.indexOf("\n")) !== -1) {
-        handleLine(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-      }
+      feed(decoder.decode(value, { stream: true }), false);
     }
-    buffer += decoder.decode();
-    if (buffer) handleLine(buffer);
-    dispatch();
+    feed(decoder.decode(), true);
   } catch (err) {
     // Stop the download when the stream is abandoned half way.
     reader.cancel().catch(() => {});
@@ -201,14 +231,15 @@ async function readEvents(res: Response, onEvent: (event: Record<string, unknown
   }
 }
 
-function streamFailure(error: unknown): AiError {
+/** What an error object that arrived inside a stream says. */
+function streamFailure(error: unknown): ChatGptFailure {
   const value = record(error);
-  return chatGptError({
+  return {
     status: null,
     code: text(value?.code) ?? text(value?.type),
     param: text(value?.param),
     message: text(value?.message),
-  });
+  };
 }
 
 /** The text of a finished response, for a stream that sent no deltas. */
@@ -241,6 +272,24 @@ export function createChatGptProvider(options: ChatGptProviderOptions): AiProvid
   const doFetch = options.fetch ?? tauriTransport.fetch;
   const getToken =
     options.getAccessToken ?? ((tokenOptions) => getChatGptAccessToken(options.accountId, tokenOptions));
+  const now = options.now ?? (() => Date.now());
+
+  /**
+   * The error for a failure, noting first the answers that say to stop
+   * using the plan for now: until that pause is over, `generate` gives the
+   * same error back without sending anything.
+   */
+  const fail = (failure: ChatGptFailure): AiError => {
+    const { error, pause } = explain(failure);
+    if (pause) {
+      pauseChatGptPlan(
+        options.accountId,
+        { reason: pause, code: error.code, message: error.message, detail: error.detail },
+        now(),
+      );
+    }
+    return error;
+  };
 
   /** Sends the request with the account's token; a refused token is renewed once and the request repeated. */
   const call = async (path: string, init: RequestInit): Promise<Response> => {
@@ -256,10 +305,10 @@ export function createChatGptProvider(options: ChatGptProviderOptions): AiProvid
       const refusal = await readFailure(res);
       // Either the renewal says the session is over (and throws), or it gives another token to try once.
       const renewed = await getToken({ rejected: token });
-      if (renewed === token) throw chatGptError(refusal);
+      if (renewed === token) throw fail(refusal);
       res = await send(renewed);
     }
-    if (!res.ok) throw chatGptError(await readFailure(res));
+    if (!res.ok) throw fail(await readFailure(res));
     return res;
   };
 
@@ -275,12 +324,23 @@ export function createChatGptProvider(options: ChatGptProviderOptions): AiProvid
         return [{ id: slug, label: text(value.display_name) ?? slug }];
       });
     }
+    // Not the documented shape: the API's usual list (`data`, each with an `id`) is read too.
+    if (Array.isArray(body?.data)) {
+      return body.data.flatMap((entry): ModelOption[] => {
+        const id = text(record(entry)?.id);
+        return id ? [{ id, label: id }] : [];
+      });
+    }
     return [];
   }
 
   return {
     async generate(req: AiRequest): Promise<string> {
       if (!model) throw new AiError("MODEL_NOT_FOUND", "Scegli un modello per questo account.");
+      // After a used-up plan (or a plan that may not be used from here) nothing
+      // is sent until the pause is over: the mail text would travel for nothing.
+      const paused = getChatGptPlanPause(options.accountId, now());
+      if (paused) throw new AiError(paused.code, paused.message, paused.detail);
       try {
         const res = await call("/responses", {
           method: "POST",
@@ -317,9 +377,9 @@ export function createChatGptProvider(options: ChatGptProviderOptions): AiProvid
               break;
             }
             case "response.failed":
-              throw streamFailure(record(event.response)?.error);
+              throw fail(streamFailure(record(event.response)?.error));
             case "error":
-              throw streamFailure(event.error ?? event);
+              throw fail(streamFailure(event.error ?? event));
             case "response.incomplete": {
               const reason = text(record(record(event.response)?.incomplete_details)?.reason);
               throw reason === "content_filter"
@@ -332,6 +392,8 @@ export function createChatGptProvider(options: ChatGptProviderOptions): AiProvid
         // Only `response.completed` says the answer is whole.
         if (!completed) throw new AiError("NETWORK_ERROR", INTERRUPTED, "stream ended without response.completed");
         if (refused && !answer.trim()) throw new AiError("REFUSED");
+        // An answer in full: whatever held the plan back before is over.
+        clearChatGptPlanPause(options.accountId);
         return answer;
       } catch (err) {
         throw classify(err, "chatgpt", req.signal);
@@ -347,7 +409,10 @@ export function createChatGptProvider(options: ChatGptProviderOptions): AiProvid
     },
 
     check() {
-      return checkWith("chatgpt", listModels);
+      // An account that lists no model cannot be given one on a line: that is not "working".
+      return checkWith("chatgpt", async () => {
+        if ((await listModels()).length === 0) throw new AiError("MODEL_NOT_FOUND", NO_MODELS);
+      });
     },
   };
 }

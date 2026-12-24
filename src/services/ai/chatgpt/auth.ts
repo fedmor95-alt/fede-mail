@@ -18,8 +18,10 @@ import {
 } from "./config";
 import {
   parseCredentials,
+  parseRetainedIdentity,
   readRegistration,
   serializeCredentials,
+  serializeRetainedIdentity,
   withRegistration,
   type ChatGptCredentials,
   type ChatGptRegistration,
@@ -32,6 +34,7 @@ import {
   type IdTokenClaims,
   type JsonWebKeyEntry,
 } from "./idToken";
+import { clearChatGptPlanPause } from "./pause";
 
 // ---------------------------------------------------------------------------
 // Errors of a sign-in
@@ -71,6 +74,10 @@ const SESSION_EXPIRED = "L'accesso a ChatGPT è scaduto. Apri le impostazioni e 
 const SESSION_REFUSED = "ChatGPT non rinnova questo accesso. Apri le impostazioni e accedi di nuovo.";
 const CLIENT_GONE = "ChatGPT non riconosce più questa app. Apri le impostazioni e accedi di nuovo.";
 const RENEW_UNREACHABLE = "Non riesco a raggiungere ChatGPT per rinnovare l'accesso. Controlla la connessione.";
+const RENEWAL_NOT_SAVED =
+  "Non sono riuscito a salvare su questo computer il rinnovo dell'accesso a ChatGPT. Riprova tra poco.";
+const PLAN_WITHDRAWN =
+  "Questo accesso non ha più il permesso di usare il piano ChatGPT. Apri le impostazioni e accedi di nuovo.";
 
 // ---------------------------------------------------------------------------
 // Host id
@@ -232,6 +239,8 @@ export interface TokenSet {
   expiresIn: number;
   /** The granted scopes as the endpoint names them, or null when it does not. */
   scope: string | null;
+  /** The moment before which a refresh is not expected (milliseconds since the epoch), or null when the endpoint names none. */
+  earliestRefreshAt: number | null;
 }
 
 const DEFAULT_EXPIRES_IN = 3600;
@@ -242,6 +251,18 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function nonEmpty(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
+}
+
+/** A point in time given as seconds or milliseconds since the epoch, or as a date string; null for anything else. */
+function epochMs(value: unknown): number | null {
+  let time: number;
+  if (typeof value === "number") time = value;
+  else if (typeof value === "string" && value.trim() !== "") {
+    time = Number.isFinite(Number(value)) ? Number(value) : Date.parse(value);
+  } else return null;
+  if (!Number.isFinite(time) || time <= 0) return null;
+  // Seconds stay below this for another three thousand years; milliseconds passed it in 1973.
+  return time < 1e11 ? Math.round(time * 1000) : Math.round(time);
 }
 
 /** The tokens in a token-endpoint answer; only the access token is required. */
@@ -257,6 +278,7 @@ export function readTokenResponse(body: unknown): TokenSet | null {
     tokenType: nonEmpty(value.token_type) ?? "Bearer",
     expiresIn: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : DEFAULT_EXPIRES_IN,
     scope: nonEmpty(value.scope),
+    earliestRefreshAt: epochMs(value.earliest_refresh_at),
   };
 }
 
@@ -533,7 +555,11 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
     }
   }
   const registration = existing ? readRegistration(existing.meta) : null;
-  const retained = existing ? parseCredentials(existing.secret) : null;
+  // The ID token of this account's last sign-in, kept also when its session
+  // ended by itself (it may have expired: it names the account, nothing more).
+  const kept = existing ? parseRetainedIdentity(existing.secret) : null;
+  const retained =
+    registration && kept?.clientId === registration.clientId && kept.subject === registration.subject ? kept : null;
   // A registration left half way is picked up only by a sign-in for a new account.
   const pendingRegistration = existing ? null : await readPendingRegistration(env);
 
@@ -573,7 +599,7 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
       state,
       nonce,
       codeChallenge,
-      idTokenHint: registration ? retained?.idToken : null,
+      idTokenHint: retained?.idToken,
       loginHint: registration?.email,
       forceConsent: registration?.needsConsent || pendingRegistration?.needsConsent,
     });
@@ -628,7 +654,7 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
     // A client id the token endpoint does not know is of no use to a later attempt.
     if (err instanceof ChatGptSignInError && err.reason === "client") {
       await deleteSetting(PENDING_REGISTRATION_SETTING).catch(() => {});
-      if (existing) await forgetCredentials(existing.id, true).catch(() => {});
+      if (existing) await forgetCredentials(existing.id, "nothing").catch(() => {});
     }
     throw err;
   }
@@ -691,6 +717,7 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
     scopes,
     expiresAt: now + tokens.expiresIn * 1000,
     savedAt: now,
+    ...(tokens.earliestRefreshAt !== null ? { earliestRefreshAt: tokens.earliestRefreshAt } : {}),
   };
   const saved: ChatGptRegistration = {
     clientId: callback.clientId,
@@ -730,6 +757,9 @@ async function runSignIn(env: ChatGptEnv, options: SignInOptions): Promise<SignI
     accountId = created.id;
   }
   await deleteSetting(PENDING_REGISTRATION_SETTING).catch(() => {});
+  // A new sign-in starts clean: nothing left over from the session before it.
+  unsavedRenewals.delete(accountId);
+  clearChatGptPlanPause(accountId);
 
   return { accountId, kind: "chatgpt", created: !target, email: identity.email };
 }
@@ -755,13 +785,34 @@ const DEAD_REFRESH_TOKEN = new Set([
 const renewals = new Map<string, Promise<ChatGptCredentials>>();
 
 /**
+ * A renewed token set that could not be written to the account yet, with
+ * the refresh token it replaced. That one is spent: until the new set is
+ * saved, this is the only copy of the session, so it is kept for the life of
+ * the window and written at the next chance.
+ */
+const unsavedRenewals = new Map<string, { replaced: string | null; next: ChatGptCredentials }>();
+
+/** The pauses before a failed save of renewed tokens is tried again. */
+const SAVE_RETRY_MS = [150, 600];
+/**
+ * Where windows do not share the lock: how long to look for the tokens another
+ * window may be saving, after an answer that says the refresh token was used.
+ */
+const REREAD_AFTER_MS = [150, 450];
+
+function webLocks(): LockManager | null {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  return locks && typeof locks.request === "function" ? locks : null;
+}
+
+/**
  * Runs `work` alone among everything that renews or ends the session of the
  * account, in every window of the app where the webview has Web Locks (the
  * windows share them); elsewhere it just runs.
  */
 async function withAccountLock<T>(accountId: string, work: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (!locks || typeof locks.request !== "function") return work();
+  const locks = webLocks();
+  if (!locks) return work();
   return (await locks.request(`velo-chatgpt-session-${accountId}`, () => work())) as T;
 }
 
@@ -771,28 +822,100 @@ async function storedCredentials(accountId: string): Promise<ChatGptCredentials 
 }
 
 function isUsable(credentials: ChatGptCredentials, now: number, rejected: string | undefined): boolean {
-  return credentials.accessToken !== rejected && credentials.expiresAt - now > RENEW_BEFORE_EXPIRY_MS;
+  if (credentials.accessToken === rejected || credentials.expiresAt <= now) return false;
+  if (credentials.expiresAt - now > RENEW_BEFORE_EXPIRY_MS) return true;
+  // Near its end, but the token endpoint said a refresh is not due yet: the token still works.
+  return typeof credentials.earliestRefreshAt === "number" && now < credentials.earliestRefreshAt;
 }
 
-/** Removes the tokens of an account, leaving its registration unless that too is gone. */
-async function forgetCredentials(accountId: string, dropRegistration = false): Promise<void> {
-  if (!dropRegistration) {
+/**
+ * Removes the tokens of an account. `keep` says what stays:
+ * - "hint": the registration and, in the secret, who the account is with its
+ *   last ID token, for the next sign-in (a session that ended by itself);
+ * - "registration": the registration only (the user disconnected);
+ * - "nothing": not even that (OpenAI no longer knows the client).
+ */
+async function forgetCredentials(
+  accountId: string,
+  keep: "hint" | "registration" | "nothing",
+  change: Pick<ChatGptRegistration, "needsConsent"> = {},
+): Promise<void> {
+  unsavedRenewals.delete(accountId);
+  clearChatGptPlanPause(accountId);
+
+  const account = await getAiAccount(accountId);
+  if (!account) return;
+  if (keep === "nothing") {
+    const meta = { ...account.meta };
+    delete meta.chatgpt;
+    await updateAiAccount(accountId, { secret: null, meta });
+    return;
+  }
+
+  const registration = readRegistration(account.meta);
+  const identity = keep === "hint" ? parseRetainedIdentity(account.secret) : null;
+  const hint =
+    registration && identity?.clientId === registration.clientId && identity.subject === registration.subject
+      ? identity
+      : null;
+  const secret = hint ? serializeRetainedIdentity(hint) : null;
+  if (!registration) {
     await updateAiAccount(accountId, { secret: null });
     return;
   }
-  const account = await getAiAccount(accountId);
-  const meta = { ...(account?.meta ?? {}) };
-  delete meta.chatgpt;
-  await updateAiAccount(accountId, { secret: null, meta });
+
+  const { signedOut: wasSignedOut, ...rest } = registration;
+  const next: ChatGptRegistration = { ...rest, ...change, ...(hint ? { signedOut: true } : {}) };
+  // The registration is written only when it says something new.
+  const sameMeta = !!wasSignedOut === !!next.signedOut && !!registration.needsConsent === !!next.needsConsent;
+  await updateAiAccount(accountId, sameMeta ? { secret } : { secret, meta: withRegistration(account.meta, next) });
+}
+
+/** Writes renewed tokens to the account, trying again when the write fails. False when it never went through. */
+async function saveRenewal(env: ChatGptEnv, accountId: string, next: ChatGptCredentials): Promise<boolean> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // Without the "configuration changed" notice: nothing the user set up is different.
+      await updateAiAccount(accountId, { secret: serializeCredentials(next) }, { quiet: true });
+      return true;
+    } catch {
+      const wait = SAVE_RETRY_MS[attempt];
+      if (wait === undefined) return false;
+      await env.wait(wait);
+    }
+  }
 }
 
 async function renew(accountId: string, env: ChatGptEnv, rejected: string | undefined): Promise<ChatGptCredentials> {
   // Another caller, or another window, may have renewed while this one waited its turn.
-  const stored = await storedCredentials(accountId);
-  if (!stored) throw new AiError("AUTH_ERROR", NOT_SIGNED_IN);
+  let stored = await storedCredentials(accountId);
+  if (!stored) {
+    unsavedRenewals.delete(accountId);
+    throw new AiError("AUTH_ERROR", NOT_SIGNED_IN);
+  }
+
+  // Tokens this window already renewed but could not write: they replace
+  // what is saved as long as that is still the set they were made from.
+  const unsaved = unsavedRenewals.get(accountId);
+  if (unsaved) {
+    const stillCurrent =
+      unsaved.replaced === stored.refreshToken &&
+      unsaved.next.clientId === stored.clientId &&
+      unsaved.next.subject === stored.subject;
+    if (!stillCurrent) {
+      unsavedRenewals.delete(accountId);
+    } else {
+      if (!(await saveRenewal(env, accountId, unsaved.next))) {
+        throw new AiError("NETWORK_ERROR", RENEWAL_NOT_SAVED, "renewed tokens not saved");
+      }
+      unsavedRenewals.delete(accountId);
+      stored = unsaved.next;
+    }
+  }
+
   if (isUsable(stored, env.now(), rejected)) return stored;
   if (!stored.refreshToken) {
-    await forgetCredentials(accountId);
+    await forgetCredentials(accountId, "hint");
     throw new AiError("AUTH_ERROR", SESSION_EXPIRED, "no refresh token");
   }
 
@@ -812,8 +935,9 @@ async function renew(accountId: string, env: ChatGptEnv, rejected: string | unde
   const tokens = response.status === 200 ? readTokenResponse(response.body) : null;
   if (tokens) {
     const now = env.now();
+    const { earliestRefreshAt: _before, ...kept } = stored;
     const next: ChatGptCredentials = {
-      ...stored,
+      ...kept,
       accessToken: tokens.accessToken,
       // The refresh token rotates: the old one is spent as soon as this answer exists.
       refreshToken: tokens.refreshToken ?? stored.refreshToken,
@@ -821,24 +945,40 @@ async function renew(accountId: string, env: ChatGptEnv, rejected: string | unde
       scopes: tokens.scope ? splitScopes(tokens.scope) : stored.scopes,
       expiresAt: now + tokens.expiresIn * 1000,
       savedAt: now,
+      ...(tokens.earliestRefreshAt !== null ? { earliestRefreshAt: tokens.earliestRefreshAt } : {}),
     };
-    // Written before anyone uses it, and without the "configuration changed"
-    // notice: nothing the user set up is different.
-    await updateAiAccount(accountId, { secret: serializeCredentials(next) }, { quiet: true });
+
+    // An answer that names the granted scopes and leaves the plan out: the
+    // permission was taken back. These tokens are of no use to this app.
+    if (tokens.scope && !next.scopes.includes(CHATGPT_PLAN_SCOPE)) {
+      await revokeRefreshToken(env, stored.clientId, next.refreshToken, 1).catch(() => false);
+      await forgetCredentials(accountId, "hint", { needsConsent: true });
+      throw new AiError("AUTH_ERROR", PLAN_WITHDRAWN, "refresh without the plan scope");
+    }
+
+    // Written before anyone uses it. If the write does not go through, the
+    // set stays in memory: the refresh token it came from cannot be used again.
+    if (!(await saveRenewal(env, accountId, next))) {
+      unsavedRenewals.set(accountId, { replaced: stored.refreshToken, next });
+      throw new AiError("NETWORK_ERROR", RENEWAL_NOT_SAVED, "renewed tokens not saved");
+    }
     return next;
   }
 
   const code = oauthErrorCode(response.body);
   if (code && DEAD_REFRESH_TOKEN.has(code)) {
     // Where windows do not share the lock, another one may have used this
-    // refresh token first: its replacement is then already saved.
-    const latest = await storedCredentials(accountId);
-    if (latest && latest.refreshToken !== stored.refreshToken && isUsable(latest, env.now(), rejected)) return latest;
-    await forgetCredentials(accountId);
+    // refresh token first: its replacement is then saved already, or about to be.
+    for (const wait of [0, ...(webLocks() ? [] : REREAD_AFTER_MS)]) {
+      if (wait) await env.wait(wait);
+      const latest = await storedCredentials(accountId);
+      if (latest && latest.refreshToken !== stored.refreshToken && isUsable(latest, env.now(), rejected)) return latest;
+    }
+    await forgetCredentials(accountId, "hint");
     throw new AiError("AUTH_ERROR", SESSION_EXPIRED, code);
   }
   if (code === "invalid_client") {
-    await forgetCredentials(accountId, true);
+    await forgetCredentials(accountId, "nothing");
     throw new AiError("AUTH_ERROR", CLIENT_GONE, code);
   }
   // A failure of the service is not a reason to lose the sign-in.
@@ -869,7 +1009,7 @@ export interface AccessTokenOptions {
  * first when it is about to expire. Always read from the saved account, so
  * a renewal made elsewhere is picked up. Throws an AiError: AUTH_ERROR when
  * the user has to sign in again, NETWORK_ERROR when the renewal could not
- * be reached (the sign-in is kept).
+ * be reached, or its tokens could not be saved (the sign-in is kept).
  */
 export async function getChatGptAccessToken(accountId: string, options: AccessTokenOptions = {}): Promise<string> {
   const env = chatGptEnv(options.env);
@@ -889,10 +1029,6 @@ export async function getChatGptAccessToken(accountId: string, options: AccessTo
 
 const REVOKE_BACKOFF_MS = [400, 1200];
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Ends the renewable session at OpenAI. True when the endpoint confirmed it
  * (it answers 200 also for a token that was already invalid), or when there
@@ -906,7 +1042,7 @@ async function revokeRefreshToken(
 ): Promise<boolean> {
   if (!refreshToken) return true;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    if (attempt > 0) await sleep(REVOKE_BACKOFF_MS[attempt - 1] ?? 1200);
+    if (attempt > 0) await env.wait(REVOKE_BACKOFF_MS[attempt - 1] ?? 1200);
     try {
       const { revocationEndpoint } = await loadDiscovery(env);
       if (!revocationEndpoint) return false;
@@ -950,9 +1086,10 @@ export async function signOutChatGpt(accountId: string, options: SignOutOptions 
   return withAccountLock(accountId, async () => {
     const stored = await storedCredentials(accountId);
     if (!stored) {
-      // A secret that cannot be read as credentials is of no use either.
+      // Nothing to revoke. A secret that holds no usable tokens goes all the
+      // same: what a session that ended by itself left behind, for one.
       const account = await getAiAccount(accountId);
-      if (account?.kind === "chatgpt" && account.secret) await forgetCredentials(accountId);
+      if (account?.kind === "chatgpt" && account.secret) await forgetCredentials(accountId, "registration");
       return { revoked: true };
     }
     // The user asked to be disconnected: a service that does not answer must not keep them waiting.
@@ -965,7 +1102,8 @@ export async function signOutChatGpt(accountId: string, options: SignOutOptions 
       tooLate,
     ]);
     clearTimeout(timer);
-    await forgetCredentials(accountId);
+    // Signed out on purpose: no hint is kept for the next sign-in.
+    await forgetCredentials(accountId, "registration");
     return { revoked };
   });
 }
@@ -983,6 +1121,7 @@ export function resetChatGptAuthState(): void {
   hostId = null;
   signInRunning = false;
   renewals.clear();
+  unsavedRenewals.clear();
   discoveries.clear();
   keySets.clear();
 }
