@@ -1,6 +1,6 @@
 import { useAccountStore } from "@/stores/accountStore";
 import { isAiFeatureUsable, onAiFeaturesChanged } from "./features";
-import { runTriage, type TriageRunResult } from "./triage";
+import { isTriageWanted, runTriage, type TriageRunResult } from "./triage";
 
 /**
  * Runs the background triage after mail arrives. It listens to the window
@@ -35,22 +35,36 @@ let notBefore = 0;
 let waitingSince: number | null = null;
 let stopFeatures: (() => void) | null = null;
 
+function imapAccounts() {
+  return useAccountStore.getState().accounts.filter((a) => a.isActive && a.provider === "imap");
+}
+
 /**
- * AI categories for IMAP accounts. Gmail accounts get theirs inside their
- * own sync; IMAP mail has no sync-time hook, so new inbox threads first get
- * a category by rule and then go to the model, which is asked about each
- * thread once.
+ * Categories by rule for IMAP accounts, BEFORE the triage. Gmail accounts
+ * get theirs inside their own sync; IMAP mail has no sync-time hook, and
+ * the triage leaves out Promotions and Social only for threads that have a
+ * category: without this step every new IMAP promotion would be sent to the
+ * model first and recognised afterwards. No model is asked here, so it does
+ * not depend on the AI categories switch.
  */
-async function categorizeImapAccounts(): Promise<void> {
-  const accounts = useAccountStore.getState().accounts.filter((a) => a.isActive && a.provider === "imap");
+async function categorizeImapByRules(): Promise<void> {
+  const accounts = imapAccounts();
+  if (accounts.length === 0) return;
+  if (!(await isTriageWanted()) && !(await isAiFeatureUsable("auto_categorize"))) return;
+  const { backfillUncategorizedThreads } = await import("@/services/categorization/backfillService");
+  for (const account of accounts) await backfillUncategorizedThreads(account.id);
+}
+
+/**
+ * AI categories for IMAP accounts, after the triage: the model refines the
+ * category the rules gave, and is asked about each thread once.
+ */
+async function categorizeImapByModel(): Promise<void> {
+  const accounts = imapAccounts();
   if (accounts.length === 0) return;
   if (!(await isAiFeatureUsable("auto_categorize"))) return;
-  const { backfillUncategorizedThreads } = await import("@/services/categorization/backfillService");
   const { categorizeNewThreads } = await import("./categorizationManager");
-  for (const account of accounts) {
-    await backfillUncategorizedThreads(account.id);
-    await categorizeNewThreads(account.id);
-  }
+  for (const account of accounts) await categorizeNewThreads(account.id);
 }
 
 async function runNow(): Promise<void> {
@@ -59,6 +73,11 @@ async function runNow(): Promise<void> {
   if (!started) return;
   running = true;
   askedAgain = false;
+  try {
+    await categorizeImapByRules();
+  } catch (err) {
+    console.error("[triage] IMAP rule categorization failed:", err instanceof Error ? err.name : "error");
+  }
   let result: TriageRunResult | null = null;
   try {
     result = await runTriage();
@@ -66,7 +85,7 @@ async function runNow(): Promise<void> {
     console.error("[triage] run failed:", err instanceof Error ? err.name : "error");
   }
   try {
-    await categorizeImapAccounts();
+    await categorizeImapByModel();
   } catch (err) {
     console.error("[triage] IMAP categorization failed:", err instanceof Error ? err.name : "error");
   }

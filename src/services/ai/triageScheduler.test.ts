@@ -1,14 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-const { runTriage, isAiFeatureUsable, featureListeners, categorizeNewThreads, backfillUncategorizedThreads } = vi.hoisted(() => ({
+const { runTriage, isTriageWanted, isAiFeatureUsable, featureListeners, categorizeNewThreads, backfillUncategorizedThreads } = vi.hoisted(() => ({
   runTriage: vi.fn(),
+  isTriageWanted: vi.fn(),
   isAiFeatureUsable: vi.fn(),
   featureListeners: new Set<() => void>(),
   categorizeNewThreads: vi.fn(),
   backfillUncategorizedThreads: vi.fn(),
 }));
 
-vi.mock("./triage", () => ({ runTriage }));
+vi.mock("./triage", () => ({ runTriage, isTriageWanted }));
 vi.mock("./features", () => ({
   isAiFeatureUsable,
   onAiFeaturesChanged: (listener: () => void) => {
@@ -52,6 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   featureListeners.clear();
   runTriage.mockResolvedValue(idle);
+  isTriageWanted.mockResolvedValue(true);
   isAiFeatureUsable.mockResolvedValue(true);
   categorizeNewThreads.mockResolvedValue(undefined);
   backfillUncategorizedThreads.mockResolvedValue(0);
@@ -243,18 +245,30 @@ describe("triage scheduler", () => {
       provider,
     });
 
-    it("categorizes the new threads of active IMAP accounts after a sync: rules first, then the model", async () => {
-      useAccountStore.setState({
-        accounts: [account("gmail1", "gmail_api"), account("imap1", "imap"), account("imap2", "imap"), account("spento", "imap", false)],
-      });
+    /** Records the order in which the three steps of a run happen. */
+    function recordOrder(): string[] {
       const order: string[] = [];
       backfillUncategorizedThreads.mockImplementation(async (id: string) => {
         order.push(`rules:${id}`);
         return 0;
       });
+      runTriage.mockImplementation(async () => {
+        order.push("triage");
+        return idle;
+      });
       categorizeNewThreads.mockImplementation(async (id: string) => {
         order.push(`ai:${id}`);
       });
+      return order;
+    }
+
+    // The triage leaves out Promotions and Social only for threads that
+    // already have a category: IMAP mail gets its own here, not in the sync.
+    it("gives the new threads of active IMAP accounts their rule category before the triage, and asks the model after it", async () => {
+      useAccountStore.setState({
+        accounts: [account("gmail1", "gmail_api"), account("imap1", "imap"), account("imap2", "imap"), account("spento", "imap", false)],
+      });
+      const order = recordOrder();
       await startAndSettle();
       order.length = 0;
 
@@ -262,12 +276,36 @@ describe("triage scheduler", () => {
       await vi.advanceTimersByTimeAsync(TRIAGE_DEBOUNCE_MS);
 
       // Gmail accounts are categorized inside their own sync.
-      expect(order).toEqual(["rules:imap1", "ai:imap1", "rules:imap2", "ai:imap2"]);
+      expect(order).toEqual(["rules:imap1", "rules:imap2", "triage", "ai:imap1", "ai:imap2"]);
       expect(isAiFeatureUsable).toHaveBeenCalledWith("auto_categorize");
     });
 
-    it("does nothing when automatic categories are off", async () => {
+    it("still gives the rule categories before the triage when AI categories are off", async () => {
       useAccountStore.setState({ accounts: [account("imap1", "imap")] });
+      isAiFeatureUsable.mockResolvedValue(false);
+      const order = recordOrder();
+
+      startTriageScheduler();
+      await vi.advanceTimersByTimeAsync(TRIAGE_STARTUP_DELAY_MS);
+
+      expect(order).toEqual(["rules:imap1", "triage"]);
+      expect(categorizeNewThreads).not.toHaveBeenCalled();
+    });
+
+    it("still categorizes when only AI categories are on", async () => {
+      useAccountStore.setState({ accounts: [account("imap1", "imap")] });
+      isTriageWanted.mockResolvedValue(false);
+      const order = recordOrder();
+
+      startTriageScheduler();
+      await vi.advanceTimersByTimeAsync(TRIAGE_STARTUP_DELAY_MS);
+
+      expect(order).toEqual(["rules:imap1", "triage", "ai:imap1"]);
+    });
+
+    it("categorizes nothing when neither the triage nor AI categories are wanted", async () => {
+      useAccountStore.setState({ accounts: [account("imap1", "imap")] });
+      isTriageWanted.mockResolvedValue(false);
       isAiFeatureUsable.mockResolvedValue(false);
 
       startTriageScheduler();
@@ -278,14 +316,28 @@ describe("triage scheduler", () => {
       expect(categorizeNewThreads).not.toHaveBeenCalled();
     });
 
-    it("does not even check the switch when there is no IMAP account", async () => {
+    it("does not even check the switches when there is no IMAP account", async () => {
       useAccountStore.setState({ accounts: [account("gmail1", "gmail_api")] });
 
       startTriageScheduler();
       await vi.advanceTimersByTimeAsync(TRIAGE_STARTUP_DELAY_MS);
 
       expect(isAiFeatureUsable).not.toHaveBeenCalled();
+      expect(isTriageWanted).not.toHaveBeenCalled();
+      expect(backfillUncategorizedThreads).not.toHaveBeenCalled();
       expect(categorizeNewThreads).not.toHaveBeenCalled();
+    });
+
+    it("runs the triage even when the rule categories fail", async () => {
+      useAccountStore.setState({ accounts: [account("imap1", "imap")] });
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      backfillUncategorizedThreads.mockRejectedValue(new Error("db locked"));
+
+      startTriageScheduler();
+      await vi.advanceTimersByTimeAsync(TRIAGE_STARTUP_DELAY_MS);
+
+      expect(runTriage).toHaveBeenCalledTimes(1);
+      expect(categorizeNewThreads).toHaveBeenCalledTimes(1);
     });
 
     it("keeps the scheduler going when categorization fails", async () => {

@@ -11,36 +11,16 @@ vi.mock("@/services/db/threads", () => ({
 }));
 
 vi.mock("@/services/db/messages", () => ({
-  getMessagesForThread: vi.fn(() => Promise.resolve([
-    {
-      id: "msg1",
-      account_id: "acc1",
-      thread_id: "t1",
-      from_address: "noreply@example.com",
-      from_name: null,
-      to_addresses: null,
-      cc_addresses: null,
-      bcc_addresses: null,
-      reply_to: null,
-      subject: "Test",
-      snippet: null,
-      date: 1000,
-      is_read: 0,
-      is_starred: 0,
-      body_html: null,
-      body_text: null,
-      body_cached: 0,
-      raw_size: null,
-      internal_date: null,
-      list_unsubscribe: null,
-      list_unsubscribe_post: null,
-    },
-  ])),
+  getMessagesForThread: vi.fn(() => Promise.resolve([])),
 }));
 
 import { getUncategorizedInboxThreadIds, setThreadCategory } from "@/services/db/threadCategories";
 import { getThreadLabelIds } from "@/services/db/threads";
 import { getMessagesForThread } from "@/services/db/messages";
+
+function thread(id: string, fromAddress: string, listUnsubscribe: string | null = null) {
+  return { id, subject: `Subject ${id}`, snippet: `Snippet ${id}`, fromAddress, listUnsubscribe };
+}
 
 describe("backfillUncategorizedThreads", () => {
   beforeEach(() => {
@@ -54,63 +34,11 @@ describe("backfillUncategorizedThreads", () => {
 
   it("categorizes uncategorized threads using rule engine", async () => {
     vi.mocked(getUncategorizedInboxThreadIds).mockResolvedValueOnce([
-      { id: "t1", subject: "Test Subject", snippet: "Test snippet", fromAddress: "noreply@example.com" },
-      { id: "t2", subject: "Social Update", snippet: "Social snippet", fromAddress: "notifications@facebookmail.com" },
+      thread("t1", "noreply@example.com"),
+      thread("t2", "notifications@facebookmail.com"),
     ]);
     // Second call returns empty (no more batches)
     vi.mocked(getUncategorizedInboxThreadIds).mockResolvedValueOnce([]);
-
-    vi.mocked(getThreadLabelIds)
-      .mockResolvedValueOnce(["INBOX"])
-      .mockResolvedValueOnce(["INBOX"]);
-
-    vi.mocked(getMessagesForThread)
-      .mockResolvedValueOnce([{
-        id: "msg1",
-        account_id: "acc1",
-        thread_id: "t1",
-        from_address: "noreply@example.com",
-        from_name: null,
-        to_addresses: null,
-        cc_addresses: null,
-        bcc_addresses: null,
-        reply_to: null,
-        subject: "Test",
-        snippet: null,
-        date: 1000,
-        is_read: 0,
-        is_starred: 0,
-        body_html: null,
-        body_text: null,
-        body_cached: 0,
-        raw_size: null,
-        internal_date: null,
-        list_unsubscribe: null,
-        list_unsubscribe_post: null,
-      }])
-      .mockResolvedValueOnce([{
-        id: "msg2",
-        account_id: "acc1",
-        thread_id: "t2",
-        from_address: "notifications@facebookmail.com",
-        from_name: null,
-        to_addresses: null,
-        cc_addresses: null,
-        bcc_addresses: null,
-        reply_to: null,
-        subject: "Social Update",
-        snippet: null,
-        date: 2000,
-        is_read: 0,
-        is_starred: 0,
-        body_html: null,
-        body_text: null,
-        body_cached: 0,
-        raw_size: null,
-        internal_date: null,
-        list_unsubscribe: null,
-        list_unsubscribe_post: null,
-      }]);
 
     const count = await backfillUncategorizedThreads("acc1");
 
@@ -120,6 +48,36 @@ describe("backfillUncategorizedThreads", () => {
     expect(setThreadCategory).toHaveBeenCalledWith("acc1", "t1", "Updates", false);
     // facebookmail.com → Social (SOCIAL_DOMAINS)
     expect(setThreadCategory).toHaveBeenCalledWith("acc1", "t2", "Social", false);
+  });
+
+  it("uses the labels and the unsubscribe header of the latest message", async () => {
+    vi.mocked(getUncategorizedInboxThreadIds).mockResolvedValueOnce([
+      thread("lista", "mario@negozio.it", "<mailto:leave@negozio.it>"),
+      thread("persona", "mario@negozio.it"),
+      thread("etichetta", "mario@negozio.it"),
+    ]);
+    vi.mocked(getThreadLabelIds).mockImplementation(async (_accountId, threadId) =>
+      threadId === "etichetta" ? ["INBOX", "CATEGORY_PROMOTIONS"] : ["INBOX"],
+    );
+
+    await backfillUncategorizedThreads("acc1");
+
+    const given = new Map(vi.mocked(setThreadCategory).mock.calls.map((call) => [call[1], call[2]]));
+    expect(given.get("persona")).toBe("Primary");
+    expect(given.get("lista")).not.toBe("Primary");
+    expect(given.get("etichetta")).toBe("Promotions");
+  });
+
+  // A first run on a large IMAP inbox goes through every thread: loading
+  // each one's messages would read every body from the database.
+  it("never loads the messages of a thread", async () => {
+    vi.mocked(getUncategorizedInboxThreadIds)
+      .mockResolvedValueOnce(Array.from({ length: 20 }, (_, i) => thread(`t${i}`, "user@example.com")))
+      .mockResolvedValueOnce([]);
+
+    expect(await backfillUncategorizedThreads("acc1")).toBe(20);
+
+    expect(getMessagesForThread).not.toHaveBeenCalled();
   });
 
   it("skips already-categorized threads (returns 0 for empty batch)", async () => {
@@ -134,43 +92,11 @@ describe("backfillUncategorizedThreads", () => {
   it("processes multiple batches when first batch is full", async () => {
     // Create a batch of exactly batchSize items to trigger another batch
     const batchSize = 3;
-    const threads = Array.from({ length: batchSize }, (_, i) => ({
-      id: `t${i}`,
-      subject: `Subject ${i}`,
-      snippet: `Snippet ${i}`,
-      fromAddress: "user@example.com",
-    }));
+    const threads = Array.from({ length: batchSize }, (_, i) => thread(`t${i}`, "user@example.com"));
 
     const mockGetUncategorized = vi.mocked(getUncategorizedInboxThreadIds);
     mockGetUncategorized.mockResolvedValueOnce(threads);
     mockGetUncategorized.mockResolvedValueOnce([]);
-
-    vi.mocked(getThreadLabelIds).mockResolvedValue(["INBOX"]);
-
-    // Mock messages for each thread — from regular user (Primary)
-    vi.mocked(getMessagesForThread).mockResolvedValue([{
-      id: "msg-batch",
-      account_id: "acc1",
-      thread_id: "t0",
-      from_address: "user@example.com",
-      from_name: null,
-      to_addresses: null,
-      cc_addresses: null,
-      bcc_addresses: null,
-      reply_to: null,
-      subject: "Test",
-      snippet: null,
-      date: 1000,
-      is_read: 0,
-      is_starred: 0,
-      body_html: null,
-      body_text: null,
-      body_cached: 0,
-      raw_size: null,
-      internal_date: null,
-      list_unsubscribe: null,
-      list_unsubscribe_post: null,
-    }]);
 
     const count = await backfillUncategorizedThreads("acc1", batchSize);
 
