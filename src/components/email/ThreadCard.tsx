@@ -10,6 +10,7 @@ import { formatRelativeDate } from "@/utils/date";
 import { PecStatusBadge } from "./PecBadge";
 import { Paperclip, Star, Check, Pin, BellRing, VolumeX, Archive, Trash2, Mail, MailOpen, Clock } from "lucide-react";
 import type { DragData } from "@/components/dnd/DndProvider";
+import { AI_MARK_TOOLTIP } from "@/components/ui/AiMark";
 
 const CATEGORY_COLORS: Record<string, string> = {
   Updates: "bg-yellow-500/15 text-yellow-600 dark:text-yellow-400",
@@ -51,9 +52,11 @@ interface ThreadCardProps {
   category?: string;
   showCategoryBadge?: boolean;
   hasFollowUp?: boolean;
+  /** The AI's one-line summary, shown in place of the preview when there is one. */
+  aiSummary?: string;
 }
 
-export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp }: ThreadCardProps) {
+export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick, onContextMenu, category, showCategoryBadge, hasFollowUp, aiSummary }: ThreadCardProps) {
   const isMultiSelected = useThreadStore((s) => s.selectedThreadIds.has(thread.id));
   const hasMultiSelect = useThreadStore((s) => s.selectedThreadIds.size > 0);
   const toggleThreadSelection = useThreadStore((s) => s.toggleThreadSelection);
@@ -236,9 +239,19 @@ export const ThreadCard = memo(function ThreadCard({ thread, isSelected, onClick
 
               {/* Snippet + indicators */}
               <div className={`flex items-center gap-1.5 mt-0.5 ${emailDensity === "compact" ? "hidden" : ""}`}>
+                {aiSummary ? (
+                  <span
+                    className="text-xs text-text-secondary truncate flex-1"
+                    title={[thread.snippet, AI_MARK_TOOLTIP].filter(Boolean).join("\n\n")}
+                  >
+                    <span aria-hidden="true" className="text-accent">✦ </span>
+                    {aiSummary}
+                  </span>
+                ) : (
                 <span className="text-xs text-text-secondary truncate flex-1">
                   {thread.snippet}
                 </span>
+                )}
                 <PecStatusBadge status={thread.pecStatus} />
                 {showCategoryBadge && category && category !== "Primary" && CATEGORY_COLORS[category] && (
                   <span className={`shrink-0 text-[0.625rem] px-1.5 rounded-full leading-normal ${CATEGORY_COLORS[category]}`}>

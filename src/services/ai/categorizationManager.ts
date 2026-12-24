@@ -3,12 +3,10 @@ import { categorizeThreadBatch } from "./aiService";
 import { AiError } from "./errors";
 import { getAiResultsForThreads, saveAiResult, threadFingerprint } from "@/services/db/aiResults";
 import {
+  AI_CATEGORY_KIND,
   getRecentRuleCategorizedThreadIds,
   setThreadCategoriesBatch,
 } from "@/services/db/threadCategories";
-
-/** Marks, per thread, that the model was already asked for its category. */
-const AI_CATEGORY_KIND = "auto_category";
 
 export async function categorizeNewThreads(accountId: string): Promise<void> {
   try {
@@ -20,10 +18,15 @@ export async function categorizeNewThreads(accountId: string): Promise<void> {
     if (recent.length === 0) return;
 
     // ...that the model has not seen as they are now. This runs after every
-    // sync that changed anything (reading a message is a change): without
-    // this the same threads would be sent, and counted, over and over.
+    // sync that changed anything (reading a message is a change, and so is
+    // every save of a draft): without this the same threads would be sent,
+    // and counted, over and over. "As they are now" means the mail they
+    // received: what the user writes in a thread does not change its category.
     const fingerprints = new Map(
-      recent.map((t) => [t.id, threadFingerprint({ messageCount: t.messageCount, lastMessageAt: t.lastMessageAt })]),
+      recent.map((t) => [
+        t.id,
+        t.receivedFingerprint ?? threadFingerprint({ messageCount: t.messageCount, lastMessageAt: t.lastMessageAt }),
+      ]),
     );
     const asked = await getAiResultsForThreads(
       accountId,

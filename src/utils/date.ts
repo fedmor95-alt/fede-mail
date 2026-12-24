@@ -1,3 +1,6 @@
+/** The app's interface is in Italian whatever the system's language. */
+const LOCALE = "it-IT";
+
 /**
  * Format a unix timestamp (milliseconds) into a relative date string.
  */
@@ -9,7 +12,7 @@ export function formatRelativeDate(timestamp: number): string {
 
   // Today: show time
   if (isSameDay(date, now)) {
-    return date.toLocaleTimeString(undefined, {
+    return date.toLocaleTimeString(LOCALE, {
       hour: "numeric",
       minute: "2-digit",
     });
@@ -19,24 +22,24 @@ export function formatRelativeDate(timestamp: number): string {
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
   if (isSameDay(date, yesterday)) {
-    return "Yesterday";
+    return "Ieri";
   }
 
   // Within last 7 days: show day name
   if (diffDays < 7) {
-    return date.toLocaleDateString(undefined, { weekday: "short" });
+    return date.toLocaleDateString(LOCALE, { weekday: "short" });
   }
 
   // Same year: show month + day
   if (date.getFullYear() === now.getFullYear()) {
-    return date.toLocaleDateString(undefined, {
+    return date.toLocaleDateString(LOCALE, {
       month: "short",
       day: "numeric",
     });
   }
 
   // Older: show full date
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(LOCALE, {
     month: "short",
     day: "numeric",
     year: "numeric",

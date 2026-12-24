@@ -75,6 +75,7 @@ import {
   startPreCacheManager,
   stopPreCacheManager,
 } from "./services/attachments/preCacheManager";
+import { startTriageScheduler, stopTriageScheduler } from "./services/ai/triageScheduler";
 import {
   startUpdateChecker,
   stopUpdateChecker,
@@ -405,6 +406,7 @@ export default function App() {
         startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
+        startTriageScheduler();
 
         // Initialize notifications
         await initNotifications();
@@ -446,6 +448,7 @@ export default function App() {
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
+      stopTriageScheduler();
       stopUpdateChecker();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();

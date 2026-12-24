@@ -11,6 +11,7 @@ vi.mock("@/services/db/settings", () => ({
   getSetting: vi.fn(async (key: string) => settings.get(key) ?? null),
 }));
 vi.mock("@/services/db/threadCategories", () => ({
+  AI_CATEGORY_KIND: "auto_category",
   getRecentRuleCategorizedThreadIds: vi.fn(),
   setThreadCategoriesBatch: vi.fn(),
 }));
@@ -45,7 +46,7 @@ import {
 } from "@/services/db/threadCategories";
 
 function recentThread(id: string, overrides: Partial<RecentCategorizedThread> = {}): RecentCategorizedThread {
-  return { id, subject: "Fattura", snippet: "", fromAddress: "a@b.it", messageCount: 1, lastMessageAt: 1000, ...overrides };
+  return { id, subject: "Fattura", snippet: "", fromAddress: "a@b.it", messageCount: 1, lastMessageAt: 1000, receivedFingerprint: "t1:1000", ...overrides };
 }
 
 /** The model is shown every thread it is given and answers "Updates" for each. */
@@ -94,11 +95,26 @@ describe("categorizeNewThreads", () => {
     vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([
       recentThread("t3"),
       recentThread("t1"),
-      recentThread("t2", { messageCount: 2, lastMessageAt: 2000 }),
+      recentThread("t2", { messageCount: 2, lastMessageAt: 2000, receivedFingerprint: "t2:2000" }),
     ]);
     await categorizeNewThreads("acc1");
 
     expect(vi.mocked(categorizeThreadBatch).mock.calls[1]![0].map((t) => t.id)).toEqual(["t3", "t2"]);
+  });
+
+  // A draft is stored as one more message of the thread, again at every save.
+  it("does not ask again about a thread the user is only writing in", async () => {
+    await categorizeNewThreads("acc1");
+
+    for (let save = 1; save <= 3; save++) {
+      vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([
+        recentThread("t1", { messageCount: 2, lastMessageAt: 1000 + save * 60_000 }),
+      ]);
+      await categorizeNewThreads("acc1");
+    }
+
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(1);
+    expect(results.get("acc1|t1|auto_category")).toMatchObject({ content: "Updates", fingerprint: "t1:1000" });
   });
 
   it("does not ask again about a thread the model had no category for", async () => {

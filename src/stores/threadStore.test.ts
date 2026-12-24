@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { useThreadStore, clearPendingRemovals, type Thread } from "./threadStore";
+import { useThreadStore, clearPendingRemovals, isPendingRemoval, type Thread } from "./threadStore";
 
 const mockThread: Thread = {
   id: "thread-1",
@@ -44,6 +44,8 @@ describe("threadStore", () => {
       selectedThreadId: null,
       selectedThreadIds: new Set(),
       isLoading: false,
+      extraThreads: [],
+      searchResults: null,
     });
   });
 
@@ -169,6 +171,109 @@ describe("threadStore", () => {
 
     it("should start with empty threadMap", () => {
       expect(useThreadStore.getState().threadMap.size).toBe(0);
+    });
+  });
+
+  describe("extraThreads (threads shown outside the list)", () => {
+    const outside: Thread = { ...mockThread, id: "thread-9", subject: "Outside the page" };
+
+    it("can be found by id without entering the list or its order", () => {
+      useThreadStore.getState().setThreads([mockThread, mockThread2]);
+      useThreadStore.getState().setExtraThreads([outside]);
+
+      const state = useThreadStore.getState();
+      expect(state.threadMap.get("thread-9")).toBe(outside);
+      expect(state.threads.map((t) => t.id)).toEqual(["thread-1", "thread-2"]);
+    });
+
+    it("stay findable when the list is loaded again", () => {
+      useThreadStore.getState().setExtraThreads([outside]);
+      useThreadStore.getState().setThreads([mockThread]);
+
+      const { threadMap } = useThreadStore.getState();
+      expect(threadMap.get("thread-9")).toBe(outside);
+      expect(threadMap.get("thread-1")).toBe(useThreadStore.getState().threads[0]);
+    });
+
+    it("do not replace the list's own copy of the same thread", () => {
+      useThreadStore.getState().setThreads([mockThread]);
+      useThreadStore.getState().setExtraThreads([{ ...mockThread, subject: "Older copy" }]);
+      expect(useThreadStore.getState().threadMap.get("thread-1")?.subject).toBe("Test Subject");
+
+      useThreadStore.getState().setThreads([mockThread, mockThread2]);
+      expect(useThreadStore.getState().threadMap.get("thread-1")?.subject).toBe("Test Subject");
+    });
+
+    it("leave the range selection to the list alone", () => {
+      useThreadStore.getState().setThreads([mockThread, mockThread2, { ...mockThread, id: "thread-3" }]);
+      useThreadStore.getState().setExtraThreads([outside]);
+
+      useThreadStore.getState().toggleThreadSelection("thread-1");
+      useThreadStore.getState().selectThreadRange("thread-3");
+
+      expect([...useThreadStore.getState().selectedThreadIds].sort()).toEqual(["thread-1", "thread-2", "thread-3"]);
+    });
+
+    it("do not stop a range selection when the thread on screen is one of them", () => {
+      useThreadStore.getState().setThreads([mockThread, mockThread2, { ...mockThread, id: "thread-3" }]);
+      useThreadStore.getState().setExtraThreads([outside]);
+      useThreadStore.getState().selectThread("thread-9");
+
+      // Nothing in the list to start from yet: the clicked thread is the start.
+      useThreadStore.getState().selectThreadRange("thread-2");
+      expect([...useThreadStore.getState().selectedThreadIds]).toEqual(["thread-2"]);
+
+      useThreadStore.getState().selectThreadRange("thread-3");
+      expect([...useThreadStore.getState().selectedThreadIds].sort()).toEqual(["thread-2", "thread-3"]);
+    });
+
+    it("follow updates and removals", () => {
+      useThreadStore.getState().setExtraThreads([outside]);
+
+      useThreadStore.getState().updateThread("thread-9", { isRead: true });
+      expect(useThreadStore.getState().extraThreads[0]?.isRead).toBe(true);
+      expect(useThreadStore.getState().threadMap.get("thread-9")?.isRead).toBe(true);
+
+      useThreadStore.getState().removeThreads(["thread-9"]);
+      expect(useThreadStore.getState().extraThreads).toEqual([]);
+      expect(useThreadStore.getState().threadMap.has("thread-9")).toBe(false);
+
+      useThreadStore.getState().setExtraThreads([outside]);
+      useThreadStore.getState().removeThread("thread-9");
+      expect(useThreadStore.getState().extraThreads).toEqual([]);
+    });
+
+    // Like the list itself: a reload can read the database before the user's
+    // own action has reached it (an archive waits for the undo window).
+    it("are not brought back by a reload while their removal is still on its way", () => {
+      const archived: Thread = { ...mockThread, id: "thread-archived" };
+      const kept: Thread = { ...mockThread, id: "thread-kept" };
+      useThreadStore.getState().setExtraThreads([archived, kept]);
+      expect(isPendingRemoval("thread-archived")).toBe(false);
+
+      useThreadStore.getState().removeThread("thread-archived");
+      expect(isPendingRemoval("thread-archived")).toBe(true);
+      useThreadStore.getState().setExtraThreads([archived, kept]);
+
+      expect(useThreadStore.getState().extraThreads.map((t) => t.id)).toEqual(["thread-kept"]);
+      expect(useThreadStore.getState().threadMap.has("thread-archived")).toBe(false);
+
+      // Undone: it may come back.
+      clearPendingRemovals(["thread-archived"]);
+      expect(isPendingRemoval("thread-archived")).toBe(false);
+      useThreadStore.getState().setExtraThreads([archived, kept]);
+      expect(useThreadStore.getState().threadMap.has("thread-archived")).toBe(true);
+    });
+
+    it("stay read when a reload still finds them unread", () => {
+      const unread: Thread = { ...mockThread, id: "thread-just-read", isRead: false };
+      useThreadStore.getState().setExtraThreads([unread]);
+      useThreadStore.getState().updateThread("thread-just-read", { isRead: true });
+
+      useThreadStore.getState().setExtraThreads([unread]);
+
+      expect(useThreadStore.getState().extraThreads[0]?.isRead).toBe(true);
+      expect(useThreadStore.getState().threadMap.get("thread-just-read")?.isRead).toBe(true);
     });
   });
 

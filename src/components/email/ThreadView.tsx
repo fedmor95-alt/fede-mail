@@ -454,7 +454,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
         {activeAccountId && (
           <ThreadSummary
             threadId={thread.id}
-            accountId={activeAccountId}
+            accountId={thread.accountId}
             messages={messages}
           />
         )}
