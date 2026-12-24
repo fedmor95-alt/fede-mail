@@ -39,6 +39,12 @@ export interface ComposerState {
   viewMode: ComposerViewMode;
   signatureHtml: string;
   signatureId: string | null;
+  /**
+   * How many times the composer has been opened. The editor outlives the
+   * composer window, so it takes the new body whenever this changes: also
+   * when `openComposer` is called while the composer is already open.
+   */
+  openCount: number;
 
   openComposer: (opts?: {
     mode?: ComposerMode;
@@ -96,10 +102,12 @@ export const useComposerStore = create<ComposerState>((set) => ({
   isSaving: false,
   signatureHtml: "",
   signatureId: null,
+  openCount: 0,
 
   openComposer: (opts) =>
-    set({
+    set((state) => ({
       isOpen: true,
+      openCount: state.openCount + 1,
       mode: opts?.mode ?? "new",
       to: opts?.to ?? [],
       cc: opts?.cc ?? [],
@@ -120,7 +128,7 @@ export const useComposerStore = create<ComposerState>((set) => ({
       isSaving: false,
       signatureHtml: "",
       signatureId: null,
-    }),
+    })),
   closeComposer: () =>
     set({
       isOpen: false,

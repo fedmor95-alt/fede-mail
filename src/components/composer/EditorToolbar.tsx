@@ -3,6 +3,7 @@ import type { Editor } from "@tiptap/react";
 import { InputDialog } from "@/components/ui/InputDialog";
 import { Sparkles } from "lucide-react";
 import { formatShortcut } from "@/constants/shortcuts";
+import { AI_WRITING_SHORTCUT_LABEL } from "./ai/aiWritingExtension";
 
 interface EditorToolbarProps {
   editor: Editor | null;
@@ -91,7 +92,9 @@ export function EditorToolbar({ editor, onToggleAiAssist, aiAssistOpen }: Editor
         <button
           type="button"
           onClick={onToggleAiAssist}
-          title="Assistente AI"
+          title={`Scrivi con l'AI (${formatShortcut(AI_WRITING_SHORTCUT_LABEL)})`}
+          aria-label="Scrivi con l'AI"
+          aria-pressed={aiAssistOpen ?? false}
           className={`px-1.5 py-1 text-xs rounded hover:bg-bg-hover transition-colors flex items-center gap-1 ${
             aiAssistOpen ? "bg-accent/10 text-accent font-semibold" : "text-text-secondary"
           }`}

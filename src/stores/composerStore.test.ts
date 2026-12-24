@@ -69,6 +69,15 @@ describe("composerStore", () => {
     expect(state.to).toEqual([]);
   });
 
+  it("counts every opening, so that an open composer notices it was given a new message", () => {
+    const before = useComposerStore.getState().openCount;
+    useComposerStore.getState().openComposer({ bodyHtml: "<p>uno</p>" });
+    useComposerStore.getState().openComposer({ bodyHtml: "<p>due</p>" });
+    expect(useComposerStore.getState().openCount).toBe(before + 2);
+    useComposerStore.getState().closeComposer();
+    expect(useComposerStore.getState().openCount).toBe(before + 2);
+  });
+
   it("opens with default values", () => {
     useComposerStore.getState().openComposer();
     const state = useComposerStore.getState();
