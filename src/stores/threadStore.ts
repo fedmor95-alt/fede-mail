@@ -30,6 +30,12 @@ interface ThreadState {
   /** Unified search results (local + server, all accounts); null = not searching */
   searchResults: Thread[] | null;
   searchPending: boolean;
+  /**
+   * Threads shown outside the list (the "Prioritarie" section): they can be
+   * opened and acted on by id, but are not part of the list or of its order.
+   */
+  extraThreads: Thread[];
+  setExtraThreads: (threads: Thread[]) => void;
   setSearchResults: (results: Thread[] | null, pending: boolean) => void;
   setThreads: (threads: Thread[]) => void;
   selectThread: (id: string | null) => void;
@@ -105,6 +111,17 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   searchThreadIds: null,
   searchResults: null,
   searchPending: false,
+  extraThreads: [],
+  setExtraThreads: (extraThreads) =>
+    set((state) => {
+      // The list's own copy of a thread is the fresher one: it stays.
+      const listed = new Set([...state.threads, ...(state.searchResults ?? [])].map((t) => t.id));
+      const threadMap = new Map(state.threadMap);
+      for (const thread of extraThreads) {
+        if (!listed.has(thread.id)) threadMap.set(thread.id, thread);
+      }
+      return { extraThreads, threadMap };
+    }),
   setSearchResults: (searchResults, searchPending) =>
     set((state) => ({
       searchResults,
@@ -124,7 +141,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       return {
         threads,
         threadMap: new Map(
-          [...(state.searchResults ?? []), ...threads].map((t) => [t.id, t]),
+          [...state.extraThreads, ...(state.searchResults ?? []), ...threads].map((t) => [t.id, t]),
         ),
       };
     }),
@@ -195,7 +212,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       const searchResults = state.searchResults?.map((t) =>
         t.id === id ? { ...t, ...updates } : t,
       ) ?? null;
-      return { threads, threadMap, searchResults };
+      const extraThreads = state.extraThreads.some((t) => t.id === id)
+        ? state.extraThreads.map((t) => (t.id === id ? { ...t, ...updates } : t))
+        : state.extraThreads;
+      return { threads, threadMap, searchResults, extraThreads };
     }),
   removeThread: (id) =>
     set((state) => {
@@ -207,6 +227,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       return {
         threads: state.threads.filter((t) => t.id !== id),
         searchResults: state.searchResults?.filter((t) => t.id !== id) ?? null,
+        extraThreads: state.extraThreads.filter((t) => t.id !== id),
         threadMap,
         selectedThreadId:
           state.selectedThreadId === id ? null : state.selectedThreadId,
@@ -224,6 +245,7 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
       return {
         threads: state.threads.filter((t) => !idsSet.has(t.id)),
         searchResults: state.searchResults?.filter((t) => !idsSet.has(t.id)) ?? null,
+        extraThreads: state.extraThreads.filter((t) => !idsSet.has(t.id)),
         threadMap,
         selectedThreadId:
           state.selectedThreadId && idsSet.has(state.selectedThreadId)

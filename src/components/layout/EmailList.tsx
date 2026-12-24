@@ -2,11 +2,13 @@ import { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { CSSTransition } from "react-transition-group";
 import { ThreadCard } from "../email/ThreadCard";
 import { CategoryTabs } from "../email/CategoryTabs";
+import { PrioritySection } from "../email/PrioritySection";
 import { EmailListSkeleton } from "../ui/Skeleton";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
+import { useListSummaries } from "@/hooks/useListSummaries";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
 import { getThreadsForAccount, getThreadsForCategory, getThreadLabelIds, deleteThread as deleteThreadFromDb } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
@@ -230,6 +232,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
   }, [threads, readFilter, searchThreadIds, searchResults]);
+
+  // AI one-line summaries of the listed threads, read for the whole page at once
+  const listSummaries = useListSummaries(filteredThreads);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -627,6 +632,11 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           />
         ) : (
           <>
+            {/* Threads that wait for an answer (inbox only, not while searching) */}
+            {activeLabel === "inbox" && (activeCategory === "All" || activeCategory === "Primary")
+              && searchResults === null && searchThreadIds === null && (
+              <PrioritySection accountId={listAccountId} onOpen={handleThreadClick} />
+            )}
             {/* Bundle rows for "All" inbox view */}
             {activeLabel === "inbox" && activeCategory === "All" && bundleRules.map((rule) => {
               const summary = bundleSummaries.get(rule.category);
@@ -678,6 +688,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                         onContextMenu={handleThreadContextMenu}
                         category={rule.category}
                         hasFollowUp={followUpThreadIds.has(thread.id)}
+                        aiSummary={listSummaries.get(thread.id)}
                       />
                     </div>
                   ))}
@@ -685,7 +696,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
               );
             })}
             {visibleThreads.map((thread, idx) => {
-              const prevThread = idx > 0 ? filteredThreads[idx - 1] : undefined;
+              const prevThread = idx > 0 ? visibleThreads[idx - 1] : undefined;
               const showDivider = prevThread?.isPinned && !thread.isPinned;
               return (
                 <div
@@ -696,7 +707,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                 >
                   {showDivider && (
                     <div className="px-4 py-1.5 text-xs font-medium text-text-tertiary uppercase tracking-wider bg-bg-tertiary/50 border-b border-border-secondary">
-                      Other emails
+                      Altre email
                     </div>
                   )}
                   <ThreadCard
@@ -707,6 +718,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                     category={categoryMap.get(thread.id)}
                     showCategoryBadge={activeLabel === "inbox" && activeCategory === "All"}
                     hasFollowUp={followUpThreadIds.has(thread.id)}
+                    aiSummary={listSummaries.get(thread.id)}
                   />
                 </div>
               );
