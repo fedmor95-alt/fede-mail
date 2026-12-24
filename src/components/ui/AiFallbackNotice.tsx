@@ -1,10 +1,11 @@
 import { useEffect } from "react";
 import { fallbackNoticeText, useAiStatusStore } from "@/stores/aiStatusStore";
+import { ChatGptPlanNotice } from "./ChatGptPlanNotice";
 
 const VISIBLE_MS = 7000;
 
 /** Says, briefly, that a different model answered because the first was unavailable. */
-export function AiFallbackNotice() {
+function FallbackNotice() {
   const notice = useAiStatusStore((s) => s.notice);
   const dismiss = useAiStatusStore((s) => s.dismissNotice);
 
@@ -27,5 +28,18 @@ export function AiFallbackNotice() {
       <span className="text-accent mr-1.5" aria-hidden="true">✦</span>
       {fallbackNoticeText(notice)}
     </button>
+  );
+}
+
+/**
+ * The notices about the AI that any window may have to show: who answered
+ * in place of the first choice, and a ChatGPT plan that cannot be used.
+ */
+export function AiFallbackNotice() {
+  return (
+    <>
+      <FallbackNotice />
+      <ChatGptPlanNotice />
+    </>
   );
 }

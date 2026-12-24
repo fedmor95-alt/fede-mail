@@ -500,5 +500,114 @@ describe("AiLineEditor", () => {
       expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
       expect(screen.queryByText(consent)).toBeNull();
     });
+
+    it("is not proposed again after a no, while another account still has a model to add", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
+
+      // Every account is on the line but ChatGPT: that is what "add step" proposes first.
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      expect(screen.getByText(consent)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+      expect(onChange).not.toHaveBeenCalled();
+
+      // The next time it adds another model of the account that needs no question.
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+
+      expect(screen.queryByText(consent)).toBeNull();
+      expect(onChange).toHaveBeenCalledTimes(1);
+      const added = shownSteps();
+      expect(added).toHaveLength(2);
+      expect(added[1]!.accountId).toBe("a1");
+      expect(added[1]!.model).not.toBe(claudeStep.model);
+      expect(added[1]!.model).not.toBe("");
+    });
+
+    it("is proposed again after a no when nothing else is left to add", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+
+      expect(screen.getByText(consent)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Va bene" }));
+      expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
+    });
+
+    it("can still be chosen for a step after a no", () => {
+      const onChange = vi.fn();
+      render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
+      fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
+
+      fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Va bene" }));
+
+      expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
+    });
+  });
+
+  describe("a step that uses the ChatGPT plan", () => {
+    const chatgpt = aiAccount({ id: "c1", kind: "chatgpt", label: "ChatGPT", revision: "rc" });
+    const planStep = { accountId: "c1", model: "gpt-plan" };
+    const paused = (code: "AUTH_ERROR" | "QUOTA_EXCEEDED", message?: string) => [
+      {
+        accountId: "c1",
+        label: "ChatGPT",
+        kind: "chatgpt" as const,
+        model: "gpt-plan",
+        problem: null,
+        cooldown: { code, until: Date.now() + 60_000, ...(message ? { message } : {}) },
+      },
+    ];
+
+    it("says next to its model that the plan is used, with the way to manage the usage", () => {
+      render(<AiLineEditor tier="interactive" accounts={[claude, chatgpt]} steps={[planStep, twoSteps[0]!]} onChange={vi.fn()} />);
+
+      expect(screen.getAllByText("Usa il piano ChatGPT")).toHaveLength(1);
+      expect(screen.getAllByRole("button", { name: "Gestisci utilizzo" })).toHaveLength(1);
+    });
+
+    it("keeps the way to manage the usage on the line for automatic jobs, under the sentence about them", () => {
+      render(<AiLineEditor tier="background" accounts={[chatgpt]} steps={[planStep]} onChange={vi.fn()} />);
+
+      expect(screen.getByText("Userà il tuo piano ChatGPT anche per i lavori automatici.")).toBeInTheDocument();
+      expect(screen.queryByText("Usa il piano ChatGPT")).toBeNull();
+      expect(screen.getByRole("button", { name: "Gestisci utilizzo" })).toBeInTheDocument();
+    });
+
+    it("gives the real reason of a pause, not a sentence about a key the account does not have", () => {
+      const reason = "Il tuo account ChatGPT non può usare il piano da altre app: serve un piano Plus o Pro.";
+      render(
+        <AiLineEditor
+          tier="interactive"
+          accounts={[chatgpt]}
+          steps={[planStep]}
+          onChange={vi.fn()}
+          status={paused("AUTH_ERROR", reason)}
+        />,
+      );
+
+      expect(screen.getByText(`In pausa per poco dopo un errore: ${reason}`)).toBeInTheDocument();
+      expect(screen.queryByText(/chiave/)).toBeNull();
+      // With the limit reached, or any other pause, the usage page is one click away.
+      expect(screen.getByRole("button", { name: "Gestisci utilizzo" })).toBeInTheDocument();
+    });
+
+    it("falls back on the sentence of the error's kind when the pause carries none", () => {
+      render(
+        <AiLineEditor
+          tier="interactive"
+          accounts={[chatgpt]}
+          steps={[planStep]}
+          onChange={vi.fn()}
+          status={paused("QUOTA_EXCEEDED")}
+        />,
+      );
+
+      expect(screen.getByText(/^In pausa per poco dopo un errore: .+/)).toBeInTheDocument();
+    });
   });
 });

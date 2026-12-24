@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const { signInWithChatGpt, signOutChatGpt, markChatGptWelcomed, openUrl, checkAiAccount, addAccountToLines } = vi.hoisted(
   () => ({
@@ -28,6 +28,12 @@ vi.mock("@/services/db/aiAccounts", () => ({
 vi.mock("@/services/ai/line", () => ({ removeAccountFromLines: vi.fn() }));
 
 import { ChatGptSignInError, type SignInOptions } from "@/services/ai/chatgpt/auth";
+import {
+  CHATGPT_PLAN_PAUSE_MS,
+  getChatGptPlanPause,
+  pauseChatGptPlan,
+  resetChatGptPlanPauses,
+} from "@/services/ai/chatgpt/pause";
 import { removeAccountFromLines } from "@/services/ai/line";
 import { deleteAiAccount, getAiAccountInfo } from "@/services/db/aiAccounts";
 import { createMockAiAccountInfo as aiAccount } from "@/test/mocks";
@@ -51,6 +57,8 @@ const connected = aiAccount({
 });
 const justConnected = { ...connected, meta: { chatgpt: registration } };
 const disconnected = { ...connected, hasSecret: false, revision: "rd" };
+/** A session that ended by itself: the secret holds no token, only who the account is for the next sign-in. */
+const ended = { ...connected, meta: { chatgpt: { ...registration, welcomed: true, signedOut: true } }, revision: "re" };
 
 /** A sign-in that stays in the browser until the test ends it. */
 function pendingSignIn() {
@@ -75,6 +83,7 @@ function pendingSignIn() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetChatGptPlanPauses();
   signOutChatGpt.mockResolvedValue({ revoked: true });
   markChatGptWelcomed.mockResolvedValue(undefined);
   openUrl.mockResolvedValue(undefined);
@@ -236,18 +245,128 @@ describe("ChatGptAccountRow", () => {
     expect(screen.queryByText("Usa il piano ChatGPT")).toBeNull();
   });
 
-  it("tells once, after the first sign-in, that the plan is being used", async () => {
+  it("confirms once, after the first sign-in, that the plan is being used and where its usage is managed", async () => {
     const { rerender } = render(<ChatGptAccountRow account={justConnected} onEdit={vi.fn()} />);
 
-    expect(screen.getByText(/Stai usando il tuo piano ChatGPT/)).toBeInTheDocument();
+    // A window over the page, to be read before going on.
+    expect(screen.getByText("Stai usando il tuo piano ChatGPT")).toBeInTheDocument();
+    expect(
+      screen.getByText(/conta sul tuo piano ChatGPT\. L'utilizzo si vede e si gestisce\s+nelle impostazioni di ChatGPT\./),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Ho capito" }));
 
-    expect(screen.queryByText(/Stai usando il tuo piano ChatGPT/)).toBeNull();
+    await waitFor(() => expect(screen.queryByText("Stai usando il tuo piano ChatGPT")).toBeNull());
     expect(markChatGptWelcomed).toHaveBeenCalledWith("c1");
 
     rerender(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
-    expect(screen.queryByText(/Stai usando il tuo piano ChatGPT/)).toBeNull();
+    expect(screen.queryByText("Stai usando il tuo piano ChatGPT")).toBeNull();
     expect(screen.getByText("Usa il piano ChatGPT")).toBeInTheDocument();
+  });
+
+  it("takes closing the confirmation any other way as read", async () => {
+    render(<ChatGptAccountRow account={justConnected} onEdit={vi.fn()} />);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByText("Stai usando il tuo piano ChatGPT")).toBeNull());
+    expect(markChatGptWelcomed).toHaveBeenCalledWith("c1");
+  });
+
+  it("does not show the confirmation for an account that was told already, or has no sign-in", () => {
+    const { rerender } = render(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
+    expect(screen.queryByText("Stai usando il tuo piano ChatGPT")).toBeNull();
+
+    rerender(<ChatGptAccountRow account={{ ...justConnected, hasSecret: false }} onEdit={vi.fn()} />);
+    expect(screen.queryByText("Stai usando il tuo piano ChatGPT")).toBeNull();
+  });
+
+  it("treats a session that ended by itself as an account to sign in again", () => {
+    const onEdit = vi.fn();
+    render(<ChatGptAccountRow account={ended} onEdit={onEdit} />);
+
+    // Something is still saved for it (who it is, for the next sign-in), but it is not a sign-in.
+    expect(screen.getByText("Accesso non attivo.")).toBeInTheDocument();
+    expect(screen.queryByText("Usa il piano ChatGPT")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Disconnetti" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Accedi di nuovo" }));
+    expect(onEdit).toHaveBeenCalled();
+  });
+
+  describe("when the plan cannot be used for now", () => {
+    const limit = {
+      reason: "usage_limit" as const,
+      code: "QUOTA_EXCEEDED" as const,
+      message: "Hai raggiunto il limite di utilizzo del piano ChatGPT.",
+    };
+
+    it("says so in a compact message, with the usage page as the first thing to do", async () => {
+      render(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
+      expect(screen.queryByRole("group", { name: "Piano ChatGPT in pausa" })).toBeNull();
+
+      // A request found the limit while the page was open.
+      act(() => pauseChatGptPlan("c1", limit));
+
+      const message = within(screen.getByRole("group", { name: "Piano ChatGPT in pausa" }));
+      expect(message.getByText("Limite di utilizzo raggiunto")).toBeInTheDocument();
+      expect(message.getByText(/Hai raggiunto il limite di utilizzo del piano ChatGPT\. Per qualche minuto le richieste non partono/)).toBeInTheDocument();
+      // One way to the usage page, and it is the main action.
+      expect(screen.getAllByRole("button", { name: "Gestisci utilizzo" })).toHaveLength(1);
+      fireEvent.click(message.getByRole("button", { name: "Gestisci utilizzo" }));
+      await waitFor(() => expect(openUrl).toHaveBeenCalledWith("https://chatgpt.com/settings/usage"));
+      // Still the plan's account, and still possible to leave.
+      expect(screen.getByText("Usa il piano ChatGPT")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Disconnetti" })).toBeInTheDocument();
+    });
+
+    it("lets the user try again without waiting", () => {
+      pauseChatGptPlan("c1", limit);
+      render(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Riprova ora" }));
+
+      expect(getChatGptPlanPause("c1")).toBeNull();
+      expect(screen.queryByRole("group", { name: "Piano ChatGPT in pausa" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Gestisci utilizzo" })).toBeInTheDocument();
+    });
+
+    it("gives the reason when it is not about the limit, without sending to the usage page for it", () => {
+      pauseChatGptPlan("c1", {
+        reason: "not_eligible",
+        code: "AUTH_ERROR",
+        message: "Il tuo account ChatGPT non può usare il piano da altre app.",
+      });
+      render(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
+
+      const message = within(screen.getByRole("group", { name: "Piano ChatGPT in pausa" }));
+      expect(message.getByText("Il piano ChatGPT non si può usare")).toBeInTheDocument();
+      expect(message.getByText(/Il tuo account ChatGPT non può usare il piano da altre app\./)).toBeInTheDocument();
+      expect(message.queryByRole("button", { name: "Gestisci utilizzo" })).toBeNull();
+      expect(message.getByRole("button", { name: "Riprova ora" })).toBeInTheDocument();
+    });
+
+    it("goes away by itself when the pause is over", () => {
+      vi.useFakeTimers();
+      try {
+        pauseChatGptPlan("c1", limit);
+        render(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
+        expect(screen.getByRole("group", { name: "Piano ChatGPT in pausa" })).toBeInTheDocument();
+
+        act(() => {
+          vi.advanceTimersByTime(CHATGPT_PLAN_PAUSE_MS + 100);
+        });
+
+        expect(screen.queryByRole("group", { name: "Piano ChatGPT in pausa" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is about that account only", () => {
+      pauseChatGptPlan("another", limit);
+      render(<ChatGptAccountRow account={connected} onEdit={vi.fn()} />);
+
+      expect(screen.queryByRole("group", { name: "Piano ChatGPT in pausa" })).toBeNull();
+    });
   });
 
   it("offers to sign in again when the account is disconnected", () => {
@@ -290,6 +409,32 @@ describe("a ChatGPT account in the accounts list", () => {
     fireEvent.click(screen.getByRole("button", { name: "Accedi di nuovo" }));
 
     expect(await screen.findByRole("button", { name: "Continua con ChatGPT" })).toBeInTheDocument();
+  });
+
+  it("stops saying the account is connected in the open form once it is disconnected from its row", async () => {
+    const { rerender } = render(<AiAccountsSection accounts={[connected]} onChanged={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText("Modifica ChatGPT (fede@example.com)"));
+    expect(screen.getByText("Collegato come fede@example.com.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Disconnetti" }));
+    await waitFor(() => expect(signOutChatGpt).toHaveBeenCalledWith("c1"));
+    // What the settings page does once the tokens are removed: the list is read again.
+    rerender(<AiAccountsSection accounts={[disconnected]} onChanged={vi.fn()} />);
+
+    expect(screen.getByText("Accesso non attivo.")).toBeInTheDocument();
+    expect(screen.queryByText("Collegato come fede@example.com.")).toBeNull();
+    expect(screen.getByText("Accedi di nuovo con il tuo account ChatGPT.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continua con ChatGPT" })).toBeInTheDocument();
+  });
+
+  it("offers the sign-in, in the row and in the form, for a session that ended by itself", () => {
+    render(<AiAccountsSection accounts={[ended]} onChanged={vi.fn()} />);
+
+    expect(screen.getByText("Accesso non attivo.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accedi di nuovo" }));
+
+    expect(screen.queryByText("Collegato come fede@example.com.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Continua con ChatGPT" })).toBeInTheDocument();
   });
 
   it("ends the session at ChatGPT before deleting the account", async () => {

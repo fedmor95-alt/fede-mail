@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { AiAccountInfo, AiAccountKind, AiTier } from "@/services/ai/types";
+import { openChatGptUsage } from "@/components/ui/ChatGptPlanNotice";
 import { ChatGptAccountRow, ChatGptConnect, disconnectBeforeDelete } from "./ChatGptConnect";
 
 /** One input of the standard account form. */
@@ -74,6 +75,11 @@ export interface AiAccountKindDef {
    * on the line for automatic jobs; it then stays under that step.
    */
   backgroundConsent?: string;
+  /**
+   * Shown under every step of the kind on a line, next to where its model is
+   * chosen: how the step is paid for, and a link to where that is managed.
+   */
+  stepNote?: { text: string; link?: { label: string; open: () => void } };
 }
 
 const kinds = new Map<AiAccountKind, AiAccountKindDef>();
@@ -210,4 +216,5 @@ registerAiAccountKind({
   deleteMessage: (label) =>
     `«${label}» viene disconnesso da ChatGPT ed eliminato, e tolto dalla linea di fallback e dai lavori automatici.`,
   backgroundConsent: "Userà il tuo piano ChatGPT anche per i lavori automatici.",
+  stepNote: { text: "Usa il piano ChatGPT", link: { label: "Gestisci utilizzo", open: openChatGptUsage } },
 });

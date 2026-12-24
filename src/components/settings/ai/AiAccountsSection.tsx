@@ -105,6 +105,13 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     if (def) setEditing({ picking: false, def, account });
   };
 
+  // The form works on the account as it is now, not as it was when the form
+  // was opened: it may have been disconnected, or renamed, from its row meanwhile.
+  const edited =
+    editing && !editing.picking
+      ? { def: editing.def, account: accounts.find((a) => a.id === editing.account?.id) ?? editing.account }
+      : null;
+
   return (
     <div className="space-y-3">
       <p className="text-xs text-text-tertiary">
@@ -218,15 +225,15 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
         </div>
       )}
 
-      {editing && !editing.picking && (
+      {edited && (
         <div className="rounded-md border border-border-primary p-3 space-y-3">
           <p className="text-sm text-text-secondary">
-            {editing.account ? `Modifica ${editing.account.label}` : editing.def.label}
+            {edited.account ? `Modifica ${edited.account.label}` : edited.def.label}
           </p>
           {/* One form per account (or per kind of new account): opening another one starts from its own values. */}
           <KindForm
-            key={editing.account ? `edit:${editing.account.id}` : `new:${editing.def.kind}`}
-            editing={editing}
+            key={edited.account ? `edit:${edited.account.id}` : `new:${edited.def.kind}`}
+            editing={edited}
             onSaved={handleSaved}
             onCancel={() => setEditing(null)}
           />
