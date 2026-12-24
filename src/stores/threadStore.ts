@@ -63,7 +63,7 @@ const flagOverrides = new Map<
   { updates: Partial<Thread>; until: number }
 >();
 
-function applyFlagOverrides(threads: Thread[]): Thread[] {
+export function applyFlagOverrides(threads: Thread[]): Thread[] {
   if (flagOverrides.size === 0) return threads;
   const now = Date.now();
   for (const [id, o] of flagOverrides)
@@ -90,6 +90,12 @@ export function clearPendingRemovals(ids?: Iterable<string>): void {
   for (const id of ids) pendingRemovals.delete(id);
 }
 
+/** True while a thread taken out of the view may still be in the database as before. */
+export function isPendingRemoval(id: string): boolean {
+  const until = pendingRemovals.get(id);
+  return until !== undefined && until >= Date.now();
+}
+
 function markPendingRemoval(id: string): void {
   pendingRemovals.set(id, Date.now() + PENDING_REMOVAL_MS);
 }
@@ -112,8 +118,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   searchResults: null,
   searchPending: false,
   extraThreads: [],
-  setExtraThreads: (extraThreads) =>
+  setExtraThreads: (loaded) =>
     set((state) => {
+      // Like the list: what the user just did wins over what was read meanwhile.
+      const extraThreads = applyFlagOverrides(loaded).filter((t) => !isPendingRemoval(t.id));
       // The list's own copy of a thread is the fresher one: it stays.
       const listed = new Set([...state.threads, ...(state.searchResults ?? [])].map((t) => t.id));
       const threadMap = new Map(state.threadMap);
@@ -160,8 +168,10 @@ export const useThreadStore = create<ThreadState>((set, get) => ({
   selectThreadRange: (id) => {
     const state = get();
     const threads = state.threads;
-    // Find the anchor: last selected thread or the currently viewed thread
-    const anchor = state.selectedThreadId ?? [...state.selectedThreadIds].pop();
+    // Find the anchor: the currently viewed thread, or the last selected one.
+    // The viewed thread may not be in the list (opened from "Prioritarie").
+    const viewed = threads.some((t) => t.id === state.selectedThreadId) ? state.selectedThreadId : null;
+    const anchor = viewed ?? [...state.selectedThreadIds].pop();
     if (!anchor) {
       set({ selectedThreadIds: new Set([id]) });
       return;

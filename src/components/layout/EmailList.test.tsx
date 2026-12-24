@@ -1,8 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const view = vi.hoisted(() => ({
   label: "inbox",
+  category: "All",
+  selected: null as string | null,
+  /** The thread the stand-in for the section opens when clicked. */
+  priorityOpens: "fuori-pagina",
   rows: [] as Record<string, unknown>[],
   held: new Set<string>(),
   summaries: new Map<string, string>(),
@@ -11,8 +15,8 @@ const view = vi.hoisted(() => ({
 
 vi.mock("@/hooks/useRouteNavigation", () => ({
   useActiveLabel: () => view.label,
-  useSelectedThreadId: () => null,
-  useActiveCategory: () => "All",
+  useSelectedThreadId: () => view.selected,
+  useActiveCategory: () => view.category,
 }));
 vi.mock("@/router/navigate", () => ({ navigateToThread: vi.fn(), navigateToLabel: vi.fn() }));
 vi.mock("@/services/db/threads", () => ({
@@ -56,8 +60,13 @@ vi.mock("../email/ThreadCard", () => ({
 }));
 vi.mock("../email/CategoryTabs", () => ({ CategoryTabs: () => null }));
 vi.mock("../email/PrioritySection", () => ({
-  PrioritySection: ({ accountId, onOpen }: { accountId: string | null; onOpen: (t: unknown) => void }) => (
-    <button data-testid="priority" data-account={String(accountId)} onClick={() => onOpen({ id: "fuori-pagina", accountId: "acc1" })}>
+  PrioritySection: ({ accountId, readFilter, onOpen }: { accountId: string | null; readFilter?: string; onOpen: (t: unknown) => void }) => (
+    <button
+      data-testid="priority"
+      data-account={String(accountId)}
+      data-filter={String(readFilter)}
+      onClick={() => onOpen({ id: view.priorityOpens, accountId: "acc1" })}
+    >
       Prioritarie
     </button>
   ),
@@ -66,7 +75,7 @@ vi.mock("../email/PrioritySection", () => ({
 import { EmailList } from "./EmailList";
 import { navigateToThread } from "@/router/navigate";
 import { useAccountStore } from "@/stores/accountStore";
-import { useThreadStore, clearPendingRemovals } from "@/stores/threadStore";
+import { useThreadStore, clearPendingRemovals, type Thread } from "@/stores/threadStore";
 import { useUIStore } from "@/stores/uiStore";
 
 function row(id: string, overrides: Record<string, unknown> = {}) {
@@ -91,10 +100,33 @@ function row(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** A thread as the store holds it. */
+function storedThread(id: string): Thread {
+  return {
+    id,
+    accountId: "acc1",
+    subject: `Oggetto ${id}`,
+    snippet: `Anteprima ${id}`,
+    lastMessageAt: 1000,
+    messageCount: 1,
+    isRead: false,
+    isStarred: false,
+    isPinned: false,
+    isMuted: false,
+    hasAttachments: false,
+    labelIds: ["INBOX"],
+    fromName: "Anna",
+    fromAddress: "anna@studio.it",
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   clearPendingRemovals();
   view.label = "inbox";
+  view.category = "All";
+  view.selected = null;
+  view.priorityOpens = "fuori-pagina";
   view.rows = [row("t1"), row("t2")];
   view.held = new Set();
   view.summaries = new Map();
@@ -163,6 +195,104 @@ describe("EmailList and the AI additions", () => {
 
       expect(navigateToThread).toHaveBeenCalledWith("fuori-pagina");
       expect(useThreadStore.getState().threads.map((t) => t.id)).toEqual(["t1", "t2"]);
+    });
+
+    describe("and the scroll to the selected thread", () => {
+      const scrollIntoView = vi.fn();
+      beforeEach(() => {
+        scrollIntoView.mockClear();
+        Element.prototype.scrollIntoView = scrollIntoView;
+      });
+      /** The row the list scrolled to, each time it did. */
+      const scrolledTo = () => scrollIntoView.mock.contexts.map((el) => (el as HTMLElement).dataset.threadId);
+      /** The route now shows this thread. */
+      function select(id: string, rerender: (ui: React.ReactElement) => void) {
+        view.selected = id;
+        rerender(<EmailList />);
+      }
+
+      it("does not pull the list down to the row of a thread opened from the section", async () => {
+        view.priorityOpens = "t2";
+        const { rerender } = render(<EmailList />);
+
+        fireEvent.click(await screen.findByTestId("priority"));
+        expect(navigateToThread).toHaveBeenCalledWith("t2");
+        select("t2", rerender);
+
+        // The section is at the top: scrolling to the thread's own row would take it away.
+        expect(scrolledTo()).toEqual([]);
+      });
+
+      it("still follows the keyboard afterwards, also back to that same thread", async () => {
+        view.priorityOpens = "t2";
+        const { rerender } = render(<EmailList />);
+        fireEvent.click(await screen.findByTestId("priority"));
+        select("t2", rerender);
+
+        select("t1", rerender);
+        select("t2", rerender);
+
+        expect(scrolledTo()).toEqual(["t1", "t2"]);
+      });
+
+      it("is not confused by a click on the row of the thread that is already open", async () => {
+        view.priorityOpens = "t2";
+        const { rerender } = render(<EmailList />);
+        await screen.findByTestId("card-t2");
+        select("t2", rerender);
+        scrollIntoView.mockClear();
+
+        // Nothing changes on screen: the next move with the keyboard must scroll as usual.
+        fireEvent.click(screen.getByTestId("priority"));
+        select("t1", rerender);
+        select("t2", rerender);
+
+        expect(scrolledTo()).toEqual(["t1", "t2"]);
+      });
+    });
+
+    it("follows the list's read filter", async () => {
+      render(<EmailList />);
+      expect(await screen.findByTestId("priority")).toHaveAttribute("data-filter", "all");
+
+      act(() => useUIStore.setState({ readFilter: "unread" }));
+
+      expect(screen.getByTestId("priority")).toHaveAttribute("data-filter", "unread");
+    });
+
+    it("is there also when the list below it has nothing to show", async () => {
+      view.rows = [];
+      render(<EmailList />);
+
+      // The threads that wait may be further back than the list, or in another tab.
+      expect(await screen.findByTestId("priority")).toBeInTheDocument();
+      await waitFor(() => expect(useThreadStore.getState().isLoading).toBe(false));
+      expect(screen.getByTestId("priority")).toBeInTheDocument();
+      expect(screen.queryByTestId("card-t1")).toBeNull();
+    });
+
+    it("stays the same section when the list goes from empty to full (it does not start over)", async () => {
+      view.rows = [];
+      render(<EmailList />);
+      const before = await screen.findByTestId("priority");
+      await waitFor(() => expect(useThreadStore.getState().isLoading).toBe(false));
+
+      act(() => useThreadStore.getState().setThreads([{ ...storedThread("t1") }]));
+
+      await screen.findByTestId("card-t1");
+      expect(screen.getByTestId("priority")).toBe(before);
+    });
+
+    it("is in the Primary tab of the split inbox and not in the other tabs", async () => {
+      useUIStore.setState({ inboxViewMode: "split" });
+      view.category = "Primary";
+      const { rerender } = render(<EmailList />);
+      expect(await screen.findByTestId("priority")).toBeInTheDocument();
+
+      view.category = "Updates";
+      rerender(<EmailList />);
+
+      expect(screen.queryByTestId("priority")).toBeNull();
     });
   });
 

@@ -9,13 +9,15 @@ import {
   type PriorityThread,
   type TriageEntry,
 } from "@/services/ai/triage";
-import { useThreadStore } from "./threadStore";
+import { applyFlagOverrides, isPendingRemoval, useThreadStore, type Thread } from "./threadStore";
 
 /** How many threads the "Prioritarie" section shows. */
 export const PRIORITY_LIMIT = 5;
 export const PRIORITY_COLLAPSED_SETTING = "ai_priority_collapsed";
 /** Results kept in memory for the lists; the oldest go first. */
 const MAX_ENTRIES = 1000;
+
+export type PriorityReadFilter = "all" | "read" | "unread";
 
 interface TriageState {
   /** Triage results by `triageKey(accountId, threadId)`, for the threads the lists have asked about. */
@@ -28,8 +30,13 @@ interface TriageState {
   /** Reads the saved triage of the given threads in one query per mail account. */
   loadForThreads: (threads: { id: string; accountId: string }[]) => Promise<void>;
   applyResults: (entries: TriageEntry[]) => void;
-  /** `accountId` null lists across every mail account (unified view). */
-  loadPriority: (accountId: string | null) => Promise<void>;
+  /**
+   * `accountId` null lists across every mail account (unified view);
+   * `readFilter` is the list's own. Threads just archived, deleted or moved
+   * are left out even while the database still has them in the inbox.
+   */
+  loadPriority: (accountId: string | null, readFilter?: PriorityReadFilter) => Promise<void>;
+  /** "Fatto": the thread goes at once, and the next one waiting takes its place. */
   dismissPriority: (item: PriorityThread) => Promise<void>;
   loadPriorityCollapsed: () => Promise<void>;
   setPriorityCollapsed: (collapsed: boolean) => void;
@@ -41,22 +48,35 @@ function trimmed(entries: Map<string, TriageEntry>): Map<string, TriageEntry> {
 }
 
 let priorityRequest = 0;
+/** What the section last asked for: the store reads the same again by itself. */
+let lastAsked: { accountId: string | null; readFilter: PriorityReadFilter } | null = null;
 let collapsedLoaded = false;
 /** The user used the toggle: what was saved before no longer matters. */
 let collapsedTouched = false;
 
+function sameThread(a: Pick<Thread, "id" | "accountId">, b: Pick<Thread, "id" | "accountId">): boolean {
+  return a.id === b.id && a.accountId === b.accountId;
+}
+
 /**
  * The reader finds a thread by id among the ones the stores know: priority
  * threads may be further down than the list has loaded, so they are handed
- * to the thread store separately.
+ * to the thread store separately. A thread that is open in the reader and
+ * has just left the section (set aside, or pushed out by newer ones) stays
+ * known, or the reader would go blank under the user's eyes.
  */
 function shareWithReader(items: PriorityThread[]): void {
   const store = useThreadStore.getState();
   if (items.length === 0 && store.extraThreads.length === 0) return;
-  store.setExtraThreads(items.map((item) => item.thread));
+  const extra = items.map((item) => item.thread);
+  // The thread store's selection mirrors the route (see App's sync bridge).
+  const openId = store.selectedThreadId;
+  const open = openId ? store.extraThreads.find((t) => t.id === openId) : undefined;
+  if (open && !extra.some((t) => sameThread(t, open))) extra.push(open);
+  store.setExtraThreads(extra);
 }
 
-export const useTriageStore = create<TriageState>((set) => ({
+export const useTriageStore = create<TriageState>((set, get) => ({
   entries: new Map(),
   revision: 0,
   priority: [],
@@ -100,11 +120,19 @@ export const useTriageStore = create<TriageState>((set) => ({
     });
   },
 
-  loadPriority: async (accountId) => {
+  loadPriority: async (accountId, readFilter = "all") => {
+    lastAsked = { accountId, readFilter };
     const request = ++priorityRequest;
     try {
-      const priority = await getPriorityThreads(accountId, PRIORITY_LIMIT);
+      const loaded = await getPriorityThreads(accountId, PRIORITY_LIMIT, Date.now(), {
+        readFilter,
+        exclude: (_account, threadId) => isPendingRemoval(threadId),
+      });
       if (request !== priorityRequest) return;
+      // Like the list: a thread just opened stays read even when this read
+      // of the database came before the write.
+      const threads = applyFlagOverrides(loaded.map((item) => item.thread));
+      const priority = loaded.map((item, i) => ({ ...item, thread: threads[i] ?? item.thread }));
       set({ priority });
       shareWithReader(priority);
     } catch (err) {
@@ -115,16 +143,14 @@ export const useTriageStore = create<TriageState>((set) => ({
   dismissPriority: async (item) => {
     // Any list being loaded right now would bring the thread back.
     priorityRequest++;
-    set((state) => ({
-      priority: state.priority.filter(
-        (other) => !(other.thread.id === item.thread.id && other.thread.accountId === item.thread.accountId),
-      ),
-    }));
+    set((state) => ({ priority: state.priority.filter((other) => !sameThread(other.thread, item.thread)) }));
     try {
       await dismissPriorityThread(item.thread.accountId, item.thread.id, item.fingerprint);
     } catch (err) {
       console.error("Failed to set a priority thread aside:", err);
     }
+    // The next thread waiting takes the free place.
+    if (lastAsked) await get().loadPriority(lastAsked.accountId, lastAsked.readFilter);
   },
 
   loadPriorityCollapsed: async () => {
@@ -148,8 +174,53 @@ export const useTriageStore = create<TriageState>((set) => ({
 // Results saved by the background job reach the open lists without a reload.
 onTriageResults((entries) => useTriageStore.getState().applyResults(entries));
 
+/**
+ * The section follows what the user does to its threads elsewhere, at once
+ * and without waiting for the next mail sync: a thread archived, deleted,
+ * reported or moved leaves it (and the next one waiting comes in), a thread
+ * read or starred shows so. Nothing in the app announces these actions, but
+ * all of them go through the thread store. The section calls this while it
+ * is on screen; the returned function stops it.
+ */
+export function followThreadActions(): () => void {
+  return useThreadStore.subscribe(onThreadStoreChange);
+}
+
+function onThreadStoreChange(
+  state: ReturnType<typeof useThreadStore.getState>,
+  previous: ReturnType<typeof useThreadStore.getState>,
+): void {
+  const { priority } = useTriageStore.getState();
+  if (priority.length === 0) return;
+  let removed = false;
+  let changed = false;
+  const next: PriorityThread[] = [];
+  for (const item of priority) {
+    if (isPendingRemoval(item.thread.id)) {
+      removed = true;
+      continue;
+    }
+    const live = state.threadMap.get(item.thread.id);
+    if (
+      live &&
+      live !== previous.threadMap.get(item.thread.id) &&
+      live.accountId === item.thread.accountId &&
+      (live.isRead !== item.thread.isRead || live.isStarred !== item.thread.isStarred)
+    ) {
+      next.push({ ...item, thread: { ...item.thread, isRead: live.isRead, isStarred: live.isStarred } });
+      changed = true;
+    } else {
+      next.push(item);
+    }
+  }
+  if (!removed && !changed) return;
+  useTriageStore.setState({ priority: next });
+  if (removed && lastAsked) void useTriageStore.getState().loadPriority(lastAsked.accountId, lastAsked.readFilter);
+}
+
 export function resetTriageStore(): void {
   priorityRequest = 0;
+  lastAsked = null;
   collapsedLoaded = false;
   collapsedTouched = false;
   useTriageStore.setState({ entries: new Map(), revision: 0, priority: [], priorityCollapsed: false });

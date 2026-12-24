@@ -6,12 +6,14 @@ import { useSelectedThreadId } from "@/hooks/useRouteNavigation";
 import { navigateToSettings } from "@/router/navigate";
 import { priorityChips } from "@/services/ai/triageLabels";
 import type { Thread } from "@/stores/threadStore";
-import { useTriageStore } from "@/stores/triageStore";
+import { followThreadActions, useTriageStore, type PriorityReadFilter } from "@/stores/triageStore";
 import { formatRelativeDate } from "@/utils/date";
 
 interface PrioritySectionProps {
   /** The mail account the list shows; null lists across every account. */
   accountId: string | null;
+  /** The list's read filter, which the section follows: "Non lette" shows only unread threads here too. */
+  readFilter?: PriorityReadFilter;
   onOpen: (thread: Thread) => void;
 }
 
@@ -20,7 +22,7 @@ interface PrioritySectionProps {
  * list. The threads stay in the list below too; these rows are not part of
  * its order, so keyboard navigation and range selection are untouched.
  */
-export function PrioritySection({ accountId, onOpen }: PrioritySectionProps) {
+export function PrioritySection({ accountId, readFilter = "all", onOpen }: PrioritySectionProps) {
   const enabled = useAiFeature("priority_inbox");
   const priority = useTriageStore((s) => s.priority);
   const collapsed = useTriageStore((s) => s.priorityCollapsed);
@@ -37,26 +39,35 @@ export function PrioritySection({ accountId, onOpen }: PrioritySectionProps) {
 
   // Read again when the background job saves new results.
   useEffect(() => {
-    if (enabled) void loadPriority(accountId);
-  }, [enabled, accountId, revision, loadPriority]);
+    if (enabled) void loadPriority(accountId, readFilter);
+  }, [enabled, accountId, readFilter, revision, loadPriority]);
 
-  // Reading, answering or archiving a thread changes what waits for the user.
+  // What the user does to a thread (archive, delete, read) shows at once.
+  useEffect(() => (enabled ? followThreadActions() : undefined), [enabled]);
+
+  // Read again after a mail sync (new mail, a reply that was sent, changes
+  // made elsewhere) and after an undo.
   useEffect(() => {
     if (!enabled) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const handler = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => void loadPriority(accountId), 600);
+      timer = setTimeout(() => void loadPriority(accountId, readFilter), 600);
     };
     window.addEventListener("velo-sync-done", handler);
     return () => {
       window.removeEventListener("velo-sync-done", handler);
       if (timer) clearTimeout(timer);
     };
-  }, [enabled, accountId, loadPriority]);
+  }, [enabled, accountId, readFilter, loadPriority]);
 
-  // The list may have switched account while the last read was for another one.
-  const items = accountId === null ? priority : priority.filter((item) => item.thread.accountId === accountId);
+  // The list may have switched account or filter while the last read was for
+  // another one, and a thread opened under "Non lette" is no longer unread.
+  const items = priority.filter(
+    (item) =>
+      (accountId === null || item.thread.accountId === accountId) &&
+      (readFilter === "all" || (readFilter === "read") === item.thread.isRead),
+  );
   if (!enabled || items.length === 0) return null;
 
   return (

@@ -24,7 +24,9 @@ import { dismissPriorityThread, getPriorityThreads, type PriorityThread } from "
 import { getSetting, setSetting } from "@/services/db/settings";
 import { navigateToSettings } from "@/router/navigate";
 import { resetTriageStore, useTriageStore } from "@/stores/triageStore";
-import { useThreadStore, type Thread } from "@/stores/threadStore";
+import { clearPendingRemovals, useThreadStore, type Thread } from "@/stores/threadStore";
+
+const OPTIONS = { readFilter: "all", exclude: expect.any(Function) };
 
 function item(id: string, overrides: Partial<Thread> = {}, triage: Partial<PriorityThread["triage"]> = {}): PriorityThread {
   return {
@@ -55,6 +57,7 @@ const onOpen = vi.fn();
 beforeEach(() => {
   vi.clearAllMocks();
   resetTriageStore();
+  clearPendingRemovals();
   route.selectedThreadId = null;
   useThreadStore.setState({ threads: [], threadMap: new Map(), extraThreads: [], searchResults: null });
   vi.mocked(isAiFeatureUsable).mockResolvedValue(true);
@@ -84,7 +87,18 @@ describe("PrioritySection", () => {
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByTitle("Generato dall'AI: può contenere errori")).toBeInTheDocument();
     expect(isAiFeatureUsable).toHaveBeenCalledWith("priority_inbox");
-    expect(getPriorityThreads).toHaveBeenCalledWith(null, 5);
+    expect(getPriorityThreads).toHaveBeenCalledWith(null, 5, expect.any(Number), OPTIONS);
+  });
+
+  it("says when the mail arrived in Italian", async () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    vi.mocked(getPriorityThreads).mockResolvedValue([item("t1", { lastMessageAt: yesterday.getTime() })]);
+    render(<PrioritySection accountId={null} onOpen={onOpen} />);
+
+    await screen.findByText("Mittente t1");
+    expect(screen.getByText("Ieri")).toBeInTheDocument();
+    expect(screen.queryByText("Yesterday")).toBeNull();
   });
 
   it("shows the day of a deadline", async () => {
@@ -123,7 +137,7 @@ describe("PrioritySection", () => {
 
     expect(await screen.findByText("Mittente t1")).toBeInTheDocument();
     expect(screen.queryByText("Mittente altro")).toBeNull();
-    expect(getPriorityThreads).toHaveBeenCalledWith("acc1", 5);
+    expect(getPriorityThreads).toHaveBeenCalledWith("acc1", 5, expect.any(Number), OPTIONS);
   });
 
   it("opens the thread on click", async () => {
@@ -155,26 +169,133 @@ describe("PrioritySection", () => {
     expect(useThreadStore.getState().threadMap.has("t1")).toBe(true);
   });
 
-  it("'Fatto' takes the thread out and remembers it until its next message", async () => {
+  it("'Fatto' takes the thread out, remembers it until its next message, and lets the next one in", async () => {
+    vi.mocked(getPriorityThreads).mockResolvedValueOnce([item("t1"), item("t2")]);
     render(<PrioritySection accountId={null} onOpen={onOpen} />);
     await screen.findByText("Mittente t1");
+    // What the database gives once "t1" is set aside: the next thread waiting moves up.
+    vi.mocked(getPriorityThreads).mockResolvedValue([item("t2"), item("t3")]);
 
     fireEvent.click(screen.getAllByRole("button", { name: "Fatto" })[0]!);
 
-    await waitFor(() => expect(screen.queryByText("Mittente t1")).toBeNull());
+    // Gone at once, before anything is read again.
+    expect(screen.queryByText("Mittente t1")).toBeNull();
+    expect(await screen.findByText("Mittente t3")).toBeInTheDocument();
     expect(screen.getByText("Mittente t2")).toBeInTheDocument();
+    expect(screen.queryByText("Mittente t1")).toBeNull();
     expect(dismissPriorityThread).toHaveBeenCalledWith("acc1", "t1", "t1:1000");
+    expect(getPriorityThreads).toHaveBeenCalledTimes(2);
     expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("disappears when the last thread is done", async () => {
-    vi.mocked(getPriorityThreads).mockResolvedValue([item("t1")]);
+    vi.mocked(getPriorityThreads).mockResolvedValueOnce([item("t1")]);
+    vi.mocked(getPriorityThreads).mockResolvedValue([]);
     const { container } = render(<PrioritySection accountId={null} onOpen={onOpen} />);
     await screen.findByText("Mittente t1");
 
     fireEvent.click(screen.getByRole("button", { name: "Fatto" }));
 
     await waitFor(() => expect(container).toBeEmptyDOMElement());
+    await act(async () => {});
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  describe("what the user does to a thread elsewhere", () => {
+    /** The database as it is while an archive waits for its undo window: nothing has changed yet. */
+    function databaseStillHas(...items: PriorityThread[]) {
+      vi.mocked(getPriorityThreads).mockImplementation(async (_account, _limit, _now, options) =>
+        items.filter((i) => !options?.exclude?.(i.thread.accountId, i.thread.id)),
+      );
+    }
+
+    it("takes an archived or deleted thread out at once, without waiting for the next sync", async () => {
+      databaseStillHas(item("t1"), item("t2"), item("t3"));
+      render(<PrioritySection accountId={null} onOpen={onOpen} />);
+      await screen.findByText("Mittente t1");
+
+      // What archive, delete, spam and move all do first.
+      act(() => useThreadStore.getState().removeThread("t1"));
+
+      expect(screen.queryByText("Mittente t1")).toBeNull();
+      expect(screen.getByText("Mittente t2")).toBeInTheDocument();
+      // No row is left that would open an empty reader.
+      expect(useThreadStore.getState().threadMap.has("t1")).toBe(false);
+    });
+
+    it("does not bring it back when a sync ends before the archive reached the database", async () => {
+      databaseStillHas(item("t1"), item("t2"));
+      render(<PrioritySection accountId={null} onOpen={onOpen} />);
+      await screen.findByText("Mittente t1");
+      act(() => useThreadStore.getState().removeThread("t1"));
+      await act(async () => {});
+      vi.useFakeTimers();
+
+      window.dispatchEvent(new Event("velo-sync-done"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+
+      expect(screen.queryByText("Mittente t1")).toBeNull();
+      expect(screen.getByText("Mittente t2")).toBeInTheDocument();
+
+      // Ctrl+Z: the undo lets it come back and announces itself with the same event.
+      clearPendingRemovals(["t1"]);
+      window.dispatchEvent(new Event("velo-sync-done"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(screen.getByText("Mittente t1")).toBeInTheDocument();
+    });
+
+    // (Ids of their own: the thread store remembers for a while what was just read.)
+    it("shows a thread as read as soon as it is opened", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValue([item("aperta"), item("chiusa")]);
+      render(<PrioritySection accountId={null} onOpen={onOpen} />);
+      const sender = await screen.findByText("Mittente aperta");
+      expect(sender.className).toContain("font-semibold");
+
+      act(() => useThreadStore.getState().updateThread("aperta", { isRead: true }));
+
+      expect(screen.getByText("Mittente aperta").className).not.toContain("font-semibold");
+      expect(screen.getByText("Mittente chiusa").className).toContain("font-semibold");
+    });
+  });
+
+  describe("the list's read filter", () => {
+    it("asks only for unread threads under «Non lette», and for read ones under «Lette»", async () => {
+      const { rerender } = render(<PrioritySection accountId="acc1" readFilter="unread" onOpen={onOpen} />);
+      await screen.findByText("Mittente t1");
+      expect(getPriorityThreads).toHaveBeenLastCalledWith("acc1", 5, expect.any(Number), { ...OPTIONS, readFilter: "unread" });
+
+      rerender(<PrioritySection accountId="acc1" readFilter="read" onOpen={onOpen} />);
+      await waitFor(() =>
+        expect(getPriorityThreads).toHaveBeenLastCalledWith("acc1", 5, expect.any(Number), { ...OPTIONS, readFilter: "read" }),
+      );
+    });
+
+    it("never shows a thread the filter leaves out, also while the new list is being read", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValueOnce([item("letta", { isRead: true }), item("nuova")]);
+      const { rerender } = render(<PrioritySection accountId={null} onOpen={onOpen} />);
+      await screen.findByText("Mittente letta");
+      vi.mocked(getPriorityThreads).mockImplementation(() => new Promise(() => {}));
+
+      rerender(<PrioritySection accountId={null} readFilter="unread" onOpen={onOpen} />);
+
+      expect(screen.queryByText("Mittente letta")).toBeNull();
+      expect(screen.getByText("Mittente nuova")).toBeInTheDocument();
+    });
+
+    it("lets a thread go under «Non lette» once it has been read", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValue([item("da-leggere"), item("resta")]);
+      render(<PrioritySection accountId={null} readFilter="unread" onOpen={onOpen} />);
+      await screen.findByText("Mittente da-leggere");
+
+      act(() => useThreadStore.getState().updateThread("da-leggere", { isRead: true }));
+
+      expect(screen.queryByText("Mittente da-leggere")).toBeNull();
+      expect(screen.getByText("Mittente resta")).toBeInTheDocument();
+    });
   });
 
   it("collapses to its header and remembers it", async () => {
@@ -221,7 +342,7 @@ describe("PrioritySection", () => {
 
     act(() =>
       useTriageStore.getState().applyResults([
-        { accountId: "acc1", threadId: "t3", fingerprint: "t1:1000", summary: "Nuovo", priority: "high", reason: "deadline" },
+        { accountId: "acc1", threadId: "t3", fingerprint: "t1:1000", threadState: "t1:1000", summary: "Nuovo", priority: "high", reason: "deadline" },
       ]),
     );
 
@@ -229,7 +350,10 @@ describe("PrioritySection", () => {
     expect(getPriorityThreads).toHaveBeenCalledTimes(2);
   });
 
-  it("reads again, once, after mail was synced or a thread was read or archived", async () => {
+  // The event ends every mail sync and follows an undo, a sent message and a
+  // snooze. Archiving, deleting and reading do not announce themselves: the
+  // section learns of those from the thread store (see above).
+  it("reads again, once, after a burst of sync events", async () => {
     render(<PrioritySection accountId={null} onOpen={onOpen} />);
     await screen.findByText("Mittente t1");
     vi.useFakeTimers();

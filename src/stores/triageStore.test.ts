@@ -22,8 +22,8 @@ vi.mock("@/services/db/settings", () => ({
   }),
 }));
 
-import { PRIORITY_COLLAPSED_SETTING, PRIORITY_LIMIT, resetTriageStore, useTriageStore } from "./triageStore";
-import { useThreadStore, type Thread } from "./threadStore";
+import { PRIORITY_COLLAPSED_SETTING, PRIORITY_LIMIT, followThreadActions, resetTriageStore, useTriageStore } from "./triageStore";
+import { clearPendingRemovals, useThreadStore, type Thread } from "./threadStore";
 import {
   dismissPriorityThread,
   getPriorityThreads,
@@ -34,14 +34,14 @@ import {
 } from "@/services/ai/triage";
 
 function entry(threadId: string, accountId = "acc1", summary = `Riassunto ${threadId}`): TriageEntry {
-  return { accountId, threadId, fingerprint: "t1:1000", summary, priority: "normal", reason: "none" };
+  return { accountId, threadId, fingerprint: "t1:1000", threadState: "t1:1000", summary, priority: "normal", reason: "none" };
 }
 
 function found(...entries: TriageEntry[]): Map<string, TriageEntry> {
   return new Map(entries.map((e) => [triageKey(e.accountId, e.threadId), e]));
 }
 
-function priority(id: string, accountId = "acc1"): PriorityThread {
+function priority(id: string, accountId = "acc1", isRead = false): PriorityThread {
   const thread: Thread = {
     id,
     accountId,
@@ -49,7 +49,7 @@ function priority(id: string, accountId = "acc1"): PriorityThread {
     snippet: "Anteprima",
     lastMessageAt: 1000,
     messageCount: 1,
-    isRead: false,
+    isRead,
     isStarred: false,
     isPinned: false,
     isMuted: false,
@@ -65,7 +65,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   settings.clear();
   resetTriageStore();
-  useThreadStore.setState({ threads: [], threadMap: new Map(), extraThreads: [], searchResults: null });
+  clearPendingRemovals();
+  useThreadStore.setState({ threads: [], threadMap: new Map(), extraThreads: [], searchResults: null, selectedThreadId: null });
   vi.mocked(getTriageForThreads).mockResolvedValue(new Map());
   vi.mocked(getPriorityThreads).mockResolvedValue([]);
   vi.mocked(dismissPriorityThread).mockResolvedValue();
@@ -188,11 +189,47 @@ describe("triageStore", () => {
       await useTriageStore.getState().loadPriority(null);
 
       expect(PRIORITY_LIMIT).toBe(5);
-      expect(getPriorityThreads).toHaveBeenCalledWith(null, 5);
+      const options = { readFilter: "all", exclude: expect.any(Function) };
+      expect(getPriorityThreads).toHaveBeenCalledWith(null, 5, expect.any(Number), options);
       expect(useTriageStore.getState().priority.map((p) => p.thread.id)).toEqual(["t1", "t2"]);
 
-      await useTriageStore.getState().loadPriority("acc2");
-      expect(getPriorityThreads).toHaveBeenLastCalledWith("acc2", 5);
+      await useTriageStore.getState().loadPriority("acc2", "unread");
+      expect(getPriorityThreads).toHaveBeenLastCalledWith("acc2", 5, expect.any(Number), { ...options, readFilter: "unread" });
+    });
+
+    it("keeps the thread open in the reader known when it leaves the section", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValueOnce([priority("aperta"), priority("altra")]);
+      await useTriageStore.getState().loadPriority(null);
+      // The user opens it from the section: it is nowhere in the list.
+      useThreadStore.getState().selectThread("aperta");
+
+      // Newer threads push it out of the five (or it was answered, or set aside).
+      vi.mocked(getPriorityThreads).mockResolvedValue([priority("nuova")]);
+      await useTriageStore.getState().loadPriority(null);
+      // ...and the list reloads, which rebuilds what the reader can find.
+      useThreadStore.getState().setThreads([priority("in-lista").thread]);
+
+      expect(useTriageStore.getState().priority.map((p) => p.thread.id)).toEqual(["nuova"]);
+      expect(useThreadStore.getState().threadMap.get("aperta")?.subject).toBe("Oggetto aperta");
+      expect(useThreadStore.getState().threadMap.has("altra")).toBe(false);
+
+      // Once the user moves on, it is let go.
+      useThreadStore.getState().selectThread("in-lista");
+      await useTriageStore.getState().loadPriority(null);
+      useThreadStore.getState().setThreads([priority("in-lista").thread]);
+      expect(useThreadStore.getState().threadMap.has("aperta")).toBe(false);
+    });
+
+    it("shows as read a thread the user has just opened, even when the database is read before the write lands", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValue([priority("appena-letta")]);
+      await useTriageStore.getState().loadPriority(null);
+      useThreadStore.getState().updateThread("appena-letta", { isRead: true });
+
+      // The reload still finds it unread in the database.
+      await useTriageStore.getState().loadPriority(null);
+
+      expect(useTriageStore.getState().priority[0]?.thread.isRead).toBe(true);
+      expect(useThreadStore.getState().threadMap.get("appena-letta")?.isRead).toBe(true);
     });
 
     it("lets the reading pane find a priority thread the list has not loaded, without adding it to the list", async () => {
@@ -245,8 +282,22 @@ describe("triageStore", () => {
       expect(dismissPriorityThread).toHaveBeenCalledWith("acc1", "t1", "t1:1000");
     });
 
+    it("fills the free place with the next thread waiting, for the same account and filter", async () => {
+      const six = ["t1", "t2", "t3", "t4", "t5", "t6"].map((id) => priority(id));
+      vi.mocked(getPriorityThreads).mockResolvedValueOnce(six.slice(0, 5));
+      await useTriageStore.getState().loadPriority("acc1", "unread");
+      vi.mocked(getPriorityThreads).mockResolvedValue(six.slice(1));
+
+      await useTriageStore.getState().dismissPriority(useTriageStore.getState().priority[0]!);
+
+      expect(getPriorityThreads).toHaveBeenCalledTimes(2);
+      expect(getPriorityThreads).toHaveBeenLastCalledWith("acc1", 5, expect.any(Number), { readFilter: "unread", exclude: expect.any(Function) });
+      expect(useTriageStore.getState().priority.map((p) => p.thread.id)).toEqual(["t2", "t3", "t4", "t5", "t6"]);
+    });
+
     it("removes only the thread of that account when two accounts share an id", async () => {
-      vi.mocked(getPriorityThreads).mockResolvedValue([priority("t1", "acc1"), priority("t1", "acc2")]);
+      vi.mocked(getPriorityThreads).mockResolvedValueOnce([priority("t1", "acc1"), priority("t1", "acc2")]);
+      vi.mocked(getPriorityThreads).mockResolvedValue([priority("t1", "acc1")]);
       await useTriageStore.getState().loadPriority(null);
 
       await useTriageStore.getState().dismissPriority(useTriageStore.getState().priority[1]!);
@@ -267,6 +318,76 @@ describe("triageStore", () => {
       await loading;
 
       expect(useTriageStore.getState().priority).toEqual([]);
+    });
+  });
+
+  describe("followThreadActions", () => {
+    /** What the store asked the query to leave out, at its latest read. */
+    const excluded = (id: string) => vi.mocked(getPriorityThreads).mock.lastCall?.[3]?.exclude?.("acc1", id);
+
+    it("takes an archived, deleted or moved thread out at once, and the next one waiting comes in", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValueOnce([priority("t1"), priority("t2")]);
+      await useTriageStore.getState().loadPriority(null);
+      const stop = followThreadActions();
+      // The database still has "t1" in the inbox: the archive is sent when the undo window closes.
+      vi.mocked(getPriorityThreads).mockImplementation(async (_account, _limit, _now, options) =>
+        [priority("t1"), priority("t2"), priority("t3")].filter((item) => !options?.exclude?.("acc1", item.thread.id)),
+      );
+
+      useThreadStore.getState().removeThread("t1");
+
+      expect(useTriageStore.getState().priority.map((p) => p.thread.id)).toEqual(["t2"]);
+      await vi.waitFor(() => expect(useTriageStore.getState().priority.map((p) => p.thread.id)).toEqual(["t2", "t3"]));
+      expect(useThreadStore.getState().threadMap.has("t1")).toBe(false);
+      stop();
+    });
+
+    it("does not bring the thread back when a sync ends inside the undo window, and does after an undo", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValue([priority("t1"), priority("t2")]);
+      await useTriageStore.getState().loadPriority(null);
+      const stop = followThreadActions();
+      useThreadStore.getState().removeThreads(["t1"]);
+      await vi.waitFor(() => expect(getPriorityThreads).toHaveBeenCalledTimes(2));
+
+      // A sync ends: the section reads again, and the reader's copy with it.
+      await useTriageStore.getState().loadPriority(null);
+      expect(excluded("t1")).toBe(true);
+      expect(excluded("t2")).toBe(false);
+      expect(useThreadStore.getState().threadMap.has("t1")).toBe(false);
+
+      // Ctrl+Z.
+      clearPendingRemovals(["t1"]);
+      await useTriageStore.getState().loadPriority(null);
+      expect(excluded("t1")).toBe(false);
+      expect(useThreadStore.getState().threadMap.has("t1")).toBe(true);
+      stop();
+    });
+
+    it("shows a thread as read or starred as soon as the user makes it so", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValue([priority("da-leggere"), priority("t2")]);
+      await useTriageStore.getState().loadPriority(null);
+      const stop = followThreadActions();
+      const before = useTriageStore.getState().priority;
+
+      useThreadStore.getState().updateThread("da-leggere", { isRead: true });
+      expect(useTriageStore.getState().priority.map((p) => p.thread.isRead)).toEqual([true, false]);
+      useThreadStore.getState().updateThread("da-leggere", { isStarred: true });
+      expect(useTriageStore.getState().priority[0]?.thread).toMatchObject({ isRead: true, isStarred: true });
+
+      // Nothing else was read from the database for this, and the other row is untouched.
+      expect(getPriorityThreads).toHaveBeenCalledTimes(1);
+      expect(useTriageStore.getState().priority[1]).toBe(before[1]);
+      stop();
+    });
+
+    it("stops following when the section goes away", async () => {
+      vi.mocked(getPriorityThreads).mockResolvedValue([priority("t1")]);
+      await useTriageStore.getState().loadPriority(null);
+      followThreadActions()();
+
+      useThreadStore.getState().removeThread("t1");
+
+      expect(useTriageStore.getState().priority).toHaveLength(1);
     });
   });
 

@@ -481,8 +481,19 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return () => { cancelled = true; };
   }, [threadIdKey, activeLabel, activeCategory, activeAccountId]);
 
+  // A thread opened from the "Prioritarie" section must not pull the list
+  // down to that thread's own row: the section, at the top, would scroll away.
+  const openedFromPriorityRef = useRef<string | null>(null);
+  const handlePriorityOpen = useCallback((thread: Thread) => {
+    if (thread.id !== selectedThreadId) openedFromPriorityRef.current = thread.id;
+    handleThreadClick(thread);
+  }, [handleThreadClick, selectedThreadId]);
+
   // Auto-scroll selected thread into view (triggered by keyboard navigation)
   useEffect(() => {
+    const fromPriority = openedFromPriorityRef.current === selectedThreadId;
+    openedFromPriorityRef.current = null;
+    if (fromPriority) return;
     if (!selectedThreadId || !scrollContainerRef.current) return;
     const el = scrollContainerRef.current.querySelector(`[data-thread-id="${CSS.escape(selectedThreadId)}"]`);
     if (el) {
@@ -620,6 +631,11 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
       {/* Thread list */}
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
+        {/* Threads that wait for an answer (inbox only, not while searching), also above an empty list */}
+        {activeLabel === "inbox" && (activeCategory === "All" || activeCategory === "Primary")
+          && searchResults === null && searchThreadIds === null && (
+          <PrioritySection accountId={listAccountId} readFilter={readFilter} onOpen={handlePriorityOpen} />
+        )}
         {isLoading && threads.length === 0 ? (
           <EmailListSkeleton />
         ) : filteredThreads.length === 0 && bundleRules.length === 0 ? (
@@ -632,11 +648,6 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           />
         ) : (
           <>
-            {/* Threads that wait for an answer (inbox only, not while searching) */}
-            {activeLabel === "inbox" && (activeCategory === "All" || activeCategory === "Primary")
-              && searchResults === null && searchThreadIds === null && (
-              <PrioritySection accountId={listAccountId} onOpen={handleThreadClick} />
-            )}
             {/* Bundle rows for "All" inbox view */}
             {activeLabel === "inbox" && activeCategory === "All" && bundleRules.map((rule) => {
               const summary = bundleSummaries.get(rule.category);
