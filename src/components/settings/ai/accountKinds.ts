@@ -1,5 +1,7 @@
 import type { ComponentType } from "react";
 import type { AiAccountInfo, AiAccountKind, AiTier } from "@/services/ai/types";
+import { openChatGptUsage } from "@/components/ui/ChatGptPlanNotice";
+import { ChatGptAccountRow, ChatGptConnect, disconnectBeforeDelete } from "./ChatGptConnect";
 
 /** One input of the standard account form. */
 export interface AiAccountField {
@@ -23,6 +25,13 @@ export interface AiAccountFormProps {
    */
   onSaved: (account: { id: string; kind: AiAccountKind }) => void;
   onCancel: () => void;
+}
+
+/** What a kind's own line under an account of the list receives. */
+export interface AiAccountRowProps {
+  account: AiAccountInfo;
+  /** Opens the kind's form for this account. */
+  onEdit: () => void;
 }
 
 export interface AiAccountKindDef {
@@ -49,6 +58,28 @@ export interface AiAccountKindDef {
   startingModel?: (account: AiAccountInfo, tier: AiTier) => string | Promise<string>;
   /** A kind's own way to add or edit an account (for example a sign-in flow). */
   component?: ComponentType<AiAccountFormProps>;
+  /** Shown under each account of the kind in the list (for example how it is paid for, and a way to disconnect). */
+  rowExtra?: ComponentType<AiAccountRowProps>;
+  /** What an account of the kind lacks when it has no credentials, instead of "Manca la chiave.". */
+  notReadyMessage?: string;
+  /**
+   * Runs before an account of the kind is deleted (for example to end its
+   * session at the provider). The deletion goes on whatever it does; a
+   * sentence it returns is shown to the user afterwards.
+   */
+  beforeDelete?: (account: AiAccountInfo) => Promise<string | null>;
+  /** The question asked before deleting an account of the kind, instead of the one about its key. */
+  deleteMessage?: (label: string) => string;
+  /**
+   * One sentence the user has to accept before an account of the kind is put
+   * on the line for automatic jobs; it then stays under that step.
+   */
+  backgroundConsent?: string;
+  /**
+   * Shown under every step of the kind on a line, next to where its model is
+   * chosen: how the step is paid for, and a link to where that is managed.
+   */
+  stepNote?: { text: string; link?: { label: string; open: () => void } };
 }
 
 const kinds = new Map<AiAccountKind, AiAccountKindDef>();
@@ -167,4 +198,23 @@ registerAiAccountKind({
   defaults: { label: "Server locale", baseUrl: "http://localhost:1234" },
   freeTextModel: true,
   joinsBackgroundLine: true,
+});
+
+registerAiAccountKind({
+  kind: "chatgpt",
+  label: "ChatGPT",
+  description: "Con il tuo piano ChatGPT (Plus o Pro): accedi dal browser, senza chiave API.",
+  fields: [],
+  defaults: { label: "ChatGPT" },
+  freeTextModel: false,
+  // A personal plan works for automatic jobs only when the user says so, step by step.
+  joinsBackgroundLine: false,
+  component: ChatGptConnect,
+  rowExtra: ChatGptAccountRow,
+  notReadyMessage: "Accesso a ChatGPT non attivo: accedi di nuovo.",
+  beforeDelete: disconnectBeforeDelete,
+  deleteMessage: (label) =>
+    `«${label}» viene disconnesso da ChatGPT ed eliminato, e tolto dalla linea di fallback e dai lavori automatici.`,
+  backgroundConsent: "Userà il tuo piano ChatGPT anche per i lavori automatici.",
+  stepNote: { text: "Usa il piano ChatGPT", link: { label: "Gestisci utilizzo", open: openChatGptUsage } },
 });

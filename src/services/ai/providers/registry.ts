@@ -1,3 +1,4 @@
+import { chatGptCredentialMark } from "../chatgpt/credentials";
 import { AiError, type AiErrorCode } from "../errors";
 import type { AiAccount, AiAccountKind, AiProviderClient } from "../types";
 
@@ -8,24 +9,34 @@ interface Registration {
   factory: AiProviderFactory;
   requiresSecret: boolean;
   requiresBaseUrl: boolean;
+  credentialMark?: (account: AiAccount) => string | null;
 }
 
 const registrations = new Map<AiAccountKind, Registration>();
 
 /**
- * Makes a kind usable. The built-in kinds are registered below; `chatgpt` is
- * registered by its own unit. An account whose kind has no factory is
- * skipped by the router as NOT_CONFIGURED.
+ * Makes a kind usable. The built-in kinds are registered below. An account
+ * whose kind has no factory is skipped by the router as NOT_CONFIGURED.
+ *
+ * `credentialMark` is for a kind whose secret changes by itself (tokens that
+ * are renewed): it returns what stays the same from one renewal to the next,
+ * so that a renewal is not taken for a change of configuration, and null
+ * when the secret holds no credentials the kind can use.
  */
 export function registerAiProvider(
   kind: AiAccountKind,
   factory: AiProviderFactory,
-  opts: { requiresSecret?: boolean; requiresBaseUrl?: boolean } = {},
+  opts: {
+    requiresSecret?: boolean;
+    requiresBaseUrl?: boolean;
+    credentialMark?: (account: AiAccount) => string | null;
+  } = {},
 ): void {
   registrations.set(kind, {
     factory,
     requiresSecret: opts.requiresSecret ?? true,
     requiresBaseUrl: opts.requiresBaseUrl ?? false,
+    credentialMark: opts.credentialMark,
   });
 }
 
@@ -39,7 +50,18 @@ export function accountProblem(account: AiAccount): AiErrorCode | null {
   if (!registration) return "NOT_CONFIGURED";
   if (registration.requiresSecret && !account.secret) return "NOT_CONFIGURED";
   if (registration.requiresBaseUrl && !account.baseUrl) return "NOT_CONFIGURED";
+  // A kind that reads its own credentials also says when there are none it can use.
+  if (registration.credentialMark && registration.credentialMark(account) === null) return "NOT_CONFIGURED";
   return null;
+}
+
+/**
+ * What identifies the credentials an account is used with, for noticing that
+ * they were changed: the secret itself, unless the kind says otherwise.
+ */
+export function accountCredentialMark(account: AiAccount): string | null {
+  const custom = registrations.get(account.kind)?.credentialMark;
+  return custom ? custom(account) : account.secret;
 }
 
 export async function createProviderClient(account: AiAccount, model: string): Promise<AiProviderClient> {
@@ -93,4 +115,15 @@ registerAiProvider(
     });
   },
   { requiresSecret: false, requiresBaseUrl: true },
+);
+
+// The ChatGPT plan, through Sign in with ChatGPT: the secret holds OAuth
+// tokens, which the provider reads (and renews) by account id at every call.
+registerAiProvider(
+  "chatgpt",
+  async (account, model) => {
+    const { createChatGptProvider } = await import("../chatgpt/provider");
+    return createChatGptProvider({ accountId: account.id, model });
+  },
+  { credentialMark: chatGptCredentialMark },
 );

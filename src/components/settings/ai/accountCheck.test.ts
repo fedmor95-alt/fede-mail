@@ -34,8 +34,15 @@ describe("checkAiAccount", () => {
       ok: false,
       message: "Manca l'indirizzo del server.",
     });
-    expect(accountSetupProblem(aiAccount({ kind: "chatgpt" }))).toBe(
+    expect(accountSetupProblem(aiAccount({ kind: "future_kind" as never }))).toBe(
       "Questo tipo di account non è disponibile in questa versione.",
+    );
+    // A ChatGPT account has a sign-in, not a key: without one (or with something else saved) it says so.
+    expect(accountSetupProblem(aiAccount({ kind: "chatgpt", secret: null }))).toBe(
+      "Accesso a ChatGPT non attivo: accedi di nuovo.",
+    );
+    expect(accountSetupProblem(aiAccount({ kind: "chatgpt", secret: "key-1" }))).toBe(
+      "Accesso a ChatGPT non attivo: accedi di nuovo.",
     );
     expect(accountSetupProblem(aiAccount({ kind: "ollama", secret: null, baseUrl: null }))).toBeNull();
     expect(getProviderClient).not.toHaveBeenCalled();

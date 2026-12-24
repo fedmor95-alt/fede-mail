@@ -205,4 +205,18 @@ describe("aiAccounts", () => {
     expect(listener).toHaveBeenCalledTimes(3);
     expect(mockDb.execute).toHaveBeenLastCalledWith("DELETE FROM ai_accounts WHERE id = $1", ["a1"]);
   });
+
+  it("saves a renewed secret quietly when asked to", async () => {
+    const listener = vi.fn();
+    const off = onAiConfigChanged(listener);
+
+    await updateAiAccount("a1", { secret: "renewed" }, { quiet: true });
+    off();
+
+    expect(mockDb.execute).toHaveBeenLastCalledWith("UPDATE ai_accounts SET secret = $1 WHERE id = $2", [
+      "enc(renewed)",
+      "a1",
+    ]);
+    expect(listener).not.toHaveBeenCalled();
+  });
 });

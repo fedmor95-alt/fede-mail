@@ -3,6 +3,7 @@ import { getProviderClient } from "@/services/ai/providerManager";
 import { accountProblem, hasAiProvider } from "@/services/ai/providers/registry";
 import { DEFAULT_MODELS, type AiAccount } from "@/services/ai/types";
 import { getAiAccount } from "@/services/db/aiAccounts";
+import { getAiAccountKind } from "./accountKinds";
 
 export type AiAccountCheck = { ok: true } | { ok: false; message: string };
 
@@ -14,7 +15,8 @@ export function accountSetupProblem(account: AiAccount): string | null {
   if (!accountProblem(account)) return null;
   // The registry says something required is missing: the address for a server, otherwise the key.
   const needsAddress = account.kind === "openai_compatible" && !account.baseUrl;
-  return needsAddress ? "Manca l'indirizzo del server." : "Manca la chiave.";
+  if (needsAddress) return "Manca l'indirizzo del server.";
+  return getAiAccountKind(account.kind)?.notReadyMessage ?? "Manca la chiave.";
 }
 
 /**

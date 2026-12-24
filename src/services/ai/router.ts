@@ -5,7 +5,7 @@ import { AiError, toAiError, type AiAttempt, type AiErrorCode } from "./errors";
 import { resolveLine, type ResolvedLineStep } from "./line";
 import { textMark } from "./mark";
 import { getProviderClient } from "./providerManager";
-import { accountProblem } from "./providers/registry";
+import { accountCredentialMark, accountProblem } from "./providers/registry";
 import { isLocalKind, type AiAccount, type AiAccountKind, type AiMessage, type AiRequest, type AiTier } from "./types";
 
 export type { AiTier } from "./types";
@@ -42,8 +42,8 @@ export interface AiLineStepStatus {
   model: string;
   /** Why the step cannot be used at all, or null. */
   problem: AiErrorCode | null;
-  /** Set while the account is being left alone after a failure. */
-  cooldown: { code: AiErrorCode; until: number } | null;
+  /** Set while the account is being left alone after a failure; `message` is the sentence that failure came with. */
+  cooldown: { code: AiErrorCode; until: number; message?: string } | null;
 }
 
 /** Characters of input a step is given when its account does not say otherwise. */
@@ -68,7 +68,7 @@ const COOLDOWN_MS: Partial<Record<AiErrorCode, number>> = {
   TIMEOUT: 30_000,
 };
 
-const cooldowns = new Map<string, { code: AiErrorCode; until: number }>();
+const cooldowns = new Map<string, { code: AiErrorCode; until: number; message?: string }>();
 const cooldownListeners = new Set<() => void>();
 
 function cooldownsChanged(): void {
@@ -117,7 +117,9 @@ const seenConfig: Partial<Record<AiTier, string>> = {};
  */
 function noteConfig(tier: AiTier, steps: ResolvedLineStep[]): void {
   const current = textMark(
-    JSON.stringify(steps.map((s) => [s.accountId, s.model, s.account.kind, s.account.baseUrl, s.account.secret])),
+    JSON.stringify(
+      steps.map((s) => [s.accountId, s.model, s.account.kind, s.account.baseUrl, accountCredentialMark(s.account)]),
+    ),
   );
   const before = seenConfig[tier];
   seenConfig[tier] = current;
@@ -349,7 +351,7 @@ async function runLine<T>(
         error = err;
         const pause = COOLDOWN_MS[error.code];
         if (pause) {
-          cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause });
+          cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause, message: error.message });
           cooldownsChanged();
         }
       }

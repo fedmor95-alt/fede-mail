@@ -29,7 +29,8 @@ function stepTrouble(step: AiLineStep, status: AiLineStepStatus[] | undefined): 
   if (!current) return null;
   if (current.problem) return "Questo account non è pronto: controllalo qui sopra.";
   if (current.cooldown && current.cooldown.until > Date.now()) {
-    return `In pausa per poco dopo un errore: ${aiErrorMessageForCode(current.cooldown.code)}`;
+    // The failure's own sentence says more than the one for its code (which, for one, speaks of a key).
+    return `In pausa per poco dopo un errore: ${current.cooldown.message ?? aiErrorMessageForCode(current.cooldown.code)}`;
   }
   return null;
 }
@@ -38,6 +39,14 @@ function stepTrouble(step: AiLineStep, status: AiLineStepStatus[] | undefined): 
 interface Row {
   id: number;
   step: AiLineStep;
+}
+
+/** A step that waits for the user's yes before it is put on the line. */
+interface PendingConsent {
+  /** The row whose account is being changed, or "new" for a step being added. */
+  rowId: number | "new";
+  step: AiLineStep;
+  text: string;
 }
 
 function sameStep(a: AiLineStep, b: AiLineStep): boolean {
@@ -65,7 +74,15 @@ export function reconcileRows(previous: Row[], steps: AiLineStep[], newId: () =>
 /** The ordered steps of a line: which account and model to try first, second, and so on. */
 export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
-  const proposal = nextStep(accounts, steps, tier);
+  // Accounts the user said no to when "add step" proposed them: the next
+  // proposal skips them, unless nothing else is left to propose.
+  const [declined, setDeclined] = useState<ReadonlySet<string>>(() => new Set());
+  const proposal =
+    nextStep(
+      accounts.filter((a) => !declined.has(a.id)),
+      steps,
+      tier,
+    ) ?? nextStep(accounts, steps, tier);
 
   // Rows are keyed by an id of their own, not by what the step says: a row
   // that changes model or place stays the same element, and so keeps the
@@ -76,6 +93,11 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
   const rows = rowsRef.current;
 
   const [note, setNote] = useState<{ rowId: number; text: string } | null>(null);
+  const [asking, setAsking] = useState<PendingConsent | null>(null);
+
+  /** What the user has to accept before this account works on the line, or null. */
+  const consentFor = (account: Pick<AiAccountInfo, "kind"> | undefined): string | null =>
+    tier === "background" && account ? (getAiAccountKind(account.kind)?.backgroundConsent ?? null) : null;
   const items = useRef(new Map<number, HTMLLIElement>());
   const focusAfterMove = useRef<{ rowId: number; action: "up" | "down" } | null>(null);
 
@@ -97,8 +119,43 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
   const commit = (next: Row[]) => {
     rowsRef.current = next;
     setNote(null);
+    setAsking(null);
     onChange(next.map((row) => row.step));
   };
+
+  /** Puts on the line the step the user has just said yes to. */
+  const acceptAsked = () => {
+    if (!asking) return;
+    const current = rowsRef.current;
+    if (asking.rowId === "new") {
+      commit([...current, { id: ++lastId.current, step: asking.step }]);
+    } else if (current.some((row) => row.id === asking.rowId)) {
+      commit(current.map((row) => (row.id === asking.rowId ? { id: row.id, step: asking.step } : row)));
+    } else {
+      setAsking(null);
+    }
+  };
+
+  /** The user said no: a step that was being added is not proposed again while another can be. */
+  const declineAsked = () => {
+    if (asking?.rowId === "new") {
+      const refused = asking.step.accountId;
+      setDeclined((before) => new Set(before).add(refused));
+    }
+    setAsking(null);
+  };
+
+  const consentPrompt = (pending: PendingConsent) => (
+    <div role="group" aria-label="Conferma" className="mt-1 ml-5.5 flex flex-wrap items-center gap-2">
+      <p className="text-xs text-text-primary">{pending.text}</p>
+      <Button size="xs" onClick={acceptAsked} className="bg-bg-tertiary text-text-primary border border-border-primary">
+        Va bene
+      </Button>
+      <Button size="xs" onClick={declineAsked}>
+        Annulla
+      </Button>
+    </div>
+  );
 
   const replace = (index: number, step: AiLineStep) =>
     commit(rows.map((row, i) => (i === index ? { id: row.id, step } : row)));
@@ -113,7 +170,26 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
       setNote({ rowId: row.id, text: `«${picked.label}» è già nella linea con tutti i suoi modelli.` });
       return;
     }
-    replace(index, { accountId: picked.id, model });
+    const step = { accountId: picked.id, model };
+    const consent = consentFor(picked);
+    if (consent) {
+      // The row keeps its account until the user says yes.
+      setNote(null);
+      setAsking({ rowId: row.id, step, text: consent });
+      return;
+    }
+    replace(index, step);
+  };
+
+  const addStep = () => {
+    if (!proposal) return;
+    const consent = consentFor(byId.get(proposal.accountId));
+    if (consent) {
+      setNote(null);
+      setAsking({ rowId: "new", step: proposal, text: consent });
+      return;
+    }
+    commit([...rows, { id: ++lastId.current, step: proposal }]);
   };
 
   /** False when the model was turned down (another step already is that account and model). */
@@ -160,6 +236,9 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
           if (!account) return null;
           const position = index + 1;
           const trouble = stepTrouble(step, status);
+          const consented = consentFor(account);
+          const stepNote = getAiAccountKind(account.kind)?.stepNote;
+          const noteText = consented ?? stepNote?.text;
           return (
             <li
               key={id}
@@ -228,15 +307,27 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   {note.text}
                 </p>
               )}
+              {asking?.rowId === id && consentPrompt(asking)}
+              {noteText && (
+                <p className="text-xs text-text-tertiary mt-1 ml-5.5 flex flex-wrap items-center gap-x-2">
+                  <span>{noteText}</span>
+                  {stepNote?.link && (
+                    <button type="button" onClick={stepNote.link.open} className="text-accent hover:underline">
+                      {stepNote.link.label}
+                    </button>
+                  )}
+                </p>
+              )}
               {trouble && <p className="text-xs text-warning mt-1 ml-5.5">{trouble}</p>}
             </li>
           );
         })}
       </ol>
+      {asking?.rowId === "new" && consentPrompt(asking)}
       <Button
         icon={<Plus size={14} />}
         disabled={!proposal}
-        onClick={() => proposal && commit([...rows, { id: ++lastId.current, step: proposal }])}
+        onClick={addStep}
         className="bg-bg-tertiary text-text-primary border border-border-primary"
       >
         Aggiungi passo

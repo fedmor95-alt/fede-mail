@@ -113,12 +113,17 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_os::init())
         .manage(imap::idle::IdleWatchers::default())
+        .manage(oauth::OAuthListeners::default())
         .invoke_handler(tauri::generate_handler![
             quit_app,
             is_local_build,
             oauth::start_oauth_server,
             oauth::oauth_exchange_token,
             oauth::oauth_refresh_token,
+            oauth::oauth_listen,
+            oauth::oauth_wait,
+            oauth::oauth_cancel,
+            oauth::oauth_post_form,
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,

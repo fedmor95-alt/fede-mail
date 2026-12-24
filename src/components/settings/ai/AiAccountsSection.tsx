@@ -87,8 +87,13 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     // The form open for this account has nothing left to save to.
     setEditing((current) => (current && !current.picking && current.account?.id === account.id ? null : current));
     try {
+      // What the kind has to do first (ending a session, say) never keeps the account from being deleted.
+      const said = await getAiAccountKind(account.kind)
+        ?.beforeDelete?.(account)
+        .catch(() => null);
       await removeAccountFromLines(account.id);
       await deleteAiAccount(account.id);
+      setNotice(said ?? null);
     } catch {
       setNotice("Non sono riuscito a eliminare l'account. Riprova.");
     }
@@ -99,6 +104,13 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
     const def = getAiAccountKind(account.kind);
     if (def) setEditing({ picking: false, def, account });
   };
+
+  // The form works on the account as it is now, not as it was when the form
+  // was opened: it may have been disconnected, or renamed, from its row meanwhile.
+  const edited =
+    editing && !editing.picking
+      ? { def: editing.def, account: accounts.find((a) => a.id === editing.account?.id) ?? editing.account }
+      : null;
 
   return (
     <div className="space-y-3">
@@ -120,6 +132,7 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
           {accounts.map((account) => {
             const check = checks[account.id]?.result;
             const failed = check && check !== "checking" && !check.ok ? check.message : null;
+            const RowExtra = getAiAccountKind(account.kind)?.rowExtra;
             return (
               <li key={account.id} className="rounded-md border border-border-primary px-3 py-2">
                 <div className="flex items-center gap-2">
@@ -157,6 +170,11 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
                     onClick={() => setDeleting(account)}
                   />
                 </div>
+                {RowExtra && (
+                  <div className="mt-1.5 ml-4">
+                    <RowExtra account={account} onEdit={() => startEdit(account)} />
+                  </div>
+                )}
                 {failed && <p className="text-xs text-danger mt-1.5">{failed}</p>}
                 {shown === account.id && check === "checking" && (
                   <p className="text-xs text-text-tertiary mt-1.5">Prova in corso...</p>
@@ -207,15 +225,15 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
         </div>
       )}
 
-      {editing && !editing.picking && (
+      {edited && (
         <div className="rounded-md border border-border-primary p-3 space-y-3">
           <p className="text-sm text-text-secondary">
-            {editing.account ? `Modifica ${editing.account.label}` : editing.def.label}
+            {edited.account ? `Modifica ${edited.account.label}` : edited.def.label}
           </p>
           {/* One form per account (or per kind of new account): opening another one starts from its own values. */}
           <KindForm
-            key={editing.account ? `edit:${editing.account.id}` : `new:${editing.def.kind}`}
-            editing={editing}
+            key={edited.account ? `edit:${edited.account.id}` : `new:${edited.def.kind}`}
+            editing={edited}
             onSaved={handleSaved}
             onCancel={() => setEditing(null)}
           />
@@ -227,7 +245,10 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
         onClose={() => setDeleting(null)}
         onConfirm={() => void confirmDelete()}
         title="Eliminare l'account?"
-        message={`«${deleting?.label ?? ""}» viene eliminato insieme alla sua chiave, e tolto dalla linea di fallback e dai lavori automatici.`}
+        message={
+          (deleting && getAiAccountKind(deleting.kind)?.deleteMessage?.(deleting.label)) ??
+          `«${deleting?.label ?? ""}» viene eliminato insieme alla sua chiave, e tolto dalla linea di fallback e dai lavori automatici.`
+        }
         confirmLabel="Elimina"
         variant="danger"
       />

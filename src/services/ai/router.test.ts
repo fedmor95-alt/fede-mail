@@ -42,7 +42,7 @@ import {
   runAi,
   runAiJson,
 } from "./router";
-import { AiError, type AiErrorCode } from "./errors";
+import { AiError, aiErrorMessageForCode, type AiErrorCode } from "./errors";
 import { notifyAiConfigChanged } from "./configEvents";
 import { resetAiStatusStore, useAiStatusStore } from "@/stores/aiStatusStore";
 import type { AiAccount, AiAccountKind, AiRequest } from "./types";
@@ -203,7 +203,7 @@ describe("router", () => {
       expect(notice).toMatchObject({ fellBack: true, firstLabel: "A", servedBy: { label: "B", model: "b-model" } });
     });
 
-    it("skips an account without a key, or of a kind nobody registered, without calling it", async () => {
+    it("skips an account without a key, or without a sign-in it can use, without calling it", async () => {
       const noKey = addAccount("a", "claude", { secret: null });
       const chatgpt = addAccount("g", "chatgpt");
       addAccount("b");
@@ -450,6 +450,27 @@ describe("router", () => {
       expect((await getLineStatus())[0]?.cooldown?.code).toBe("AUTH_ERROR");
     });
 
+    it("keeps the sentence the failure came with, to say why the account is left alone", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(async () => {
+        throw new AiError("AUTH_ERROR", "Il tuo account non può usare il piano da altre app.");
+      });
+      const b = addAccount("b");
+      b.mockImplementationOnce(failing("RATE_LIMITED"));
+      addAccount("c");
+      setLine("interactive", "a", "b", "c");
+
+      await runAi(ask, hello);
+
+      const [first, second] = await getLineStatus();
+      expect(first?.cooldown).toMatchObject({
+        code: "AUTH_ERROR",
+        message: "Il tuo account non può usare il piano da altre app.",
+      });
+      // A failure with no words of its own carries the sentence of its code.
+      expect(second?.cooldown).toMatchObject({ code: "RATE_LIMITED", message: aiErrorMessageForCode("RATE_LIMITED") });
+    });
+
     it.each<[AiErrorCode, number]>([
       ["AUTH_ERROR", 10 * 60_000],
       ["QUOTA_EXCEEDED", 10 * 60_000],
@@ -533,6 +554,28 @@ describe("router", () => {
       expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
 
       (accounts[0] as AiAccount).secret = "the right key";
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+
+    // A ChatGPT account renews its tokens about every hour, by itself.
+    it("keeps the pause of a ChatGPT account whose tokens were only renewed", async () => {
+      const signedIn = (accessToken: string, subject = "user-1") =>
+        JSON.stringify({ version: 1, clientId: "oaiapp_abc", subject, accessToken, refreshToken: `r-${accessToken}` });
+      const plan = addAccount("a", "chatgpt", { secret: signedIn("at-1") });
+      plan.mockImplementationOnce(failing("QUOTA_EXCEEDED"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+      expect((await getLineStatus())[0]?.cooldown?.code).toBe("QUOTA_EXCEEDED");
+
+      (accounts[0] as AiAccount).secret = signedIn("at-2");
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
+      expect(plan).toHaveBeenCalledTimes(1);
+
+      // Someone else signing in on that account is a change like a new key.
+      (accounts[0] as AiAccount).secret = signedIn("at-3", "user-2");
 
       expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
     });
