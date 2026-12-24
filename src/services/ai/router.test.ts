@@ -203,7 +203,7 @@ describe("router", () => {
       expect(notice).toMatchObject({ fellBack: true, firstLabel: "A", servedBy: { label: "B", model: "b-model" } });
     });
 
-    it("skips an account without a key, or of a kind nobody registered, without calling it", async () => {
+    it("skips an account without a key, or without a sign-in it can use, without calling it", async () => {
       const noKey = addAccount("a", "claude", { secret: null });
       const chatgpt = addAccount("g", "chatgpt");
       addAccount("b");
@@ -533,6 +533,28 @@ describe("router", () => {
       expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
 
       (accounts[0] as AiAccount).secret = "the right key";
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
+    });
+
+    // A ChatGPT account renews its tokens about every hour, by itself.
+    it("keeps the pause of a ChatGPT account whose tokens were only renewed", async () => {
+      const signedIn = (accessToken: string, subject = "user-1") =>
+        JSON.stringify({ version: 1, clientId: "oaiapp_abc", subject, accessToken, refreshToken: `r-${accessToken}` });
+      const plan = addAccount("a", "chatgpt", { secret: signedIn("at-1") });
+      plan.mockImplementationOnce(failing("QUOTA_EXCEEDED"));
+      addAccount("b");
+      setLine("interactive", "a", "b");
+      await runAi(ask, hello);
+      expect((await getLineStatus())[0]?.cooldown?.code).toBe("QUOTA_EXCEEDED");
+
+      (accounts[0] as AiAccount).secret = signedIn("at-2");
+
+      expect((await runAi(ask, hello)).servedBy.accountId).toBe("b");
+      expect(plan).toHaveBeenCalledTimes(1);
+
+      // Someone else signing in on that account is a change like a new key.
+      (accounts[0] as AiAccount).secret = signedIn("at-3", "user-2");
 
       expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
     });

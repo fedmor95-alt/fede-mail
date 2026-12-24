@@ -5,7 +5,7 @@ import { AiError, toAiError, type AiAttempt, type AiErrorCode } from "./errors";
 import { resolveLine, type ResolvedLineStep } from "./line";
 import { textMark } from "./mark";
 import { getProviderClient } from "./providerManager";
-import { accountProblem } from "./providers/registry";
+import { accountCredentialMark, accountProblem } from "./providers/registry";
 import { isLocalKind, type AiAccount, type AiAccountKind, type AiMessage, type AiRequest, type AiTier } from "./types";
 
 export type { AiTier } from "./types";
@@ -117,7 +117,9 @@ const seenConfig: Partial<Record<AiTier, string>> = {};
  */
 function noteConfig(tier: AiTier, steps: ResolvedLineStep[]): void {
   const current = textMark(
-    JSON.stringify(steps.map((s) => [s.accountId, s.model, s.account.kind, s.account.baseUrl, s.account.secret])),
+    JSON.stringify(
+      steps.map((s) => [s.accountId, s.model, s.account.kind, s.account.baseUrl, accountCredentialMark(s.account)]),
+    ),
   );
   const before = seenConfig[tier];
   seenConfig[tier] = current;

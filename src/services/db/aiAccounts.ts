@@ -151,7 +151,16 @@ export interface AiAccountChanges {
   meta?: AiAccountMeta;
 }
 
-export async function updateAiAccount(id: string, changes: AiAccountChanges): Promise<void> {
+/**
+ * `quiet` saves without the "configuration changed" notice. It is for a
+ * secret renewed in place (an OAuth token that rotates): the account is the
+ * one it was, and nothing that reacts to the user's changes should run.
+ */
+export async function updateAiAccount(
+  id: string,
+  changes: AiAccountChanges,
+  opts: { quiet?: boolean } = {},
+): Promise<void> {
   const sets: string[] = [];
   const params: unknown[] = [];
   const set = (column: string, value: unknown) => {
@@ -168,7 +177,7 @@ export async function updateAiAccount(id: string, changes: AiAccountChanges): Pr
   params.push(id);
   const db = await getDb();
   await db.execute(`UPDATE ai_accounts SET ${sets.join(", ")} WHERE id = $${params.length}`, params);
-  notifyAiConfigChanged();
+  if (!opts.quiet) notifyAiConfigChanged();
 }
 
 /** The id of the account made from an old single-provider setting. */
