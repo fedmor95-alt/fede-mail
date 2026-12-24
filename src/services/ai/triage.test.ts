@@ -9,35 +9,79 @@ interface FakeThread {
   message_count: number;
   last_message_at: number | null;
   is_read: number;
+  /** The thread carries the DRAFT label. */
+  has_draft?: number;
   category?: string;
 }
 
-const { state, runAiJson, getBackgroundBudget, isAiFeatureUsable } = vi.hoisted(() => ({
-  state: {
+interface FakeHead {
+  id: string;
+  account_id: string;
+  thread_id: string;
+  from_address: string | null;
+  from_name: string | null;
+  date: number;
+  imap_folder: string | null;
+}
+
+const { state, received, runAiJson, getBackgroundBudget, isAiFeatureUsable } = vi.hoisted(() => {
+  const state = {
     threads: [] as FakeThread[],
     results: new Map<string, { content: string; fingerprint: string; model: string | null }>(),
-    heads: [] as { id: string; account_id: string; thread_id: string; from_address: string | null; from_name: string | null; date: number }[],
+    heads: [] as FakeHead[],
     bodies: new Map<string, { body_text: string | null; body_html: string | null; snippet: string | null }>(),
     own: new Map<string, Set<string>>(),
+    folders: new Map<string, { drafts?: string; sent?: string }>(),
     priorityRows: [] as Record<string, unknown>[],
     failWritesFor: new Set<string>(),
-  },
-  runAiJson: vi.fn(),
-  getBackgroundBudget: vi.fn(),
-  isAiFeatureUsable: vi.fn(),
-}));
+  };
+  /** What the database's own query works out: the messages a thread received. */
+  const received = (accountId: string, threadId: string) => {
+    const own = state.own.get(accountId);
+    const folders = state.folders.get(accountId);
+    const heads = state.heads.filter(
+      (h) =>
+        h.account_id === accountId &&
+        h.thread_id === threadId &&
+        !(h.from_address && own?.has(h.from_address.trim().toLowerCase())) &&
+        !(h.imap_folder && (h.imap_folder === folders?.sent || h.imap_folder === folders?.drafts)),
+    );
+    const last = heads.reduce((max, h) => Math.max(max, h.date), 0);
+    return { count: heads.length, last, fingerprint: `t${heads.length}:${last}` };
+  };
+  return { state, received, runAiJson: vi.fn(), getBackgroundBudget: vi.fn(), isAiFeatureUsable: vi.fn() };
+});
 
 vi.mock("./router", () => ({ runAiJson, getBackgroundBudget }));
 vi.mock("./features", () => ({ isAiFeatureUsable }));
 vi.mock("@/services/db/triage", () => ({
   TRIAGE_KIND: "triage",
+  TRIAGE_ATTEMPTS_KIND: "triage_attempts",
   PRIORITY_DISMISSED_KIND: "priority_dismissed",
-  getTriageCandidatePage: vi.fn(async (sinceMs: number, limit: number, offset: number) =>
+  getTriageCandidates: vi.fn(async (sinceMs: number, limit: number, maxAttempts: number) =>
     state.threads
-      .filter((t) => (t.last_message_at ?? 0) >= sinceMs && t.category !== "Promotions" && t.category !== "Social")
-      .sort((a, b) => (b.last_message_at ?? 0) - (a.last_message_at ?? 0))
-      .slice(offset, offset + limit)
-      .map((t) => ({ ...t, triage_fingerprint: state.results.get(`${t.account_id}|${t.id}|triage`)?.fingerprint ?? null })),
+      .filter((t) => t.category !== "Promotions" && t.category !== "Social")
+      .map((t) => {
+        const r = received(t.account_id, t.id);
+        const tried = state.results.get(`${t.account_id}|${t.id}|triage_attempts`);
+        return {
+          ...t,
+          has_draft: t.has_draft ?? 0,
+          received_count: r.count,
+          received_last_at: r.last,
+          received_fingerprint: r.fingerprint,
+          attempts: tried && tried.fingerprint === r.fingerprint ? Number(tried.content) : 0,
+        };
+      })
+      .filter(
+        (row) =>
+          row.received_count > 0 &&
+          row.received_last_at >= sinceMs &&
+          state.results.get(`${row.account_id}|${row.id}|triage`)?.fingerprint !== row.received_fingerprint &&
+          row.attempts < maxAttempts,
+      )
+      .sort((a, b) => b.received_last_at - a.received_last_at)
+      .slice(0, limit),
   ),
   getMessageHeadsForThreads: vi.fn(async (accountId: string, threadIds: string[]) =>
     state.heads
@@ -45,13 +89,22 @@ vi.mock("@/services/db/triage", () => ({
       .sort((a, b) => a.date - b.date),
   ),
   getOwnAddresses: vi.fn(async () => state.own),
+  getOwnFolders: vi.fn(async () => state.folders),
   getTriageRowsForThreads: vi.fn(async (accountId: string | null, threadIds: string[]) =>
     state.threads
       .filter((t) => (accountId === null || t.account_id === accountId) && threadIds.includes(t.id))
       .flatMap((t) => {
         const row = state.results.get(`${t.account_id}|${t.id}|triage`);
         return row
-          ? [{ account_id: t.account_id, thread_id: t.id, fingerprint: row.fingerprint, content: row.content, message_count: t.message_count, last_message_at: t.last_message_at }]
+          ? [{
+              account_id: t.account_id,
+              thread_id: t.id,
+              fingerprint: row.fingerprint,
+              content: row.content,
+              message_count: t.message_count,
+              last_message_at: t.last_message_at,
+              received_fingerprint: received(t.account_id, t.id).fingerprint,
+            }]
           : [];
       }),
   ),
@@ -79,6 +132,7 @@ vi.mock("@/services/db/messages", () => ({
 vi.mock("@/services/db/threads", () => ({ getThreadLabelIds: vi.fn(async () => ["INBOX"]) }));
 
 import {
+  TRIAGE_FIRST_ID,
   TRIAGE_PROMPT,
   dismissPriorityThread,
   findTriageCandidates,
@@ -87,6 +141,7 @@ import {
   onTriageResults,
   parseTriageContent,
   readTriage,
+  readThreadTalk,
   readTriageAnswer,
   resetTriageState,
   runTriage,
@@ -96,7 +151,7 @@ import {
 import { AiError } from "./errors";
 import { setAiResult } from "@/services/db/aiResults";
 import { getMessagesByIds } from "@/services/db/messages";
-import { getTriageCandidatePage } from "@/services/db/triage";
+import { getTriageCandidates, type MessageHead } from "@/services/db/triage";
 import type { AiRunRequest, AiTask } from "./router";
 
 const { extractJsonDocument } = await vi.importActual<typeof import("./router")>("./router");
@@ -119,10 +174,26 @@ function addThread(id: string, overrides: Partial<FakeThread> & { from?: string;
   };
   state.threads.push(row);
   const messageId = `${id}-m1`;
-  state.heads.push({ id: messageId, account_id: row.account_id, thread_id: id, from_address: from, from_name: fromName, date: row.last_message_at ?? 0 });
+  state.heads.push({ id: messageId, account_id: row.account_id, thread_id: id, from_address: from, from_name: fromName, date: row.last_message_at ?? 0, imap_folder: null });
   if (text !== undefined) state.bodies.set(messageId, { body_text: text, body_html: null, snippet: row.snippet });
   else state.bodies.set(messageId, { body_text: null, body_html: null, snippet: row.snippet });
   return row;
+}
+
+/** One more message in a thread, as a sync would store it: the thread's counters follow. */
+function addMessage(
+  threadId: string,
+  message: { from: string; date: number; text?: string; folder?: string; draft?: boolean; accountId?: string },
+) {
+  const accountId = message.accountId ?? "acc1";
+  const thread = state.threads.find((t) => t.id === threadId && t.account_id === accountId)!;
+  thread.message_count += 1;
+  thread.last_message_at = Math.max(thread.last_message_at ?? 0, message.date);
+  if (message.draft) thread.has_draft = 1;
+  const id = `${threadId}-m${thread.message_count}`;
+  state.heads.push({ id, account_id: accountId, thread_id: threadId, from_address: message.from, from_name: null, date: message.date, imap_folder: message.folder ?? null });
+  state.bodies.set(id, { body_text: message.text ?? null, body_html: null, snippet: null });
+  return id;
 }
 
 /** The numbers of the threads in the request the model was given. */
@@ -163,6 +234,7 @@ beforeEach(() => {
   state.heads = [];
   state.bodies.clear();
   state.own = new Map([["acc1", new Set(["io@example.com"])]]);
+  state.folders = new Map();
   state.priorityRows = [];
   state.failWritesFor.clear();
   lastContents = [];
@@ -205,6 +277,12 @@ describe("readTriage", () => {
     expect(long?.summary.endsWith("…")).toBe(true);
   });
 
+  it("keeps the signs for less and more, which are not markup", () => {
+    const triage = readTriage({ summary: "Prezzo < 100 euro e sconto > 20% entro venerdì", priority: "normal" });
+    expect(triage?.summary).toBe("Prezzo < 100 euro e sconto > 20% entro venerdì");
+    expect(readTriage({ summary: "<i>Paga</i> subito se il totale è <3 o >= 10</p>", priority: "normal" })?.summary).toBe("Paga subito se il totale è <3 o >= 10");
+  });
+
   it("reads back what was saved, and nothing from text that is not JSON", () => {
     expect(parseTriageContent('{"summary":"Ok","priority":"high","reason":"money"}')).toEqual({ summary: "Ok", priority: "high", reason: "money" });
     expect(parseTriageContent("non json")).toBeNull();
@@ -212,25 +290,34 @@ describe("readTriage", () => {
 });
 
 describe("readTriageAnswer", () => {
+  const F = TRIAGE_FIRST_ID;
   const item = (id: unknown, priority = "normal") => ({ id, summary: `Riassunto ${String(id)}`, priority, reason: "none" });
 
-  it("reads the object the prompt asks for, or a bare list", () => {
-    expect(readTriageAnswer({ threads: [item(1), item(2)] }, 2)?.size).toBe(2);
-    expect(readTriageAnswer([item(1)], 2)?.size).toBe(1);
+  it("reads the object the prompt asks for, or a bare list, by the thread's place in the batch", () => {
+    const found = readTriageAnswer({ threads: [item(F), item(F + 1)] }, 2);
+    expect([...(found?.keys() ?? [])]).toEqual([1, 2]);
+    expect(readTriageAnswer([item(F)], 2)?.size).toBe(1);
   });
 
   it("ignores ids that were not in the request", () => {
-    const found = readTriageAnswer({ threads: [item(1), item(7), item(0), item(-1), item("abc"), item(1.5)] }, 3);
+    const found = readTriageAnswer({ threads: [item(F), item(F + 3), item(F - 1), item(0), item(-1), item("abc"), item(F + 0.5)] }, 3);
     expect([...(found?.keys() ?? [])]).toEqual([1]);
   });
 
+  it("refuses an answer whose threads were numbered again from 0 or from 1", () => {
+    // The model was shown 101, 102, 103: with numbers of its own nobody can
+    // tell which summary belongs to which thread.
+    expect(readTriageAnswer({ threads: [item(0), item(1), item(2)] }, 3)).toBeNull();
+    expect(readTriageAnswer({ threads: [item(1), item(2), item(3)] }, 3)).toBeNull();
+  });
+
   it("accepts a number written as text and keeps the first of two items with the same id", () => {
-    const found = readTriageAnswer({ threads: [item("2"), { ...item(2), summary: "Altro" }] }, 3);
-    expect(found?.get(2)?.summary).toBe("Riassunto 2");
+    const found = readTriageAnswer({ threads: [item(String(F + 1)), { ...item(F + 1), summary: "Altro" }] }, 3);
+    expect(found?.get(2)?.summary).toBe(`Riassunto ${F + 1}`);
   });
 
   it("leaves out an item with an invalid priority, keeping the others", () => {
-    const found = readTriageAnswer({ threads: [item(1, "critical"), item(2, "high")] }, 2);
+    const found = readTriageAnswer({ threads: [item(F, "critical"), item(F + 1, "high")] }, 2);
     expect(found?.has(1)).toBe(false);
     expect(found?.get(2)?.priority).toBe("high");
   });
@@ -239,7 +326,51 @@ describe("readTriageAnswer", () => {
     expect(readTriageAnswer({ ok: true }, 2)).toBeNull();
     expect(readTriageAnswer("ciao", 2)).toBeNull();
     expect(readTriageAnswer({ threads: [] }, 2)).toBeNull();
-    expect(readTriageAnswer({ threads: [item(9)] }, 2)).toBeNull();
+    expect(readTriageAnswer({ threads: [item(F + 8)] }, 2)).toBeNull();
+  });
+});
+
+describe("readThreadTalk", () => {
+  const OWN = new Set(["io@example.com"]);
+  let n = 0;
+  const head = (from: string, folder: string | null = null): MessageHead => ({
+    id: `m${++n}`,
+    thread_id: "t1",
+    from_address: from,
+    from_name: null,
+    date: n,
+    imap_folder: folder,
+  });
+
+  it("finds the newest message received and whether the user wrote after it", () => {
+    const first = head("anna@studio.it");
+    const second = head("anna@studio.it");
+    expect(readThreadTalk([first, second], OWN, undefined, false)).toEqual({ received: second, replied: false });
+    expect(readThreadTalk([first, second, head("IO@example.com")], OWN, undefined, false)).toEqual({ received: second, replied: true });
+    const again = head("anna@studio.it");
+    expect(readThreadTalk([first, head("io@example.com"), again], OWN, undefined, false)).toEqual({ received: again, replied: false });
+  });
+
+  it("does not take a draft for a reply when the thread carries the DRAFT label (Gmail)", () => {
+    const mail = head("anna@studio.it");
+    const draft = head("io@example.com");
+    expect(readThreadTalk([mail, draft], OWN, undefined, true)).toEqual({ received: mail, replied: false });
+    // A reply that was sent, then a new draft on top of it: still answered.
+    expect(readThreadTalk([mail, head("io@example.com"), head("io@example.com")], OWN, undefined, true).replied).toBe(true);
+  });
+
+  it("knows IMAP drafts and sent mail by their folder, whatever address they carry", () => {
+    const folders = { drafts: "Bozze", sent: "Inviata" };
+    const mail = head("anna@studio.it", "INBOX");
+    expect(readThreadTalk([mail, head("io@example.com", "Bozze")], OWN, folders, true)).toEqual({ received: mail, replied: false });
+    expect(readThreadTalk([mail, head("alias@altro.it", "Inviata")], OWN, folders, false).replied).toBe(true);
+    // The draft is the message in the Drafts folder, not the newest one sent.
+    expect(readThreadTalk([mail, head("io@example.com", "Inviata"), head("io@example.com", "Bozze")], OWN, folders, true).replied).toBe(true);
+  });
+
+  it("has nothing to show for a thread the user only wrote in", () => {
+    expect(readThreadTalk([head("io@example.com")], OWN, undefined, false)).toEqual({ received: undefined, replied: true });
+    expect(readThreadTalk([], OWN, undefined, false)).toEqual({ received: undefined, replied: false });
   });
 });
 
@@ -256,15 +387,17 @@ describe("findTriageCandidates", () => {
 
     expect(candidates.map((c) => c.id)).toEqual(["oggi", "ieri", "news"]);
     expect(more).toBe(false);
-    expect(vi.mocked(getTriageCandidatePage).mock.calls[0]?.[0]).toBe(NOW - 14 * DAY);
+    // One row more than wanted, to know whether there are more; the give-up ceiling goes to the query.
+    expect(vi.mocked(getTriageCandidates).mock.calls).toEqual([[NOW - 14 * DAY, 31, 2]]);
   });
 
   it("leaves out threads whose triage still matches, and takes back the ones with a new message", async () => {
-    addThread("fatto", { message_count: 2, last_message_at: NOW - HOUR });
-    addThread("cambiato", { message_count: 3, last_message_at: NOW - 2 * HOUR });
+    addThread("fatto", { last_message_at: NOW - HOUR });
+    addThread("cambiato", { last_message_at: NOW - 5 * HOUR });
     addThread("nuovo", { last_message_at: NOW - 3 * HOUR });
-    state.results.set("acc1|fatto|triage", { content: "{}", fingerprint: `t2:${NOW - HOUR}`, model: null });
-    state.results.set("acc1|cambiato|triage", { content: "{}", fingerprint: `t2:${NOW - 5 * HOUR}`, model: null });
+    state.results.set("acc1|fatto|triage", { content: "{}", fingerprint: `t1:${NOW - HOUR}`, model: null });
+    state.results.set("acc1|cambiato|triage", { content: "{}", fingerprint: `t1:${NOW - 5 * HOUR}`, model: null });
+    addMessage("cambiato", { from: "altro@example.com", date: NOW - 2 * HOUR });
 
     const { candidates } = await findTriageCandidates(30, NOW);
 
@@ -280,7 +413,7 @@ describe("findTriageCandidates", () => {
     expect(more).toBe(true);
   });
 
-  it("reads further pages when the newest threads are all done", async () => {
+  it("asks the database once, however many of the newest threads are already done", async () => {
     for (let i = 0; i < 250; i++) {
       const t = addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
       if (i < 230) state.results.set(`acc1|t${i}|triage`, { content: "{}", fingerprint: `t1:${t.last_message_at}`, model: null });
@@ -290,7 +423,7 @@ describe("findTriageCandidates", () => {
 
     expect(candidates).toHaveLength(20);
     expect(candidates[0]?.id).toBe("t230");
-    expect(getTriageCandidatePage).toHaveBeenCalledTimes(2);
+    expect(getTriageCandidates).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -301,7 +434,7 @@ describe("runTriage", () => {
 
     expect(await runTriage(NOW)).toMatchObject({ status: "off", batches: 0 });
     expect(runAiJson).not.toHaveBeenCalled();
-    expect(getTriageCandidatePage).not.toHaveBeenCalled();
+    expect(getTriageCandidates).not.toHaveBeenCalled();
   });
 
   it("runs when only one of the two features is on", async () => {
@@ -329,7 +462,8 @@ describe("runTriage", () => {
     expect(task).toEqual({ feature: "triage", tier: "background" });
     expect(req.system).toBe(TRIAGE_PROMPT);
     expect(req.system).toContain("<email_content>");
-    expect(idsIn(lastContents[0] ?? "")).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    // Numbered from 101, so that an answer numbered by the model itself is told apart.
+    expect(idsIn(lastContents[0] ?? "")).toEqual([101, 102, 103, 104, 105, 106, 107]);
   });
 
   it("sends ten threads per call and at most three calls per run", async () => {
@@ -362,7 +496,7 @@ describe("runTriage", () => {
     const content = lastContents[0] ?? "";
     expect(content.startsWith("Today is 2026-12-23.\n\n<email_content>\n")).toBe(true);
     expect(content.endsWith("\n</email_content>")).toBe(true);
-    expect(content).toContain("ID: 1\nFrom: Anna Bianchi <anna@studio.it>\nSubject: Preventivo cucina\nDate: 2026-12-22 16:30");
+    expect(content).toContain("ID: 101\nFrom: Anna Bianchi <anna@studio.it>\nSubject: Preventivo cucina\nDate: 2026-12-22 16:30");
     expect(content).toContain("State: read, not answered by the user");
     expect(content).toContain("Messages: 2");
     expect(content).toContain("Text: Buongiorno, mi manda il preventivo entro venerdì?");
@@ -392,17 +526,32 @@ describe("runTriage", () => {
   });
 
   it("says when the user already replied, and reads the message that was received", async () => {
-    const t = addThread("t1", { message_count: 2, last_message_at: NOW - HOUR, text: "Mi confermi la data?", from: "anna@studio.it" });
-    state.heads.find((h) => h.id === "t1-m1")!.date = NOW - 2 * HOUR;
-    state.heads.push({ id: "t1-m2", account_id: "acc1", thread_id: "t1", from_address: "IO@example.com", from_name: "Io", date: t.last_message_at! });
-    state.bodies.set("t1-m2", { body_text: "Confermo per martedì.", body_html: null, snippet: null });
+    addThread("t1", { last_message_at: NOW - 2 * HOUR, text: "Mi confermi la data?", from: "anna@studio.it" });
+    addMessage("t1", { from: "IO@example.com", date: NOW - HOUR, text: "Confermo per martedì." });
 
     await runTriage(NOW);
 
     const content = lastContents[0] ?? "";
-    expect(content).toContain("State: unread, the user already replied");
+    expect(content).toContain("State: unread, the user already sent a reply");
     expect(content).toContain("From: anna@studio.it");
     expect(content).toContain("Text: Mi confermi la data?");
+    expect(content).toContain("Date: 2026-12-23 07:00");
+  });
+
+  it("does not take a draft for a reply", async () => {
+    addThread("gmail", { last_message_at: NOW - 2 * HOUR, text: "Mi confermi la data?", from: "anna@studio.it" });
+    addMessage("gmail", { from: "io@example.com", date: NOW - HOUR, text: "Conf", draft: true });
+    state.folders.set("acc1", { drafts: "Bozze", sent: "Inviata" });
+    addThread("imap", { last_message_at: NOW - 3 * HOUR, text: "Quando ci vediamo?", from: "luca@studio.it" });
+    addMessage("imap", { from: "io@example.com", date: NOW - HOUR, text: "Ci ved", draft: true, folder: "Bozze" });
+
+    await runTriage(NOW);
+
+    const content = lastContents[0] ?? "";
+    expect(content.match(/State: unread, not answered by the user/g)).toHaveLength(2);
+    expect(content).toContain("Text: Mi confermi la data?");
+    expect(content).toContain("Text: Quando ci vediamo?");
+    expect(content).not.toContain("Conf\n");
   });
 
   it("cannot be talked out of its envelope by a message", async () => {
@@ -415,16 +564,19 @@ describe("runTriage", () => {
     expect(content.endsWith("\n</email_content>")).toBe(true);
   });
 
-  it("saves one row per thread with its fingerprint, the content as JSON and the model", async () => {
-    addThread("t1", { message_count: 3, last_message_at: NOW - HOUR });
-    modelAnswers(() => ({ threads: [{ id: 1, summary: "Anna chiede il preventivo entro venerdì", priority: "high", reason: "deadline", deadline: "2026-12-25" }] }));
+  it("saves one row per thread with the fingerprint of what it received, the content as JSON and the model", async () => {
+    addThread("t1", { last_message_at: NOW - 3 * HOUR });
+    addMessage("t1", { from: "io@example.com", date: NOW - 2 * HOUR });
+    addMessage("t1", { from: "t1@example.com", date: NOW - HOUR });
+    modelAnswers(() => ({ threads: [{ id: 101, summary: "Anna chiede il preventivo entro venerdì", priority: "high", reason: "deadline", deadline: "2026-12-25" }] }));
 
     await runTriage(NOW);
 
     expect(setAiResult).toHaveBeenCalledTimes(1);
     expect(saved("t1")).toEqual({
       content: '{"summary":"Anna chiede il preventivo entro venerdì","priority":"high","reason":"deadline","deadline":"2026-12-25"}',
-      fingerprint: `t3:${NOW - HOUR}`,
+      // Two of the three messages were received; the user's own does not count.
+      fingerprint: `t2:${NOW - HOUR}`,
       model: "qwen3",
       triage: { summary: "Anna chiede il preventivo entro venerdì", priority: "high", reason: "deadline", deadline: "2026-12-25" },
     });
@@ -443,18 +595,34 @@ describe("runTriage", () => {
   });
 
   it("sends a thread again once a new message has arrived in it", async () => {
-    const t = addThread("t1");
+    addThread("t1");
     addThread("t2", { last_message_at: NOW - 2 * HOUR });
     await runTriage(NOW);
 
-    t.message_count = 2;
-    t.last_message_at = NOW;
+    addMessage("t1", { from: "t1@example.com", date: NOW });
     await runTriage(NOW);
 
     expect(runAiJson).toHaveBeenCalledTimes(2);
-    expect(idsIn(lastContents[1] ?? "")).toEqual([1]);
+    expect(idsIn(lastContents[1] ?? "")).toEqual([101]);
     expect(lastContents[1]).toContain("Subject: Oggetto t1");
     expect(saved("t1")?.fingerprint).toBe(`t2:${NOW}`);
+  });
+
+  it("does not send a thread again for what the user writes in it: a draft at every save, a reply", async () => {
+    addThread("t1", { last_message_at: NOW - 3 * HOUR });
+    await runTriage(NOW);
+
+    // The draft of a reply: on Gmail every save stores it again as a new message of the thread.
+    addMessage("t1", { from: "io@example.com", date: NOW - 2 * HOUR, draft: true });
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
+    addMessage("t1", { from: "io@example.com", date: NOW - HOUR, draft: true });
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
+    // The reply, sent.
+    addMessage("t1", { from: "io@example.com", date: NOW });
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
+
+    expect(runAiJson).toHaveBeenCalledTimes(1);
+    expect(saved("t1")?.fingerprint).toBe(`t1:${NOW - 3 * HOUR}`);
   });
 
   it("ignores ids the model made up and leaves the missing ones for the next run", async () => {
@@ -463,9 +631,9 @@ describe("runTriage", () => {
     addThread("c", { last_message_at: NOW - 3 * HOUR });
     modelAnswers(() => ({
       threads: [
-        { id: 1, summary: "Primo", priority: "normal", reason: "none" },
-        { id: 42, summary: "Inventato", priority: "high", reason: "none" },
-        { id: 3, summary: "Terzo", priority: "sometimes", reason: "none" },
+        { id: 101, summary: "Primo", priority: "normal", reason: "none" },
+        { id: 142, summary: "Inventato", priority: "high", reason: "none" },
+        { id: 103, summary: "Terzo", priority: "sometimes", reason: "none" },
       ],
     }));
 
@@ -479,27 +647,73 @@ describe("runTriage", () => {
     modelAnswers(normalFor);
     await runTriage(NOW);
 
-    expect(idsIn(lastContents[1] ?? "")).toEqual([1, 2]);
+    expect(idsIn(lastContents[1] ?? "")).toEqual([101, 102]);
     expect(lastContents[1]).toContain("Subject: Oggetto b");
     expect(lastContents[1]).toContain("Subject: Oggetto c");
     expect(saved("b")).toBeDefined();
     expect(saved("c")).toBeDefined();
   });
 
+  it("saves nothing from an answer that numbers the threads by itself", async () => {
+    addThread("a", { last_message_at: NOW - HOUR });
+    addThread("b", { last_message_at: NOW - 2 * HOUR });
+    // Shown 101 and 102, the model answers 0 and 1: by place, "b" would get the summary meant for "a".
+    modelAnswers(() => ({
+      threads: [
+        { id: 0, summary: "Per il primo", priority: "high", reason: "none" },
+        { id: 1, summary: "Per il secondo", priority: "normal", reason: "none" },
+      ],
+    }));
+
+    expect(await runTriage(NOW)).toMatchObject({ status: "failed", error: "BAD_RESPONSE", processed: 0 });
+    expect(saved("a")).toBeUndefined();
+    expect(saved("b")).toBeUndefined();
+  });
+
   it("gives up on a thread the model keeps skipping, so it is not paid for at every sync", async () => {
     addThread("ok", { last_message_at: NOW - HOUR });
     addThread("muto", { last_message_at: NOW - 2 * HOUR });
-    modelAnswers(() => ({ threads: [{ id: 1, summary: "Va bene", priority: "normal", reason: "none" }] }));
+    modelAnswers(() => ({ threads: [{ id: 101, summary: "Va bene", priority: "normal", reason: "none" }] }));
 
     await runTriage(NOW);
-    // "muto" is now alone in the batch, so it has number 1: the model skips it again.
-    modelAnswers(() => ({ threads: [{ id: 9, summary: "Altro", priority: "normal", reason: "none" }] }));
+    // "muto" is now alone in the batch, so it has number 101: the model skips it again.
+    modelAnswers(() => ({ threads: [{ id: 109, summary: "Altro", priority: "normal", reason: "none" }] }));
     await runTriage(NOW);
     const third = await runTriage(NOW);
     await runTriage(NOW);
 
     expect(runAiJson).toHaveBeenCalledTimes(2);
     expect(third).toEqual({ status: "idle", processed: 0, batches: 0, more: false });
+  });
+
+  it("still gives up after the app was closed and opened again", async () => {
+    addThread("muto");
+    modelAnswers(() => "non è JSON");
+
+    await runTriage(NOW);
+    resetTriageState(); // a restart: nothing is left in memory
+    await runTriage(NOW);
+    resetTriageState();
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
+    resetTriageState();
+    await runTriage(NOW);
+
+    expect(runAiJson).toHaveBeenCalledTimes(2);
+    expect(state.results.get("acc1|muto|triage_attempts")).toMatchObject({ content: "2", fingerprint: `t1:${NOW - HOUR}` });
+  });
+
+  it("tries again a thread it gave up on once a new message arrives in it", async () => {
+    addThread("muto", { last_message_at: NOW - 2 * HOUR });
+    modelAnswers(() => "non è JSON");
+    await runTriage(NOW);
+    await runTriage(NOW);
+    expect((await runTriage(NOW)).status).toBe("idle");
+
+    addMessage("muto", { from: "muto@example.com", date: NOW - HOUR });
+    modelAnswers(normalFor);
+
+    expect(await runTriage(NOW)).toMatchObject({ status: "done", processed: 1 });
+    expect(saved("muto")?.fingerprint).toBe(`t2:${NOW - HOUR}`);
   });
 
   it("respects the day's budget of automatic jobs", async () => {
@@ -523,6 +737,22 @@ describe("runTriage", () => {
 
     expect(runAiJson).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ status: "done", processed: 10, batches: 1, more: true });
+  });
+
+  it("stops between batches when the switches are turned off meanwhile", async () => {
+    for (let i = 0; i < 25; i++) addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
+    modelAnswers((ids) => {
+      // While the first batch is being answered the user turns the features off.
+      isAiFeatureUsable.mockResolvedValue(false);
+      return normalFor(ids);
+    });
+
+    const result = await runTriage(NOW);
+
+    expect(runAiJson).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "off", processed: 10, batches: 1 });
+    expect(saved("t9")).toBeDefined();
+    expect(saved("t10")).toBeUndefined();
   });
 
   it("stops quietly when the router says the day's limit is reached", async () => {
@@ -615,7 +845,15 @@ describe("runTriage", () => {
     stop();
 
     expect(seen).toEqual([
-      [{ accountId: "acc1", threadId: "t1", fingerprint: `t2:${NOW - HOUR}`, summary: "Riassunto 1", priority: "normal", reason: "none" }],
+      [{
+        accountId: "acc1",
+        threadId: "t1",
+        fingerprint: `t1:${NOW - HOUR}`,
+        threadState: `t2:${NOW - HOUR}`,
+        summary: "Riassunto 101",
+        priority: "normal",
+        reason: "none",
+      }],
     ]);
   });
 
@@ -633,13 +871,16 @@ describe("runTriage", () => {
 });
 
 describe("getTriageForThreads", () => {
+  const content = (summary: string) => JSON.stringify({ summary, priority: "low", reason: "none" });
+
   it("returns only results that still match their thread, keyed by account and thread", async () => {
-    addThread("valido", { message_count: 1, last_message_at: 1000 });
-    addThread("scaduto", { message_count: 2, last_message_at: 2000 });
-    addThread("rotto", { message_count: 1, last_message_at: 3000 });
+    addThread("valido", { last_message_at: 1000 });
+    addThread("scaduto", { last_message_at: 1500 });
+    addMessage("scaduto", { from: "scaduto@example.com", date: 2000 });
+    addThread("rotto", { last_message_at: 3000 });
     addThread("senza");
-    state.results.set("acc1|valido|triage", { content: '{"summary":"Va bene","priority":"low","reason":"none"}', fingerprint: "t1:1000", model: null });
-    state.results.set("acc1|scaduto|triage", { content: '{"summary":"Vecchio","priority":"low","reason":"none"}', fingerprint: "t1:1500", model: null });
+    state.results.set("acc1|valido|triage", { content: content("Va bene"), fingerprint: "t1:1000", model: null });
+    state.results.set("acc1|scaduto|triage", { content: content("Vecchio"), fingerprint: "t1:1500", model: null });
     state.results.set("acc1|rotto|triage", { content: "non json", fingerprint: "t1:3000", model: null });
 
     const entries = await getTriageForThreads("acc1", ["valido", "scaduto", "rotto", "senza"]);
@@ -649,22 +890,37 @@ describe("getTriageForThreads", () => {
       accountId: "acc1",
       threadId: "valido",
       fingerprint: "t1:1000",
+      threadState: "t1:1000",
       summary: "Va bene",
       priority: "low",
       reason: "none",
     });
   });
+
+  it("keeps a result valid when only the user wrote in the thread since, and says how the thread is now", async () => {
+    addThread("t1", { last_message_at: 1000 });
+    state.results.set("acc1|t1|triage", { content: content("Va bene"), fingerprint: "t1:1000", model: null });
+    addMessage("t1", { from: "io@example.com", date: 4000, draft: true });
+
+    const entry = (await getTriageForThreads("acc1", ["t1"])).get(triageKey("acc1", "t1"));
+
+    expect(entry).toMatchObject({ summary: "Va bene", fingerprint: "t1:1000", threadState: "t2:4000" });
+  });
 });
 
 describe("getPriorityThreads", () => {
-  function priorityRow(id: string, overrides: Record<string, unknown> = {}) {
+  /** A row as the query returns it, with the messages of its thread. */
+  function priorityRow(id: string, overrides: Record<string, unknown> = {}, messages: { from: string; folder?: string }[] = [{ from: "anna@studio.it" }]) {
+    messages.forEach((m, i) =>
+      state.heads.push({ id: `${id}-m${i + 1}`, account_id: "acc1", thread_id: id, from_address: m.from, from_name: null, date: NOW - HOUR + i, imap_folder: m.folder ?? null }),
+    );
     return {
       id,
       account_id: "acc1",
       subject: `Oggetto ${id}`,
       snippet: "Anteprima",
       last_message_at: NOW - HOUR,
-      message_count: 1,
+      message_count: messages.length,
       is_read: 0,
       is_starred: 0,
       is_important: 0,
@@ -677,7 +933,8 @@ describe("getPriorityThreads", () => {
       from_address: "anna@studio.it",
       triage_content: '{"summary":"Chiede una risposta","priority":"high","reason":"reply_needed"}',
       triage_fingerprint: `t1:${NOW - HOUR}`,
-      dismissed_fingerprint: null,
+      received_last_at: NOW - HOUR,
+      has_draft: 0,
       ...overrides,
     };
   }
@@ -697,32 +954,47 @@ describe("getPriorityThreads", () => {
     });
   });
 
-  it("leaves out results older than the thread's last message", async () => {
-    state.priorityRows = [priorityRow("t1", { message_count: 2 })];
-    expect(await getPriorityThreads(null, 5, NOW)).toEqual([]);
-  });
-
-  it("leaves out a thread set aside with Fatto, until a new message arrives", async () => {
-    state.priorityRows = [priorityRow("t1", { dismissed_fingerprint: `t1:${NOW - HOUR}` })];
-    expect(await getPriorityThreads(null, 5, NOW)).toEqual([]);
-
-    // A new message: both the thread and its (new) triage moved on, the dismissal did not.
-    state.priorityRows = [
-      priorityRow("t1", { message_count: 2, last_message_at: NOW, triage_fingerprint: `t2:${NOW}`, dismissed_fingerprint: `t1:${NOW - HOUR}` }),
-    ];
-    expect(await getPriorityThreads(null, 5, NOW)).toHaveLength(1);
-  });
-
   it("keeps a thread that is unread or not yet answered, and drops one that is read and answered", async () => {
+    const answered = [{ from: "anna@studio.it" }, { from: "Io@Example.com" }];
     state.priorityRows = [
-      priorityRow("non-letta-risposta", { is_read: 0, from_address: "io@example.com" }),
+      priorityRow("non-letta-risposta", { is_read: 0 }, answered),
       priorityRow("letta-senza-risposta", { is_read: 1 }),
-      priorityRow("letta-e-risposta", { is_read: 1, from_address: "Io@Example.com" }),
+      priorityRow("letta-e-risposta", { is_read: 1 }, answered),
     ];
 
     const items = await getPriorityThreads(null, 5, NOW);
 
     expect(items.map((i) => i.thread.id)).toEqual(["non-letta-risposta", "letta-senza-risposta"]);
+  });
+
+  it("keeps a thread the user has only drafted a reply to", async () => {
+    state.folders.set("acc1", { drafts: "Bozze", sent: "Inviata" });
+    state.priorityRows = [
+      // Gmail: the thread carries the DRAFT label, its newest message is the user's draft.
+      priorityRow("bozza-gmail", { is_read: 1, has_draft: 1 }, [{ from: "anna@studio.it" }, { from: "io@example.com" }]),
+      priorityRow("bozza-imap", { is_read: 1, has_draft: 1 }, [{ from: "anna@studio.it", folder: "INBOX" }, { from: "io@example.com", folder: "Bozze" }]),
+      priorityRow("inviata-imap", { is_read: 1 }, [{ from: "anna@studio.it", folder: "INBOX" }, { from: "io@example.com", folder: "Inviata" }]),
+    ];
+
+    const items = await getPriorityThreads(null, 5, NOW);
+
+    expect(items.map((i) => i.thread.id)).toEqual(["bozza-gmail", "bozza-imap"]);
+  });
+
+  it("follows the list's read filter", async () => {
+    state.priorityRows = [priorityRow("letta", { is_read: 1 }), priorityRow("non-letta", { is_read: 0 })];
+
+    expect((await getPriorityThreads(null, 5, NOW, { readFilter: "unread" })).map((i) => i.thread.id)).toEqual(["non-letta"]);
+    expect((await getPriorityThreads(null, 5, NOW, { readFilter: "read" })).map((i) => i.thread.id)).toEqual(["letta"]);
+    expect(await getPriorityThreads(null, 5, NOW, { readFilter: "all" })).toHaveLength(2);
+  });
+
+  it("leaves out the threads it is told to, and fills their places with the next ones", async () => {
+    state.priorityRows = Array.from({ length: 8 }, (_, i) => priorityRow(`t${i}`));
+
+    const items = await getPriorityThreads(null, 5, NOW, { exclude: (_account, id) => id === "t0" || id === "t3" });
+
+    expect(items.map((i) => i.thread.id)).toEqual(["t1", "t2", "t4", "t5", "t6"]);
   });
 
   it("returns at most the number asked for, in the order given (newest first)", async () => {

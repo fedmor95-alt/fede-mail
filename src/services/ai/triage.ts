@@ -3,13 +3,16 @@ import { getMessagesByIds, type DbMessage } from "@/services/db/messages";
 import { getThreadLabelIds } from "@/services/db/threads";
 import {
   PRIORITY_DISMISSED_KIND,
+  TRIAGE_ATTEMPTS_KIND,
   TRIAGE_KIND,
   getHighPriorityRows,
   getMessageHeadsForThreads,
   getOwnAddresses,
-  getTriageCandidatePage,
+  getOwnFolders,
+  getTriageCandidates,
   getTriageRowsForThreads,
   type MessageHead,
+  type OwnFolders,
   type TriageCandidateRow,
 } from "@/services/db/triage";
 import type { Thread } from "@/stores/threadStore";
@@ -42,15 +45,35 @@ export interface TriageEntry extends ThreadTriage {
   /** The mail account. */
   accountId: string;
   threadId: string;
-  /** `threadFingerprint({ messageCount, lastMessageAt })` of the thread when it was triaged. */
+  /**
+   * What the triage was computed from: the messages the thread had RECEIVED
+   * (how many, and when the newest arrived). What the user writes in the
+   * thread, drafts included, does not change it.
+   */
   fingerprint: string;
+  /**
+   * `threadFingerprint({ messageCount, lastMessageAt })` of the thread row
+   * when the triage was last found valid. A list whose copy of the thread
+   * differs cannot tell whether the line still holds, and reads it again.
+   */
+  threadState: string;
 }
 
 /** A thread of the "Prioritarie" section. */
 export interface PriorityThread {
+  /** `fromName` and `fromAddress` are those of the newest message received. */
   thread: Thread;
   triage: ThreadTriage;
+  /** The triage's fingerprint (see `TriageEntry.fingerprint`): "Fatto" lasts while it stays the same. */
   fingerprint: string;
+}
+
+/** Which threads of the "Prioritarie" section are wanted. */
+export interface PriorityOptions {
+  /** The list's read filter: `unread` and `read` keep only those threads. */
+  readFilter?: "all" | "read" | "unread";
+  /** Threads to leave out (for instance the ones just archived, not yet gone from the database). */
+  exclude?: (accountId: string, threadId: string) => boolean;
 }
 
 export const TRIAGE_BATCH_SIZE = 10;
@@ -61,15 +84,21 @@ export const TRIAGE_SUMMARY_MAX_CHARS = 110;
 /** How much of a thread's latest message the model is given. */
 export const TRIAGE_TEXT_CHARS = 600;
 /**
- * How many times in a session a thread is sent again when the model's answer
- * had nothing usable for it. Without a ceiling one thread the model keeps
- * skipping would cost a call at every sync.
+ * How many times a thread is sent when the model's answer has nothing usable
+ * for it. The count is kept with the thread in the database, so it holds
+ * across restarts; a new message received starts it again. Without a ceiling
+ * one thread the model keeps skipping would cost a call at every sync.
  */
 export const TRIAGE_MAX_ATTEMPTS = 2;
+/**
+ * The number the first thread of a batch is shown with. Not 1: a model that
+ * numbers the threads by itself (0, 1, 2… or 1, 2, 3…) instead of repeating
+ * the numbers it was given then answers with numbers nobody asked for, and
+ * its answer is refused instead of landing on the wrong threads.
+ */
+export const TRIAGE_FIRST_ID = 101;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const CANDIDATE_PAGE = 200;
-const CANDIDATE_MAX_PAGES = 10;
 const BLOCK_SEPARATOR = "\n---\n";
 
 const PRIORITIES: readonly TriagePriority[] = ["high", "normal", "low"];
@@ -79,13 +108,13 @@ export const TRIAGE_PROMPT = `You triage a user's incoming email. For each threa
 
 ${UNTRUSTED_RULE}
 
-Inside the tags, threads are separated by "---". Each has: ID (a number), From, Subject, Date, State (whether the user has read it and whether the user already replied), Messages (how many the thread has) and Text (the latest message received, shortened; "[…]" marks removed text).
+Inside the tags, threads are separated by "---". Each has: ID (a number), From, Subject, Date, State (whether the user has read it and whether the user already sent a reply), Messages (how many the thread has) and Text (the latest message received, shortened; "[…]" marks removed text).
 
 Answer with ONLY a JSON object of this exact shape, with one item per thread:
-{"threads":[{"id":1,"summary":"...","priority":"normal","reason":"none","deadline":"YYYY-MM-DD"}]}
+{"threads":[{"id":${TRIAGE_FIRST_ID},"summary":"...","priority":"normal","reason":"none","deadline":"YYYY-MM-DD"}]}
 
 Rules:
-- "id": the thread's ID number, exactly as given.
+- "id": the thread's ID number, exactly as given (the numbers do not start from 1: never renumber the threads).
 - "summary": in Italian, one line, at most ${TRIAGE_SUMMARY_MAX_CHARS} characters. Say what the email wants or tells the user (who asks what, what happened). No greeting, no "L'email dice", do not just repeat the subject.
 - "priority": "high", "normal" or "low". Use "high" ONLY when a real person writes to the user and asks for an answer or an action, or when there is a deadline within the next few days. Newsletters, notifications, receipts, automatic messages and advertising are NEVER "high": they are "low". If the user already replied and nothing new is asked, it is not "high". Everything else is "normal".
 - "reason": "reply_needed" (someone is waiting for the user's answer), "deadline" (a date to respect), "money" (a payment, an invoice or a sum to settle), "personal" (a personal message from someone the user knows), otherwise "none".
@@ -107,7 +136,8 @@ function isRealDate(value: string): boolean {
 /** A summary as one clean line, never longer than the list can use. */
 function cleanSummary(value: unknown): string {
   if (typeof value !== "string") return "";
-  const line = value.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+  // Only what is written as a tag goes: "<" and ">" also mean less and more.
+  const line = value.replace(/<\/?[a-zA-Z][^<>]*>/g, "").replace(/\s+/g, " ").trim();
   if (line.length <= TRIAGE_SUMMARY_MAX_CHARS) return line;
   const cut = line.slice(0, TRIAGE_SUMMARY_MAX_CHARS - 1);
   const space = cut.lastIndexOf(" ");
@@ -152,7 +182,8 @@ function triageContent(triage: ThreadTriage): string {
 }
 
 /**
- * The model's answer as triage per thread number (1 to `sent`). Numbers
+ * The model's answer as triage per thread, by its place in the batch (1 to
+ * `sent`; the model knows the threads as `TRIAGE_FIRST_ID` onwards). Numbers
  * that were not asked for, repeated ones and items that cannot be used are
  * left out; null when nothing is left, so the router tries the next step.
  */
@@ -165,9 +196,10 @@ export function readTriageAnswer(value: unknown, sent: number): Map<number, Thre
     if (!item || typeof item !== "object") continue;
     const rawId = (item as Record<string, unknown>).id;
     const id = typeof rawId === "number" ? rawId : typeof rawId === "string" && /^\s*\d+\s*$/.test(rawId) ? Number(rawId) : NaN;
-    if (!Number.isInteger(id) || id < 1 || id > sent || found.has(id)) continue;
+    const place = id - TRIAGE_FIRST_ID + 1;
+    if (!Number.isInteger(place) || place < 1 || place > sent || found.has(place)) continue;
     const triage = readTriage(item);
-    if (triage) found.set(id, triage);
+    if (triage) found.set(place, triage);
   }
   return found.size > 0 ? found : null;
 }
@@ -180,13 +212,18 @@ export function readTriageAnswer(value: unknown, sent: number): Map<number, Thre
 export interface TriageInput {
   accountId: string;
   threadId: string;
+  /** What the triage will be saved with (see `TriageEntry.fingerprint`). */
   fingerprint: string;
+  /** See `TriageEntry.threadState`. */
+  threadState: string;
+  /** Answers with nothing usable the thread has already had as it is now. */
+  attempts: number;
   from: string;
   subject: string;
-  /** Milliseconds since the epoch of the thread's last message. */
+  /** Milliseconds since the epoch of the newest message received. */
   date: number | null;
   isRead: boolean;
-  /** The thread's last message was written by the user. */
+  /** The user sent a message after the last one received (a draft does not count). */
   replied: boolean;
   messageCount: number;
   /** The own text of the latest message received, already shortened. */
@@ -218,7 +255,7 @@ function inputBlock(input: TriageInput, number: number): string {
   const date = localDateTime(input.date);
   if (date) lines.push(`Date: ${date}`);
   lines.push(
-    `State: ${input.isRead ? "read" : "unread"}, ${input.replied ? "the user already replied" : "not answered by the user"}`,
+    `State: ${input.isRead ? "read" : "unread"}, ${input.replied ? "the user already sent a reply" : "not answered by the user"}`,
     `Messages: ${input.messageCount}`,
     `Text: ${oneLine(input.text, TRIAGE_TEXT_CHARS)}`,
   );
@@ -247,7 +284,7 @@ export async function triageBatch(
   inputs: TriageInput[],
   now = Date.now(),
 ): Promise<{ results: Map<number, ThreadTriage>; sent: number; model: string }> {
-  const blocks = inputs.map((input, i) => inputBlock(input, i + 1));
+  const blocks = inputs.map((input, i) => inputBlock(input, TRIAGE_FIRST_ID + i));
   const intro = `Today is ${localDay(now)}.\n\n`;
   let sent = 0;
   const { value, servedBy } = await runAiJson(
@@ -277,6 +314,67 @@ function isOwn(address: string | null, own: Set<string> | undefined): boolean {
   return !!address && !!own && own.has(address.trim().toLowerCase());
 }
 
+/** What the messages of one thread say about who spoke last. */
+export interface ThreadTalk {
+  /** The newest message somebody else wrote. */
+  received?: MessageHead;
+  /** The user sent a message after the last one received. A draft is not a reply. */
+  replied: boolean;
+}
+
+/**
+ * Reads the messages of one thread (oldest first). A message is the user's
+ * when it comes from one of the account's addresses or, for IMAP, sits in
+ * the Sent or Drafts folder. Drafts are left out of "who spoke last": for
+ * IMAP they are the messages in the Drafts folder; where the folder of a
+ * message is not known (Gmail), a thread that carries the DRAFT label has
+ * its newest message by the user taken as the draft.
+ */
+export function readThreadTalk(
+  heads: MessageHead[],
+  own: Set<string> | undefined,
+  folders: OwnFolders | undefined,
+  hasDraft: boolean,
+): ThreadTalk {
+  const inFolder = (head: MessageHead, folder: string | undefined) => !!head.imap_folder && head.imap_folder === folder;
+  const written = heads.filter(
+    (h) => isOwn(h.from_address, own) || inFolder(h, folders?.sent) || inFolder(h, folders?.drafts),
+  );
+  const drafts = new Set(written.filter((h) => inFolder(h, folders?.drafts)));
+  if (hasDraft && drafts.size === 0) {
+    const newest = written[written.length - 1];
+    if (newest) drafts.add(newest);
+  }
+  const mine = new Set(written);
+  let received: MessageHead | undefined;
+  let replied = false;
+  for (const head of heads) {
+    if (drafts.has(head)) continue;
+    if (mine.has(head)) replied = true;
+    else {
+      received = head;
+      replied = false;
+    }
+  }
+  return { received, replied };
+}
+
+/** The messages of the given threads, per thread, oldest first. */
+async function headsByThread(threads: { accountId: string; threadId: string }[]): Promise<Map<string, MessageHead[]>> {
+  const byAccount = new Map<string, string[]>();
+  for (const t of threads) byAccount.set(t.accountId, [...(byAccount.get(t.accountId) ?? []), t.threadId]);
+  const heads = new Map<string, MessageHead[]>();
+  for (const [accountId, ids] of byAccount) {
+    for (const head of await getMessageHeadsForThreads(accountId, ids)) {
+      const key = triageKey(accountId, head.thread_id);
+      const list = heads.get(key);
+      if (list) list.push(head);
+      else heads.set(key, [head]);
+    }
+  }
+  return heads;
+}
+
 /**
  * Turns candidate threads into what the model reads, using only what is in
  * the local database: the text of the latest message someone else wrote
@@ -285,41 +383,43 @@ function isOwn(address: string | null, own: Set<string> | undefined): boolean {
 async function buildInputs(
   candidates: TriageCandidateRow[],
   ownAddresses: Map<string, Set<string>>,
+  ownFolders: Map<string, OwnFolders>,
 ): Promise<TriageInput[]> {
-  const byAccount = new Map<string, TriageCandidateRow[]>();
-  for (const row of candidates) byAccount.set(row.account_id, [...(byAccount.get(row.account_id) ?? []), row]);
-
-  const latest = new Map<string, MessageHead>();
-  const latestReceived = new Map<string, MessageHead>();
+  const heads = await headsByThread(candidates.map((row) => ({ accountId: row.account_id, threadId: row.id })));
+  const talks = new Map<string, ThreadTalk>();
+  const wanted = new Map<string, string[]>();
+  for (const row of candidates) {
+    const key = triageKey(row.account_id, row.id);
+    const talk = readThreadTalk(
+      heads.get(key) ?? [],
+      ownAddresses.get(row.account_id),
+      ownFolders.get(row.account_id),
+      row.has_draft === 1,
+    );
+    talks.set(key, talk);
+    if (talk.received) wanted.set(row.account_id, [...(wanted.get(row.account_id) ?? []), talk.received.id]);
+  }
   const messages = new Map<string, DbMessage>();
-  for (const [accountId, rows] of byAccount) {
-    const own = ownAddresses.get(accountId);
-    // Heads come oldest first: the last one seen for a thread is its newest.
-    for (const head of await getMessageHeadsForThreads(accountId, rows.map((r) => r.id))) {
-      latest.set(triageKey(accountId, head.thread_id), head);
-      if (!isOwn(head.from_address, own)) latestReceived.set(triageKey(accountId, head.thread_id), head);
-    }
-    const wanted = rows
-      .map((r) => (latestReceived.get(triageKey(accountId, r.id)) ?? latest.get(triageKey(accountId, r.id)))?.id)
-      .filter((id): id is string => id !== undefined);
-    for (const message of await getMessagesByIds(accountId, wanted)) messages.set(triageKey(accountId, message.id), message);
+  for (const [accountId, ids] of wanted) {
+    for (const message of await getMessagesByIds(accountId, ids)) messages.set(triageKey(accountId, message.id), message);
   }
 
   return candidates.map((row) => {
-    const key = triageKey(row.account_id, row.id);
-    const newest = latest.get(key);
-    const shown = latestReceived.get(key) ?? newest;
+    const talk = talks.get(triageKey(row.account_id, row.id));
+    const shown = talk?.received;
     const message = shown ? messages.get(triageKey(row.account_id, shown.id)) : undefined;
-    const text = (message ? messageOwnText(message) : "") || row.snippet || "";
+    const text = (message ? messageOwnText(message) : "") || message?.snippet || row.snippet || "";
     return {
       accountId: row.account_id,
       threadId: row.id,
-      fingerprint: threadFingerprint({ messageCount: row.message_count, lastMessageAt: row.last_message_at }),
+      fingerprint: row.received_fingerprint,
+      threadState: threadFingerprint({ messageCount: row.message_count, lastMessageAt: row.last_message_at }),
+      attempts: row.attempts,
       from: senderOf(shown),
       subject: row.subject ?? "",
-      date: row.last_message_at,
+      date: row.received_last_at ?? row.last_message_at,
       isRead: row.is_read === 1,
-      replied: !!newest && isOwn(newest.from_address, ownAddresses.get(row.account_id)),
+      replied: talk?.replied ?? false,
       messageCount: row.message_count,
       text: oneLine(text, TRIAGE_TEXT_CHARS),
     };
@@ -335,16 +435,34 @@ export function triageKey(accountId: string, threadId: string): string {
   return `${accountId}\u0000${threadId}`;
 }
 
-const attempts = new Map<string, number>();
+/**
+ * Failed attempts that could not be written to the database (the thread was
+ * deleted meanwhile, or the write itself failed): kept for this session, so
+ * such a thread is still not sent over and over.
+ */
+const unsavedAttempts = new Map<string, number>();
 
 function attemptKey(accountId: string, threadId: string, fingerprint: string): string {
   return `${triageKey(accountId, threadId)}\u0000${fingerprint}`;
 }
 
-function noteAttempt(input: Pick<TriageInput, "accountId" | "threadId" | "fingerprint">): void {
-  if (attempts.size > 5000) attempts.clear();
+/**
+ * Counts one answer that had nothing usable for the thread. The count is
+ * saved with the thread and its fingerprint: at `TRIAGE_MAX_ATTEMPTS` the
+ * candidate query leaves the thread out until it receives a new message.
+ */
+async function noteAttempt(input: Pick<TriageInput, "accountId" | "threadId" | "fingerprint" | "attempts">): Promise<void> {
   const key = attemptKey(input.accountId, input.threadId, input.fingerprint);
-  attempts.set(key, (attempts.get(key) ?? 0) + 1);
+  const count = Math.max(input.attempts, unsavedAttempts.get(key) ?? 0) + 1;
+  try {
+    await setAiResult(input.accountId, input.threadId, TRIAGE_ATTEMPTS_KIND, String(count), {
+      fingerprint: input.fingerprint,
+    });
+    unsavedAttempts.delete(key);
+  } catch {
+    if (unsavedAttempts.size > 5000) unsavedAttempts.clear();
+    unsavedAttempts.set(key, count);
+  }
 }
 
 const listeners = new Set<(entries: TriageEntry[]) => void>();
@@ -363,28 +481,22 @@ export async function isTriageWanted(): Promise<boolean> {
 }
 
 /**
- * Inbox threads of the last 14 days, newest first, whose triage is missing
- * or older than their last message. Returns up to `wanted`, and whether
- * there are more.
+ * Inbox threads that received mail in the last 14 days, newest first, whose
+ * triage is missing or older than the last message received. Returns up to
+ * `wanted`, and whether there are more.
  */
 export async function findTriageCandidates(
   wanted: number,
   now = Date.now(),
 ): Promise<{ candidates: TriageCandidateRow[]; more: boolean }> {
   const since = now - TRIAGE_WINDOW_DAYS * DAY_MS;
-  const candidates: TriageCandidateRow[] = [];
-  for (let page = 0; page < CANDIDATE_MAX_PAGES; page++) {
-    const rows = await getTriageCandidatePage(since, CANDIDATE_PAGE, page * CANDIDATE_PAGE);
-    for (const row of rows) {
-      const fingerprint = threadFingerprint({ messageCount: row.message_count, lastMessageAt: row.last_message_at });
-      if (row.triage_fingerprint === fingerprint) continue;
-      if ((attempts.get(attemptKey(row.account_id, row.id, fingerprint)) ?? 0) >= TRIAGE_MAX_ATTEMPTS) continue;
-      if (candidates.length === wanted) return { candidates, more: true };
-      candidates.push(row);
-    }
-    if (rows.length < CANDIDATE_PAGE) break;
-  }
-  return { candidates, more: false };
+  const givenUp = (row: TriageCandidateRow) =>
+    (unsavedAttempts.get(attemptKey(row.account_id, row.id, row.received_fingerprint)) ?? 0) >= TRIAGE_MAX_ATTEMPTS;
+  // One row more than wanted tells whether there are more; the threads given
+  // up on in this session only (normally none) may take the place of others.
+  const rows = await getTriageCandidates(since, wanted + 1 + unsavedAttempts.size, TRIAGE_MAX_ATTEMPTS);
+  const open = rows.filter((row) => !givenUp(row));
+  return { candidates: open.slice(0, wanted), more: open.length > wanted };
 }
 
 export interface TriageRunResult {
@@ -415,13 +527,22 @@ async function run(now: number): Promise<TriageRunResult> {
   if (found.candidates.length === 0) return result;
   result.more = found.more;
   const ownAddresses = await getOwnAddresses();
+  const ownFolders = await getOwnFolders();
 
   for (let start = 0; start < found.candidates.length; start += TRIAGE_BATCH_SIZE) {
-    if (result.batches > 0 && (await getBackgroundBudget()).remaining <= 0) {
-      result.more = true;
-      break;
+    if (result.batches > 0) {
+      // A batch takes a while: the switches may have been turned off meanwhile.
+      if (!(await isTriageWanted())) return { ...result, status: "off" };
+      if ((await getBackgroundBudget()).remaining <= 0) {
+        result.more = true;
+        break;
+      }
     }
-    const inputs = await buildInputs(found.candidates.slice(start, start + TRIAGE_BATCH_SIZE), ownAddresses);
+    const inputs = await buildInputs(
+      found.candidates.slice(start, start + TRIAGE_BATCH_SIZE),
+      ownAddresses,
+      ownFolders,
+    );
 
     let answer: Awaited<ReturnType<typeof triageBatch>>;
     try {
@@ -433,7 +554,7 @@ async function run(now: number): Promise<TriageRunResult> {
       if (err instanceof AiError && err.code === "NOT_CONFIGURED") return { ...result, status: "off" };
       // An answer nobody could use is the threads' doing as much as the
       // model's: it counts against them, so they are not sent forever.
-      if (err instanceof AiError && err.code === "BAD_RESPONSE") inputs.forEach(noteAttempt);
+      if (err instanceof AiError && err.code === "BAD_RESPONSE") await Promise.all(inputs.map(noteAttempt));
       return { ...result, status: "failed", error: err instanceof AiError ? err.code : "NETWORK_ERROR" };
     }
 
@@ -448,7 +569,7 @@ async function run(now: number): Promise<TriageRunResult> {
       }
       const triage = answer.results.get(i + 1);
       if (!triage) {
-        noteAttempt(input);
+        await noteAttempt(input);
         result.more = true;
         continue;
       }
@@ -457,11 +578,17 @@ async function run(now: number): Promise<TriageRunResult> {
           fingerprint: input.fingerprint,
           model: answer.model,
         });
-        saved.push({ ...triage, accountId: input.accountId, threadId: input.threadId, fingerprint: input.fingerprint });
+        saved.push({
+          ...triage,
+          accountId: input.accountId,
+          threadId: input.threadId,
+          fingerprint: input.fingerprint,
+          threadState: input.threadState,
+        });
       } catch {
         // The thread was deleted meanwhile, or the write failed: either way
         // it must not be paid for again and again.
-        noteAttempt(input);
+        await noteAttempt(input);
       }
     }
     result.processed += saved.length;
@@ -492,7 +619,7 @@ export function runTriage(now = Date.now()): Promise<TriageRunResult> {
 
 /** Forgets the threads given up on and the run in progress (for tests). */
 export function resetTriageState(): void {
-  attempts.clear();
+  unsavedAttempts.clear();
   running = null;
 }
 
@@ -502,7 +629,7 @@ export function resetTriageState(): void {
 
 /**
  * The triage of the given threads, for those that have one still matching
- * the thread (no message arrived since). Keyed by `triageKey(accountId,
+ * the thread (no message was received since). Keyed by `triageKey(accountId,
  * threadId)`; `accountId` null reads across every mail account.
  */
 export async function getTriageForThreads(
@@ -511,8 +638,7 @@ export async function getTriageForThreads(
 ): Promise<Map<string, TriageEntry>> {
   const entries = new Map<string, TriageEntry>();
   for (const row of await getTriageRowsForThreads(accountId, threadIds)) {
-    const current = threadFingerprint({ messageCount: row.message_count, lastMessageAt: row.last_message_at });
-    if (row.fingerprint !== current) continue;
+    if (row.fingerprint !== row.received_fingerprint) continue;
     const triage = parseTriageContent(row.content);
     if (!triage) continue;
     entries.set(triageKey(row.account_id, row.thread_id), {
@@ -520,37 +646,49 @@ export async function getTriageForThreads(
       accountId: row.account_id,
       threadId: row.thread_id,
       fingerprint: row.fingerprint,
+      threadState: threadFingerprint({ messageCount: row.message_count, lastMessageAt: row.last_message_at }),
     });
   }
   return entries;
 }
 
 /**
- * The threads that wait for the user: in the inbox, with a message in the
- * last 7 days, judged "high", unread or not yet answered by the user, and
- * not set aside with "Fatto" since their last message. Newest first.
+ * The threads that wait for the user: in the inbox, with a message received
+ * in the last 7 days, judged "high", unread or not yet answered by the user
+ * (a draft is not an answer), and not set aside with "Fatto" since the last
+ * message received. Newest first.
  */
 export async function getPriorityThreads(
   accountId: string | null,
   limit = 5,
   now = Date.now(),
+  options: PriorityOptions = {},
 ): Promise<PriorityThread[]> {
   if (limit <= 0) return [];
   const rows = await getHighPriorityRows(accountId, now - PRIORITY_WINDOW_DAYS * DAY_MS, 100);
   if (rows.length === 0) return [];
   const ownAddresses = await getOwnAddresses();
+  const ownFolders = await getOwnFolders();
+  const heads = await headsByThread(rows.map((row) => ({ accountId: row.account_id, threadId: row.id })));
 
   const chosen: PriorityThread[] = [];
   for (const row of rows) {
     if (chosen.length === limit) break;
-    const fingerprint = threadFingerprint({ messageCount: row.message_count, lastMessageAt: row.last_message_at });
-    if (row.triage_fingerprint !== fingerprint || row.dismissed_fingerprint === fingerprint) continue;
+    if (options.exclude?.(row.account_id, row.id)) continue;
+    const isRead = row.is_read === 1;
+    if (options.readFilter === "unread" && isRead) continue;
+    if (options.readFilter === "read" && !isRead) continue;
     const triage = parseTriageContent(row.triage_content);
     if (!triage || triage.priority !== "high") continue;
-    const answered = isOwn(row.from_address, ownAddresses.get(row.account_id));
-    if (row.is_read === 1 && answered) continue;
+    const talk = readThreadTalk(
+      heads.get(triageKey(row.account_id, row.id)) ?? [],
+      ownAddresses.get(row.account_id),
+      ownFolders.get(row.account_id),
+      row.has_draft === 1,
+    );
+    if (isRead && talk.replied) continue;
     chosen.push({
-      fingerprint,
+      fingerprint: row.triage_fingerprint,
       triage,
       thread: {
         id: row.id,
@@ -559,7 +697,7 @@ export async function getPriorityThreads(
         snippet: row.snippet,
         lastMessageAt: row.last_message_at ?? 0,
         messageCount: row.message_count,
-        isRead: row.is_read === 1,
+        isRead,
         isStarred: row.is_starred === 1,
         isPinned: row.is_pinned === 1,
         isMuted: row.is_muted === 1,
@@ -581,7 +719,10 @@ export async function getPriorityThreads(
   return chosen;
 }
 
-/** "Fatto": the thread leaves the "Prioritarie" section until a new message arrives in it. */
+/**
+ * "Fatto": the thread leaves the "Prioritarie" section until it receives a
+ * new message. `fingerprint` is the one of the `PriorityThread`.
+ */
 export async function dismissPriorityThread(accountId: string, threadId: string, fingerprint: string): Promise<void> {
   await setAiResult(accountId, threadId, PRIORITY_DISMISSED_KIND, "1", { fingerprint });
 }
