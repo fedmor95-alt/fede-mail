@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 
 #[derive(Serialize)]
 pub struct OAuthResult {
@@ -273,6 +274,10 @@ const SIGN_IN_TIMED_OUT: &str = "Tempo scaduto: l'accesso non è stato completat
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_REQUEST_HEAD: usize = 16 * 1024;
 const MAX_WAIT_SECS: u64 = 900;
+/// How long the browser has to follow the redirect to the page without parameters.
+const LANDING_WAIT: Duration = Duration::from_secs(5);
+/// Connections read at the same time: far more than a browser opens to one address.
+const MAX_OPEN_CONNECTIONS: usize = 16;
 
 struct PendingListener {
     /// Taken by the wait; `None` while one is running.
@@ -349,14 +354,15 @@ fn parse_request_line(request: &str) -> Option<(String, String, HashMap<String, 
         return None;
     }
 
-    // Origin form (`/path?query`) is what browsers send; the absolute form is accepted too.
-    let target = match target.split_once("://") {
-        Some((_, rest)) => rest.find('/').map(|slash| &rest[slash..])?,
-        None => target,
+    // Origin form (`/path?query`) is what browsers send. Only a target that
+    // does not start with a slash can be in absolute form: a query may carry
+    // "://" as it is (an address given as a parameter), and that is no scheme.
+    let target = if target.starts_with('/') {
+        target
+    } else {
+        let (_, rest) = target.split_once("://")?;
+        rest.find('/').map(|slash| &rest[slash..])?
     };
-    if !target.starts_with('/') {
-        return None;
-    }
     let target = target.split('#').next().unwrap_or(target);
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
 
@@ -389,6 +395,15 @@ fn match_callback(request: &str, path: &str, state: &str) -> CallbackMatch {
     }
 }
 
+/// True for the request the browser makes after the callback was answered
+/// with a redirect: the callback path again, this time without parameters.
+fn is_landing_request(request: &str, path: &str) -> bool {
+    matches!(
+        parse_request_line(request),
+        Some((method, request_path, params)) if method == "GET" && request_path == path && params.is_empty()
+    )
+}
+
 fn callback_page(title: &str, text: &str) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -406,8 +421,18 @@ fn callback_page(title: &str, text: &str) -> String {
 
 async fn respond(stream: &mut TcpStream, status: &str, html: &str) {
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{html}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nConnection: close\r\n\r\n{html}",
         html.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.flush().await;
+    let _ = stream.shutdown().await;
+}
+
+/// Sends the browser to `location` on this same listener.
+async fn redirect(stream: &mut TcpStream, location: &str) {
+    let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.flush().await;
@@ -431,7 +456,12 @@ async fn read_request_head(stream: &mut TcpStream) -> String {
 }
 
 async fn listen_on(listeners: &OAuthListeners, ports: &[u16], path: &str) -> Result<u16, String> {
-    if !path.starts_with('/') {
+    // The path is also where the browser is sent back to (see `redirect`): it
+    // must be a plain path of this listener, and nothing that could name another host.
+    let plain = path.starts_with('/')
+        && !path.starts_with("//")
+        && path.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'?' | b'#' | b'\\'));
+    if !plain {
         return Err("Indirizzo di ritorno non valido.".to_string());
     }
     for &port in ports {
@@ -460,6 +490,7 @@ async fn wait_for_callback(
     port: u16,
     state: &str,
     timeout: Duration,
+    landing_wait: Duration,
 ) -> Result<HashMap<String, String>, String> {
     let (listener, path, cancel) = {
         let mut pending = listeners.lock();
@@ -468,22 +499,68 @@ async fn wait_for_callback(
         (listener, entry.path.clone(), entry.cancel.clone())
     };
 
-    let deadline = tokio::time::Instant::now() + timeout;
+    // Every connection is read on its own, so one that says nothing (browsers
+    // open spare ones) keeps neither the callback nor a cancellation waiting.
+    let mut reads: JoinSet<(TcpStream, String)> = JoinSet::new();
+    // The parameters of this attempt's callback, once it has arrived: what is
+    // left to do then is to show the browser its page.
+    let mut arrived: Option<HashMap<String, String>> = None;
+    let mut give_up_at = tokio::time::Instant::now() + timeout;
+
     let outcome = loop {
         tokio::select! {
             _ = cancel.notified() => break Err(SIGN_IN_CANCELLED.to_string()),
-            _ = tokio::time::sleep_until(deadline) => break Err(SIGN_IN_TIMED_OUT.to_string()),
+            _ = tokio::time::sleep_until(give_up_at) => {
+                // A browser that never asked for the page does not undo a callback that did arrive.
+                break arrived.take().ok_or_else(|| SIGN_IN_TIMED_OUT.to_string());
+            }
             accepted = listener.accept() => {
-                let Ok((mut stream, _)) = accepted else {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                match accepted {
+                    Ok((mut stream, _)) if reads.len() < MAX_OPEN_CONNECTIONS => {
+                        reads.spawn(async move {
+                            let request = read_request_head(&mut stream).await;
+                            (stream, request)
+                        });
+                    }
+                    // Too many at once: this one is closed unanswered.
+                    Ok(_) => {}
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
+            Some(read) = reads.join_next() => {
+                let Ok((mut stream, request)) = read else {
                     continue;
                 };
-                let request = read_request_head(&mut stream).await;
+                // A connection opened ahead of time by the browser sent nothing: no answer is due.
+                if request.is_empty() {
+                    continue;
+                }
                 match match_callback(&request, &path, state) {
-                    // A connection opened ahead of time by the browser sends nothing: no answer is due.
-                    CallbackMatch::NotFound if request.is_empty() => {}
-                    CallbackMatch::NotFound => {
-                        respond(&mut stream, "404 Not Found", &callback_page("Pagina non trovata", "Qui non c'è niente da vedere.")).await;
+                    CallbackMatch::Matched(params) => {
+                        // Answered with a redirect to the same path without its query, so
+                        // that the one-time code stays neither in the address bar nor in
+                        // the list of visited pages.
+                        redirect(&mut stream, &path).await;
+                        if arrived.is_none() {
+                            arrived = Some(params);
+                            give_up_at = tokio::time::Instant::now() + landing_wait;
+                        }
+                    }
+                    _ if arrived.is_some() && is_landing_request(&request, &path) => {
+                        let failed = arrived.as_ref().is_some_and(|params| params.contains_key("error"));
+                        let page = if failed {
+                            callback_page(
+                                "Accesso non completato",
+                                "Puoi chiudere questa scheda e tornare a Velo Fedmor.",
+                            )
+                        } else {
+                            callback_page(
+                                "Ci siamo quasi",
+                                "Puoi chiudere questa scheda e tornare a Velo Fedmor: l'accesso si completa lì.",
+                            )
+                        };
+                        respond(&mut stream, "200 OK", &page).await;
+                        break arrived.take().ok_or_else(|| SIGN_IN_TIMED_OUT.to_string());
                     }
                     CallbackMatch::WrongState => {
                         respond(
@@ -496,20 +573,8 @@ async fn wait_for_callback(
                         )
                         .await;
                     }
-                    CallbackMatch::Matched(params) => {
-                        let page = if params.contains_key("error") {
-                            callback_page(
-                                "Accesso non completato",
-                                "Puoi chiudere questa scheda e tornare a Velo Fedmor.",
-                            )
-                        } else {
-                            callback_page(
-                                "Ci siamo quasi",
-                                "Puoi chiudere questa scheda e tornare a Velo Fedmor: l'accesso si completa lì.",
-                            )
-                        };
-                        respond(&mut stream, "200 OK", &page).await;
-                        break Ok(params);
+                    CallbackMatch::NotFound => {
+                        respond(&mut stream, "404 Not Found", &callback_page("Pagina non trovata", "Qui non c'è niente da vedere.")).await;
                     }
                 }
             }
@@ -548,8 +613,10 @@ pub async fn oauth_listen(
 /// Serves the listener on `port` until a request arrives on its path with the
 /// right `state`, and returns every query parameter of that request (an
 /// `error` parameter included: the caller decides what it means). Anything
-/// else is answered and does not end the wait. The listener is closed when
-/// this returns, also on time-out and on `oauth_cancel`.
+/// else is answered and does not end the wait. The callback itself is
+/// answered with a redirect to its own path without the query, and the page
+/// is shown there, so the one-time code does not stay in the browser. The
+/// listener is closed when this returns, also on time-out and on `oauth_cancel`.
 #[tauri::command]
 pub async fn oauth_wait(
     listeners: tauri::State<'_, OAuthListeners>,
@@ -558,7 +625,7 @@ pub async fn oauth_wait(
     timeout_secs: u64,
 ) -> Result<HashMap<String, String>, String> {
     let timeout = Duration::from_secs(timeout_secs.clamp(1, MAX_WAIT_SECS));
-    wait_for_callback(&listeners, port, &state, timeout).await
+    wait_for_callback(&listeners, port, &state, timeout, LANDING_WAIT).await
 }
 
 /// Closes the listener on `port`, ending a wait in progress.
@@ -643,6 +710,17 @@ mod tests {
         answer
     }
 
+    /// What a browser does with the callback: asks for it, is sent to the same
+    /// path without parameters, and asks for that. Returns both answers.
+    async fn visit(port: u16, target: &str) -> (String, String) {
+        let redirected = request(port, &get(target)).await;
+        let page = request(port, &get(CALLBACK)).await;
+        (redirected, page)
+    }
+
+    const WAIT: Duration = Duration::from_secs(20);
+    const LANDING: Duration = Duration::from_secs(10);
+
     #[test]
     fn decodes_percent_escapes_and_plus() {
         assert_eq!(percent_decode("a%20b+c"), "a b c");
@@ -686,6 +764,55 @@ mod tests {
             parse_request_line(&get("http://127.0.0.1:1455/auth/callback?state=s")).unwrap();
         assert_eq!(path, "/auth/callback");
         assert_eq!(params["state"], "s");
+    }
+
+    // RFC 3986 lets a query carry ':' and '/' as they are, so a server may
+    // append an address (`iss`, `error_uri`) without encoding it.
+    #[test]
+    fn an_address_inside_the_query_is_not_taken_for_an_absolute_target() {
+        let (_, path, params) =
+            parse_request_line(&get("/auth/callback?code=c&state=good&iss=https://auth.openai.com")).unwrap();
+        assert_eq!(path, "/auth/callback");
+        assert_eq!(params["code"], "c");
+        assert_eq!(params["iss"], "https://auth.openai.com");
+
+        let matched = match_callback(
+            &get("/auth/callback?code=c&state=good&iss=https://auth.openai.com"),
+            CALLBACK,
+            "good",
+        );
+        assert!(matches!(matched, CallbackMatch::Matched(ref p) if p["code"] == "c" && p["iss"] == "https://auth.openai.com"));
+
+        let refused = match_callback(
+            &get("/auth/callback?error=access_denied&error_uri=https://help.openai.com/x&state=good"),
+            CALLBACK,
+            "good",
+        );
+        assert!(matches!(refused, CallbackMatch::Matched(ref p) if p["error"] == "access_denied" && p["error_uri"] == "https://help.openai.com/x"));
+
+        // The absolute form may carry one too.
+        let (_, path, params) =
+            parse_request_line(&get("http://127.0.0.1:1455/auth/callback?state=s&iss=https://auth.openai.com")).unwrap();
+        assert_eq!(path, "/auth/callback");
+        assert_eq!(params["iss"], "https://auth.openai.com");
+    }
+
+    #[test]
+    fn another_path_cannot_pass_for_the_callback_through_its_query() {
+        let request = get("/x?u=://h/auth/callback?state=good&code=evil");
+        let (_, path, _) = parse_request_line(&request).unwrap();
+        assert_eq!(path, "/x");
+        assert_eq!(match_callback(&request, CALLBACK, "good"), CallbackMatch::NotFound);
+    }
+
+    #[test]
+    fn tells_the_request_for_the_page_from_the_callback_itself() {
+        assert!(is_landing_request(&get("/auth/callback"), CALLBACK));
+        assert!(!is_landing_request(&get("/auth/callback?code=c&state=s"), CALLBACK));
+        assert!(!is_landing_request(&get("/auth/callback?x"), CALLBACK));
+        assert!(!is_landing_request(&get("/favicon.ico"), CALLBACK));
+        assert!(!is_landing_request("POST /auth/callback HTTP/1.1\r\n\r\n", CALLBACK));
+        assert!(!is_landing_request("", CALLBACK));
     }
 
     #[test]
@@ -773,7 +900,10 @@ mod tests {
 
         let none = listen_on(&listeners, &[taken_port], CALLBACK).await;
         assert_eq!(none.unwrap_err(), NO_FREE_PORT);
-        assert!(listen_on(&listeners, &[0], "auth/callback").await.is_err());
+        // The path is also where the browser is sent back to: only a plain path of this listener will do.
+        for path in ["auth/callback", "//evil.test/auth", "/auth/callback?x=1", "/auth/call back", "/auth\r\nSet-Cookie: a=b", "/auth#x", ""] {
+            assert!(listen_on(&listeners, &[0], path).await.is_err(), "{path:?}");
+        }
     }
 
     #[tokio::test]
@@ -782,7 +912,7 @@ mod tests {
         let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
         let waiting = {
             let listeners = listeners.clone();
-            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-1", Duration::from_secs(20)).await })
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-1", WAIT, LANDING).await })
         };
 
         // A favicon request and a callback with someone else's state do not end the wait.
@@ -791,24 +921,37 @@ mod tests {
         let forged = request(port, &get("/auth/callback?code=evil&state=other")).await;
         assert!(forged.starts_with("HTTP/1.1 400"), "{forged}");
         assert!(forged.contains("Accesso non riconosciuto"));
+        // Nor does the bare callback path, before any callback arrived.
+        let early = request(port, &get(CALLBACK)).await;
+        assert!(early.starts_with("HTTP/1.1 400"), "{early}");
         assert!(!waiting.is_finished());
 
-        let page = request(port, &get("/auth/callback?code=ac_1&state=st-1&client_id=oaiapp_abc&scope=openid+email")).await;
+        let (redirected, page) =
+            visit(port, "/auth/callback?code=ac_1&state=st-1&client_id=oaiapp_abc&scope=openid+email&iss=https://auth.test").await;
+        // The browser is sent to the same path without the query: the code is not left in its address bar.
+        assert!(redirected.starts_with("HTTP/1.1 302"), "{redirected}");
+        assert!(redirected.contains("\r\nLocation: /auth/callback\r\n"), "{redirected}");
+        assert!(redirected.contains("Cache-Control: no-store"));
+        assert!(!redirected.contains("ac_1"));
+        assert!(!redirected.contains("st-1"));
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert!(page.contains("charset=utf-8"));
+        assert!(page.contains("Content-Security-Policy: default-src 'none'"));
         assert!(page.contains("Puoi chiudere questa scheda"));
+        assert!(!page.contains("ac_1"));
 
         let params = waiting.await.unwrap().unwrap();
         assert_eq!(params["code"], "ac_1");
         assert_eq!(params["state"], "st-1");
         assert_eq!(params["client_id"], "oaiapp_abc");
         assert_eq!(params["scope"], "openid email");
+        assert_eq!(params["iss"], "https://auth.test");
 
         // The listener is closed and forgotten.
         assert!(listeners.lock().is_empty());
         assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
         assert_eq!(
-            wait_for_callback(&listeners, port, "st-1", Duration::from_secs(1)).await.unwrap_err(),
+            wait_for_callback(&listeners, port, "st-1", Duration::from_secs(1), LANDING).await.unwrap_err(),
             NOT_LISTENING
         );
     }
@@ -819,29 +962,118 @@ mod tests {
         let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
         let waiting = {
             let listeners = listeners.clone();
-            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-2", Duration::from_secs(20)).await })
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-2", WAIT, LANDING).await })
         };
 
-        let page = request(port, &get("/auth/callback?error=access_denied&state=st-2")).await;
+        let (redirected, page) = visit(port, "/auth/callback?error=access_denied&state=st-2").await;
+        assert!(redirected.starts_with("HTTP/1.1 302"), "{redirected}");
         assert!(page.contains("Accesso non completato"), "{page}");
         let params = waiting.await.unwrap().unwrap();
         assert_eq!(params["error"], "access_denied");
     }
 
     #[tokio::test]
-    async fn a_silent_connection_does_not_block_the_callback() {
+    async fn the_callback_counts_even_if_the_browser_never_asks_for_the_page() {
         let listeners = Arc::new(OAuthListeners::default());
         let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
         let waiting = {
             let listeners = listeners.clone();
-            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-3", Duration::from_secs(30)).await })
+            tokio::spawn(async move {
+                wait_for_callback(&listeners, port, "st-6", WAIT, Duration::from_millis(150)).await
+            })
         };
 
-        // The browser opens a spare connection and sends nothing on it.
+        let redirected = request(port, &get("/auth/callback?code=c6&state=st-6")).await;
+        assert!(redirected.starts_with("HTTP/1.1 302"), "{redirected}");
+        // In between, other requests are still answered and do not end the wait early.
+        let favicon = request(port, &get("/favicon.ico")).await;
+        assert!(favicon.starts_with("HTTP/1.1 404"), "{favicon}");
+
+        assert_eq!(waiting.await.unwrap().unwrap()["code"], "c6");
+        assert!(listeners.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_repeated_callback_does_not_replace_the_first_one() {
+        let listeners = Arc::new(OAuthListeners::default());
+        let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
+        let waiting = {
+            let listeners = listeners.clone();
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-7", WAIT, LANDING).await })
+        };
+
+        let first = request(port, &get("/auth/callback?code=first&state=st-7")).await;
+        assert!(first.starts_with("HTTP/1.1 302"), "{first}");
+        let (again, page) = visit(port, "/auth/callback?code=second&state=st-7").await;
+        assert!(again.starts_with("HTTP/1.1 302"), "{again}");
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+
+        assert_eq!(waiting.await.unwrap().unwrap()["code"], "first");
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_does_not_delay_the_callback() {
+        let listeners = Arc::new(OAuthListeners::default());
+        let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
+        let waiting = {
+            let listeners = listeners.clone();
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-3", WAIT, LANDING).await })
+        };
+
+        // The browser opens spare connections and sends nothing on them.
         let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let page = request(port, &get("/auth/callback?code=c&state=st-3")).await;
+        let _idle_too = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let started = std::time::Instant::now();
+        let (redirected, page) = visit(port, "/auth/callback?code=c&state=st-3").await;
+        assert!(redirected.starts_with("HTTP/1.1 302"), "{redirected}");
         assert!(page.starts_with("HTTP/1.1 200"), "{page}");
         assert_eq!(waiting.await.unwrap().unwrap()["code"], "c");
+        // Well under the time a silent connection is given to speak.
+        assert!(started.elapsed() < REQUEST_READ_TIMEOUT / 2, "{:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_does_not_delay_a_cancellation() {
+        let listeners = Arc::new(OAuthListeners::default());
+        let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
+        let waiting = {
+            let listeners = listeners.clone();
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-8", WAIT, LANDING).await })
+        };
+        let _idle = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let started = std::time::Instant::now();
+        cancel_listener(&listeners, port);
+        assert_eq!(waiting.await.unwrap().unwrap_err(), SIGN_IN_CANCELLED);
+        assert!(started.elapsed() < REQUEST_READ_TIMEOUT / 2, "{:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn reads_a_request_that_arrives_in_pieces() {
+        let listeners = Arc::new(OAuthListeners::default());
+        let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
+        let waiting = {
+            let listeners = listeners.clone();
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-9", WAIT, LANDING).await })
+        };
+
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.set_nodelay(true).unwrap();
+        for piece in ["GET /auth/callback?code=c9&sta", "te=st-9 HTT", "P/1.1\r\nHost: 127.0.0.1\r\n", "Accept: text/html\r\n\r", "\n"] {
+            stream.write_all(piece.as_bytes()).await.unwrap();
+            stream.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        let mut redirected = String::new();
+        stream.read_to_string(&mut redirected).await.unwrap();
+        assert!(redirected.starts_with("HTTP/1.1 302"), "{redirected}");
+
+        let page = request(port, &get(CALLBACK)).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiting.await.unwrap().unwrap()["code"], "c9");
     }
 
     #[tokio::test]
@@ -850,7 +1082,7 @@ mod tests {
         let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
         let waiting = {
             let listeners = listeners.clone();
-            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-4", Duration::from_secs(60)).await })
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-4", WAIT, LANDING).await })
         };
         // Let the wait take the listener.
         while listeners.lock().get(&port).is_some_and(|entry| entry.listener.is_some()) {
@@ -879,8 +1111,110 @@ mod tests {
     async fn gives_up_when_the_time_runs_out() {
         let listeners = OAuthListeners::default();
         let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
-        let outcome = wait_for_callback(&listeners, port, "st-5", Duration::from_millis(80)).await;
+        let outcome = wait_for_callback(&listeners, port, "st-5", Duration::from_millis(80), LANDING).await;
         assert_eq!(outcome.unwrap_err(), SIGN_IN_TIMED_OUT);
         assert!(listeners.lock().is_empty());
+    }
+    /// A one-request HTTP server: returns the address to post to and, later, the request it received.
+    async fn serve_once(status_line: &'static str, body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            let mut buf = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&received).into_owned();
+                let Some(head_end) = text.find("\r\n\r\n") else {
+                    continue;
+                };
+                let length = text[..head_end]
+                    .lines()
+                    .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                    .unwrap_or(0);
+                if text.len() >= head_end + 4 + length {
+                    break;
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            String::from_utf8_lossy(&received).into_owned()
+        });
+        (format!("http://127.0.0.1:{port}/api/accounts/oauth/token"), served)
+    }
+
+    #[tokio::test]
+    async fn posts_the_fields_as_a_form_and_returns_status_and_json() {
+        let (url, served) = serve_once(
+            "200 OK",
+            r#"{"access_token":"at","refresh_token":"rt","expires_in":3600,"scope":"openid email"}"#,
+        )
+        .await;
+        let fields = HashMap::from([
+            ("grant_type".to_string(), "refresh_token".to_string()),
+            ("resource".to_string(), "https://api.openai.com/v1".to_string()),
+            ("refresh_token".to_string(), "a b+c&d=é".to_string()),
+        ]);
+
+        let answer = oauth_post_form(url, fields).await.unwrap();
+        assert_eq!(answer["status"], 200);
+        assert_eq!(answer["body"]["access_token"], "at");
+        assert_eq!(answer["body"]["expires_in"], 3600);
+
+        let received = served.await.unwrap();
+        let (head, body) = received.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("POST /api/accounts/oauth/token HTTP/1.1"), "{head}");
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains("content-type: application/x-www-form-urlencoded"), "{head}");
+        assert!(head.contains("accept: application/json"), "{head}");
+        let mut sent: Vec<&str> = body.split('&').collect();
+        sent.sort_unstable();
+        assert_eq!(
+            sent,
+            vec![
+                "grant_type=refresh_token",
+                "refresh_token=a+b%2Bc%26d%3D%C3%A9",
+                "resource=https%3A%2F%2Fapi.openai.com%2Fv1",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_comes_back_with_its_status_and_code_instead_of_failing() {
+        let (url, served) = serve_once("400 Bad Request", r#"{"error":{"code":"refresh_token_reused","message":"used"}}"#).await;
+        let answer = oauth_post_form(url, HashMap::from([("grant_type".to_string(), "refresh_token".to_string())]))
+            .await
+            .unwrap();
+        served.await.unwrap();
+        assert_eq!(answer["status"], 400);
+        assert_eq!(answer["body"]["error"]["code"], "refresh_token_reused");
+
+        // A revocation answers 200 with nothing.
+        let (url, served) = serve_once("200 OK", "").await;
+        let answer = oauth_post_form(url, HashMap::from([("token".to_string(), "rt".to_string())])).await.unwrap();
+        served.await.unwrap();
+        assert_eq!(answer["status"], 200);
+        assert!(answer["body"].is_null());
+    }
+
+    #[tokio::test]
+    async fn a_form_post_fails_in_italian_when_nothing_answers_or_the_address_is_not_allowed() {
+        let free = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let unreachable = oauth_post_form(format!("http://127.0.0.1:{port}/token"), HashMap::new()).await;
+        assert!(unreachable.unwrap_err().starts_with("Non riesco a raggiungere"));
+
+        let refused = oauth_post_form("http://auth.openai.com/token".to_string(), HashMap::new()).await;
+        assert_eq!(refused.unwrap_err(), "Indirizzo del servizio di accesso non valido.");
     }
 }
