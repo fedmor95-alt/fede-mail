@@ -5,6 +5,7 @@ import { ContextMenu, type ContextMenuItem } from "@/components/ui/ContextMenu";
 import { fromLanguage, languageName } from "@/services/ai/languageNames";
 import type { TranslationPrefMode } from "@/services/ai/translation";
 import type { TranslationBannerView } from "@/hooks/useMessageTranslation";
+import { modelName } from "@/services/ai/types";
 
 export interface TranslationBannerProps {
   view: TranslationBannerView;
@@ -159,7 +160,7 @@ export function TranslationBanner({
   if (view.kind === "done") {
     const from = view.sourceLang ? ` ${fromLanguage(view.sourceLang)}` : "";
     const into = !view.sourceLang || !view.targetIsDefault ? ` in ${languageName(view.targetLang)}` : "";
-    const servedBy = view.servedBy ? `Tradotto con ${view.servedBy.label} · ${view.servedBy.model}` : undefined;
+    const servedBy = view.servedBy ? `Tradotto con ${view.servedBy.label} · ${modelName(view.servedBy.model)}` : undefined;
     return (
       <div className="px-3 py-2 mb-2 text-xs bg-accent/5 rounded-md border border-accent/20">
         <div className="flex items-center gap-2">

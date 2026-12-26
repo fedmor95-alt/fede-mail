@@ -6,6 +6,8 @@ import {
   looksLikeNaturalLanguage,
   type QueryInterpretationOutcome,
 } from "@/services/search/naturalQuery";
+import { parseSearchQuery } from "@/services/search/searchParser";
+import { splitFreeText } from "@/services/search/ftsQuery";
 import { getSetting, setSetting } from "@/services/db/settings";
 import { useAiFeature } from "@/hooks/useAiFeature";
 import { useAccountStore } from "@/stores/accountStore";
@@ -19,6 +21,9 @@ import { Search, X, FolderPlus } from "lucide-react";
 const NL_SEARCH_TOGGLE_SETTING = "search_nl_enabled";
 
 const NOT_INTERPRETED_NOTE = "Nessuna interpretazione: ho cercato il testo così com'è.";
+/** After a failure: why there is no interpretation, and what was done instead. */
+const failedNote = (reason?: string) => (reason ? `${reason} Ho cercato il testo così com'è.` : NOT_INTERPRETED_NOTE);
+const SHORT_WORDS_NOTE = "Premi Invio per cercare parole così corte.";
 const NOTE_MS = 6000;
 const PARTIAL_RESULTS_NOTE = "Nessun messaggio contiene tutte le parole: questi ne contengono solo alcune.";
 
@@ -27,6 +32,18 @@ interface Interpretation {
   sentence: string;
   query: string;
   explanation: string;
+}
+
+/**
+ * Whether the text only has words too short for the index. They are found by
+ * reading all the mail, which takes a while on a large mailbox: not worth it
+ * at every key while a longer word is being typed.
+ */
+function onlyShortWords(text: string): boolean {
+  const { freeText, ...operators } = parseSearchQuery(text);
+  if (Object.values(operators).some((value) => value !== undefined)) return false;
+  const { terms, shortTerms } = splitFreeText(freeText);
+  return terms.length === 0 && shortTerms.length > 0;
 }
 
 function searchScope() {
@@ -61,6 +78,10 @@ export function SearchBar() {
   const nothingRef = useRef<Set<string>>(new Set());
   /** The text in the box whose results are only partial matches. */
   const [partialFor, setPartialFor] = useState<string | null>(null);
+  /** The text in the box that waits for Enter to be searched. */
+  const [shortFor, setShortFor] = useState<string | null>(null);
+  /** The text in the box whose notes the user has closed. */
+  const [closedFor, setClosedFor] = useState<string | null>(null);
 
   // Ctrl+F / "/" from the keyboard shortcuts
   useEffect(() => {
@@ -105,6 +126,8 @@ export function SearchBar() {
     // The box was cleared (by the user, or by the list on a change of folder) in the meantime.
     if (useThreadStore.getState().searchQuery !== inputValue) return;
     setPartialFor(null);
+    setShortFor(null);
+    setClosedFor(null);
     useThreadStore.getState().setSearchResults(useThreadStore.getState().searchResults ?? [], true);
     cancelRef.current = runUnifiedSearch(query, searchScope(), (results, pending, details) => {
       if (useThreadStore.getState().searchQuery !== inputValue) return;
@@ -128,6 +151,7 @@ export function SearchBar() {
     cancelRef.current?.();
     cancelRef.current = null;
     setPartialFor(null);
+    setShortFor(null);
   }, []);
 
   // The list clears the search by itself when the folder or the account
@@ -154,6 +178,14 @@ export function SearchBar() {
 
       debounceRef.current = setTimeout(() => {
         debounceRef.current = null;
+        if (onlyShortWords(value)) {
+          // The results of the text before are not this one's.
+          stopSearch();
+          useThreadStore.getState().setSearchResults(null, false);
+          setClosedFor(null);
+          setShortFor(value);
+          return;
+        }
         startSearch(value, value.trim());
       }, 300);
     },
@@ -188,6 +220,7 @@ export function SearchBar() {
       interpretRef.current = controller;
       setInterpretation(null);
       setNote(null);
+      setClosedFor(null);
       setInterpreting(value);
 
       let outcome: QueryInterpretationOutcome;
@@ -207,7 +240,10 @@ export function SearchBar() {
       if (useThreadStore.getState().searchQuery !== value) return;
 
       if (outcome.status !== "interpreted") {
-        setNote({ sentence: value, text: NOT_INTERPRETED_NOTE });
+        setNote({
+          sentence: value,
+          text: outcome.status === "failed" ? failedNote(outcome.reason) : NOT_INTERPRETED_NOTE,
+        });
         return;
       }
       const { query, explanation } = outcome.interpretation;
@@ -225,9 +261,16 @@ export function SearchBar() {
       inputRef.current?.blur();
       return;
     }
-    if (e.key !== "Enter" || !nlAvailable || !nlOn) return;
+    if (e.key !== "Enter") return;
     const value = useThreadStore.getState().searchQuery;
     const sentence = value.trim();
+    if (sentence.length >= 2 && (debounceRef.current || shortFor === value) && onlyShortWords(value)) {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+      startSearch(value, sentence);
+      return;
+    }
+    if (!nlAvailable || !nlOn) return;
     // Operators typed by hand, keywords and addresses are never sent to a model.
     if (!looksLikeNaturalLanguage(sentence) || exactRef.current.has(sentence)) return;
     if (interpreting === value || interpretation?.sentence === value) return;
@@ -254,6 +297,9 @@ export function SearchBar() {
   const isInterpreting = interpreting !== null && interpreting === searchQuery;
   const shownNote = note && note.sentence === searchQuery ? note.text : null;
   const showPartial = partialFor !== null && partialFor === searchQuery;
+  const showShort = shortFor !== null && shortFor === searchQuery;
+  const statusOpen =
+    closedFor !== searchQuery && (shown !== null || isInterpreting || shownNote !== null || showPartial || showShort);
 
   const handleEdit = () => {
     if (!shown) return;
@@ -336,47 +382,57 @@ export function SearchBar() {
           )}
         </div>
       )}
-      {(shown || isInterpreting || shownNote || showPartial) && (
-        <div
-          role="status"
-          className="absolute left-0 right-0 top-full mt-1 z-40 flex flex-col gap-1 px-2.5 py-1.5 rounded-md border border-border-primary bg-bg-primary shadow-md text-xs text-text-secondary"
-        >
-          {shown ? (
-            <div className="flex items-center gap-2">
-              <AiMark />
-              <span className="shrink-0">Interpretato come:</span>
-              <code
-                title={shown.explanation}
-                className="min-w-0 flex-1 truncate font-mono text-text-primary bg-bg-tertiary rounded px-1 py-0.5"
-              >
-                {shown.query}
-              </code>
-              <button
-                type="button"
-                onClick={handleEdit}
-                title="Metti la ricerca nella casella per modificarla"
-                className="shrink-0 font-medium text-accent hover:text-accent-hover transition-colors"
-              >
-                Modifica
-              </button>
-              <button
-                type="button"
-                onClick={handleExactText}
-                title="Torna alla ricerca delle parole che hai scritto"
-                className="shrink-0 font-medium text-accent hover:text-accent-hover transition-colors"
-              >
-                Cerca il testo esatto
-              </button>
-            </div>
-          ) : isInterpreting ? (
-            <div className="flex items-center gap-2">
-              <span aria-hidden="true" className="text-accent animate-pulse">✦</span>
-              <span className="text-text-tertiary">Sto interpretando la frase…</span>
-            </div>
-          ) : shownNote ? (
-            <span className="text-text-tertiary">{shownNote}</span>
-          ) : null}
-          {showPartial && <span className="text-text-tertiary">{PARTIAL_RESULTS_NOTE}</span>}
+      {statusOpen && (
+        <div className="absolute left-0 right-0 top-full mt-1 z-40 flex items-start gap-2 px-2.5 py-1.5 rounded-md border border-border-primary bg-bg-primary shadow-md text-xs text-text-secondary">
+          <div role="status" className="min-w-0 flex-1 flex flex-col gap-1">
+            {shown ? (
+              <div className="flex items-center gap-2">
+                <AiMark />
+                <span className="shrink-0">Interpretato come:</span>
+                <code
+                  title={shown.explanation}
+                  className="min-w-0 flex-1 truncate font-mono text-text-primary bg-bg-tertiary rounded px-1 py-0.5"
+                >
+                  {shown.query}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleEdit}
+                  title="Metti la ricerca nella casella per modificarla"
+                  className="shrink-0 font-medium text-accent hover:text-accent-hover transition-colors"
+                >
+                  Modifica
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExactText}
+                  title="Torna alla ricerca delle parole che hai scritto"
+                  className="shrink-0 font-medium text-accent hover:text-accent-hover transition-colors"
+                >
+                  Cerca il testo esatto
+                </button>
+              </div>
+            ) : isInterpreting ? (
+              <div className="flex items-center gap-2">
+                <span aria-hidden="true" className="text-accent animate-pulse">✦</span>
+                <span className="text-text-tertiary">Sto interpretando la frase…</span>
+              </div>
+            ) : shownNote ? (
+              <span className="text-text-tertiary">{shownNote}</span>
+            ) : null}
+            {showPartial && <span className="text-text-tertiary">{PARTIAL_RESULTS_NOTE}</span>}
+            {showShort && <span className="text-text-tertiary">{SHORT_WORDS_NOTE}</span>}
+          </div>
+          {/* It lies over the first message of the list, which must stay within reach. */}
+          <button
+            type="button"
+            onClick={() => setClosedFor(searchQuery)}
+            title="Chiudi"
+            aria-label="Chiudi"
+            className="shrink-0 mt-0.5 text-text-tertiary hover:text-text-primary transition-colors"
+          >
+            <X size={12} />
+          </button>
         </div>
       )}
       <InputDialog

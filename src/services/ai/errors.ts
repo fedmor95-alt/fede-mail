@@ -80,6 +80,17 @@ export function failedOnContent(err: unknown): boolean {
   return [err.code, ...(err.attempts ?? []).map((attempt) => attempt.error)].every((code) => SAME_AGAIN.has(code));
 }
 
+/** What the user can only put right in the AI settings: no account, an empty line, a switch, a key, a model that is gone. */
+const FIXED_IN_SETTINGS: ReadonlySet<AiErrorCode> = new Set<AiErrorCode>([
+  "NOT_CONFIGURED",
+  "AUTH_ERROR",
+  "MODEL_NOT_FOUND",
+]);
+
+export function isFixedInAiSettings(err: unknown): boolean {
+  return err instanceof AiError && FIXED_IN_SETTINGS.has(err.code);
+}
+
 export function aiErrorMessageForCode(code: AiErrorCode): string {
   return MESSAGES[code];
 }

@@ -160,7 +160,7 @@ registerAiAccountKind({
 registerAiAccountKind({
   kind: "ollama",
   label: "Ollama",
-  description: "Modelli che girano sul tuo computer con Ollama. Nessun costo, niente esce dal computer.",
+  description: "Modelli che girano sul tuo computer con Ollama. Nessun costo, e la posta non esce dal computer.",
   fields: [
     {
       key: "baseUrl",

@@ -68,7 +68,7 @@ describe("aiTextToHtml", () => {
 });
 
 describe("replaceRangeWith", () => {
-  function replace(content: string, from: number, to: number, text: string) {
+  function replace(from: number, to: number, text: string) {
     const tr = editor.state.tr;
     const range = replaceRangeWith(tr, { from, to }, htmlToFragment(aiTextToHtml(text), editor.schema));
     editor.view.dispatch(tr);
@@ -79,7 +79,7 @@ describe("replaceRangeWith", () => {
     editor = createTestEditor("<p>uno due tre</p>");
     const from = positionOf(editor, "due");
 
-    const range = replace("", from, from + 3, "DUE E MEZZO");
+    const range = replace(from, from + 3, "DUE E MEZZO");
 
     expect(editor.getHTML()).toBe("<p>uno DUE E MEZZO tre</p>");
     expect(editor.state.doc.textBetween(range.from, range.to)).toBe("DUE E MEZZO");
@@ -89,7 +89,7 @@ describe("replaceRangeWith", () => {
     editor = createTestEditor("<p>uno due tre</p>");
     const from = positionOf(editor, "due");
 
-    const range = replace("", from, from + 3, "A\n\nB");
+    const range = replace(from, from + 3, "A\n\nB");
 
     expect(editor.getHTML()).toBe("<p>uno A</p><p>B tre</p>");
     expect(editor.state.doc.textBetween(range.from, range.to, "|")).toBe("A|B");
@@ -99,7 +99,7 @@ describe("replaceRangeWith", () => {
     editor = createTestEditor("<p>uno</p><p>due</p><p>resto</p>");
     const end = editor.state.doc.child(0).nodeSize + editor.state.doc.child(1).nodeSize;
 
-    const range = replace("", 0, end, "A\n\nB\n\nC");
+    const range = replace(0, end, "A\n\nB\n\nC");
 
     expect(editor.getHTML()).toBe("<p>A</p><p>B</p><p>C</p><p>resto</p>");
     expect(editor.state.doc.textBetween(range.from, range.to, "|")).toBe("A|B|C");
@@ -108,7 +108,7 @@ describe("replaceRangeWith", () => {
   it("writes at the cursor of an empty paragraph without touching what follows", () => {
     editor = createTestEditor("<p></p><p>Il 1/2/2026, Mario ha scritto:</p><p>citato</p>");
 
-    const range = replace("", 1, 1, "Ciao Mario,\n\nva bene.");
+    const range = replace(1, 1, "Ciao Mario,\n\nva bene.");
 
     expect(editor.getHTML()).toBe("<p>Ciao Mario,</p><p>va bene.</p><p>Il 1/2/2026, Mario ha scritto:</p><p>citato</p>");
     expect(editor.state.doc.textBetween(range.from, range.to, "|")).toBe("Ciao Mario,|va bene.");
@@ -118,7 +118,7 @@ describe("replaceRangeWith", () => {
     editor = createTestEditor("<p>uno due</p>");
     const from = positionOf(editor, "due");
 
-    replace("", from, from + 3, "ecco:\n- a\n- b");
+    replace(from, from + 3, "ecco:\n- a\n- b");
 
     // The last, empty paragraph is the editor's own: it keeps one after a list.
     expect(editor.getHTML()).toBe("<p>uno ecco:</p><ul><li><p>a</p></li><li><p>b</p></li></ul><p></p>");

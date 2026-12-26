@@ -300,6 +300,17 @@ body {
 
 }
 
+/* An image of a quoted message that has not been fetched: a frame in its place */
+.ProseMirror img[data-blocked-src] {
+  display: inline-block;
+  min-width: 24px;
+  min-height: 24px;
+  max-width: 100%;
+  border: 1px dashed currentColor;
+  border-radius: 4px;
+  opacity: 0.5;
+}
+
 /* The message editor (composer and reply box): lists show their bullets and
    numbers, which the base reset takes away. */
 .ProseMirror ul {

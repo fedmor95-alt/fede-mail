@@ -40,6 +40,7 @@ import {
   RefreshCw,
   Languages,
 } from "lucide-react";
+import { buildForwardQuote, buildQuote } from "@/utils/quoteHtml";
 import { useTranslationUsable } from "@/hooks/translationShared";
 import { TRANSLATE_MESSAGE_EVENT } from "@/hooks/useMessageTranslation";
 import { triggerSync } from "@/services/gmail/syncManager";
@@ -53,19 +54,6 @@ const CATEGORY_NAMES: Record<string, string> = {
   Social: "Social",
   Newsletters: "Newsletter",
 };
-
-function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
-  const date = new Date(msg.date).toLocaleString();
-  const from = msg.from_name
-    ? `${msg.from_name} &lt;${msg.from_address}&gt;`
-    : (msg.from_address ?? "Sconosciuto");
-  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">Il ${date}, ${from} ha scritto:<br>${msg.body_html ?? msg.body_text ?? ""}</div>`;
-}
-
-function buildForwardQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; subject: string | null; to_addresses: string | null; body_html: string | null; body_text: string | null }): string {
-  const date = new Date(msg.date).toLocaleString();
-  return `<br><br>---------- Messaggio inoltrato ---------<br>Da: ${msg.from_name ?? ""} &lt;${msg.from_address ?? ""}&gt;<br>Data: ${date}<br>Oggetto: ${msg.subject ?? ""}<br>A: ${msg.to_addresses ?? ""}<br><br>${msg.body_html ?? msg.body_text ?? ""}`;
-}
 
 export function ContextMenuPortal() {
   const menuType = useContextMenuStore((s) => s.menuType);
@@ -655,6 +643,7 @@ function MessageMenu({
       subject: `Re: ${subject ?? ""}`,
       bodyHtml: buildQuote(msg),
       threadId,
+      threadAccountId: accountId ?? undefined,
       inReplyToMessageId: messageId,
     });
   };
@@ -677,6 +666,7 @@ function MessageMenu({
       subject: `Re: ${subject ?? ""}`,
       bodyHtml: buildQuote(msg),
       threadId,
+      threadAccountId: accountId ?? undefined,
       inReplyToMessageId: messageId,
     });
   };
@@ -688,6 +678,7 @@ function MessageMenu({
       subject: `Fwd: ${subject ?? ""}`,
       bodyHtml: buildForwardQuote(msg),
       threadId,
+      threadAccountId: accountId ?? undefined,
       inReplyToMessageId: messageId,
     });
   };

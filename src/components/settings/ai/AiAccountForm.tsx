@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
 import { createAiAccount, updateAiAccount } from "@/services/db/aiAccounts";
-import { isUnprotectedAddress } from "@/services/ai/providers/address";
+import { addressOrigin, isOnThisComputer, isUnprotectedAddress } from "@/services/ai/providers/address";
 import type { AiAccountFormProps, AiAccountKindDef } from "./accountKinds";
 
 interface Props extends AiAccountFormProps {
@@ -20,6 +20,8 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
   const [baseUrl, setBaseUrl] = useState(account?.baseUrl ?? def.defaults.baseUrl ?? "");
   const [secret, setSecret] = useState("");
   const [dropSecret, setDropSecret] = useState(false);
+  /** The address the user said the saved key may be sent to, though it was saved for another one. */
+  const [keyAllowedFor, setKeyAllowedFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -30,6 +32,17 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
   const unprotected = def.fields.some((f) => f.key === "baseUrl") && isUnprotectedAddress(baseUrl);
   /** Whether the account will have a key once saved: a typed one, or the one it already has. */
   const willHaveSecret = secret.trim() !== "" || (hasSavedSecret && !dropSecret);
+  const hasUrl = def.fields.some((f) => f.key === "baseUrl");
+  const origin = addressOrigin(baseUrl);
+  const elsewhere = hasUrl && origin !== null && !isOnThisComputer(baseUrl);
+  /** The saved key belongs to another server: it goes to this one only if the user says so. */
+  const keyOfAnother =
+    hasUrl &&
+    hasSavedSecret &&
+    !dropSecret &&
+    !secret.trim() &&
+    origin !== addressOrigin(account?.baseUrl ?? "") &&
+    (keyAllowedFor === null || keyAllowedFor !== origin);
 
   const missing = (): string | null => {
     if (!label.trim()) return "Scrivi un nome per questo account.";
@@ -42,6 +55,7 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
     if (unprotected && willHaveSecret) {
       return "Questo indirizzo non è protetto e la chiave potrebbe essere letta da altri. Usa un indirizzo che inizia con https://.";
     }
+    if (keyOfAnother) return "L'indirizzo è cambiato: scegli cosa fare della chiave salvata.";
     return null;
   };
 
@@ -54,7 +68,6 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
     setSaving(true);
     setError(null);
     try {
-      const hasUrl = def.fields.some((f) => f.key === "baseUrl");
       const typedSecret = secret.trim();
       if (account) {
         await updateAiAccount(account.id, {
@@ -135,6 +148,19 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
               <p className="text-xs text-warning mt-1">
                 Questo indirizzo non è protetto: la posta mandata a questo server potrebbe essere letta da altri lungo il
                 percorso. Se il server lo permette, usa un indirizzo che inizia con https://.
+              </p>
+            )}
+            {field.key === "baseUrl" && elsewhere && !unprotected && (
+              <p className="text-xs text-text-tertiary mt-1">
+                Questo server non è su questo computer: il testo delle email gli arriva attraverso la rete.
+              </p>
+            )}
+            {isSecret && keyOfAnother && (
+              <p className="text-xs text-warning mt-1">
+                La chiave salvata era per l'altro indirizzo. Scrivine una nuova, toglila, oppure{" "}
+                <button type="button" onClick={() => setKeyAllowedFor(origin)} className="text-accent hover:underline">
+                  usa la stessa chiave
+                </button>
               </p>
             )}
             {removable && !secret && (

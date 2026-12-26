@@ -65,9 +65,8 @@ export function getSmartFolderUnreadCount(
   const resolved = resolveQueryTokens(rawQuery);
   const parsed = parseSearchQuery(resolved);
 
-  // Force unread filter
-  const withUnread = { ...parsed, isUnread: true };
-  const { sql: baseSql, params } = buildSearchQuery(withUnread, accountId, 999999);
+  // Not as an operator of the query: a folder that finds nothing ("??") would count all the unread mail.
+  const { sql: baseSql, params } = buildSearchQuery(parsed, accountId, 999999, { unreadOnly: true });
 
   // Replace SELECT ... FROM with SELECT COUNT(DISTINCT ...) FROM and remove LIMIT
   const countSql = baseSql

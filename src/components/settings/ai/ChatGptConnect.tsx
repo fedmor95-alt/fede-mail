@@ -88,7 +88,7 @@ function PlanPaused({ accountId, pause }: { accountId: string; pause: ChatGptPla
 function BeforeSignIn() {
   return (
     <ul className="text-xs text-text-secondary space-y-1 list-disc pl-4">
-      <li>A OpenAI arriva il testo delle mail su cui chiedi all'AI di lavorare.</li>
+      <li>A OpenAI arriva il testo delle email su cui chiedi all'AI di lavorare.</li>
       <li>L'uso conta sul tuo piano ChatGPT.</li>
       <li>L'accesso resta salvato solo su questo computer, cifrato.</li>
     </ul>

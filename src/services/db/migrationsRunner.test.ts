@@ -28,12 +28,12 @@ describe("migration runner", () => {
     vi.mocked(getDb).mockResolvedValue(mockDb as unknown as Awaited<ReturnType<typeof getDb>>);
   });
 
-  it("numbers migrations uniquely, in ascending order, ending at 29", async () => {
+  it("numbers migrations uniquely, in ascending order, ending at 30", async () => {
     const { versions } = await runAll();
 
     expect(new Set(versions).size).toBe(versions.length);
     expect([...versions].sort((a, b) => a - b)).toEqual(versions);
-    expect(versions[versions.length - 1]).toBe(29);
+    expect(versions[versions.length - 1]).toBe(30);
   });
 
   it("creates the AI tables with idempotent statements", async () => {
@@ -68,7 +68,7 @@ describe("migration runner", () => {
 
     const { versions } = await runAll();
 
-    expect(versions).toEqual([29]);
+    expect(versions).toEqual([29, 30]);
     mockDb.select.mockImplementation((() => Promise.resolve([])) as never);
   });
 });

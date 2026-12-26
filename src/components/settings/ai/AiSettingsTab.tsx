@@ -120,7 +120,7 @@ export function AiSettingsTab() {
 
       <Section title="Lavori automatici">
         <p className="text-xs text-text-tertiary">
-          Riassunti nell'elenco, Prioritarie, categorie, etichette smart e bozze di risposta già pronte lavorano da soli, e usano solo gli account messi qui. Conviene un modello economico.
+          Riassunti nell'elenco, Prioritarie, categorie, etichette smart, bozze di risposta già pronte e lo studio del tuo stile di scrittura lavorano da soli, e usano solo gli account messi qui. Conviene un modello economico.
         </p>
         <AiLineEditor
           tier="background"
@@ -147,6 +147,8 @@ export function AiSettingsTab() {
 function BackgroundCapRow() {
   const [cap, setCap] = useState("");
   const [used, setUsed] = useState<number | null>(null);
+  const [saved, setSaved] = useState<number | null>(null);
+  const [outcome, setOutcome] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -154,6 +156,7 @@ function BackgroundCapRow() {
       .then((budget) => {
         if (!current) return;
         setCap(String(budget.cap));
+        setSaved(budget.cap);
         setUsed(budget.used);
       })
       .catch(() => {});
@@ -163,14 +166,25 @@ function BackgroundCapRow() {
   }, []);
 
   const save = async () => {
-    const value = Number(cap);
+    const value = Math.floor(Number(cap));
     if (cap.trim() === "" || !Number.isFinite(value) || value < 0) {
-      const budget = await getBackgroundBudget();
-      setCap(String(budget.cap));
+      setCap(saved === null ? "" : String(saved));
+      setOutcome({ ok: false, text: "Scrivi un numero, da 0 in su." });
       return;
     }
-    await setBackgroundDailyCap(value);
-    setCap(String(Math.floor(value)));
+    setCap(String(value));
+    if (value === saved) {
+      setOutcome(null);
+      return;
+    }
+    try {
+      await setBackgroundDailyCap(value);
+      setSaved(value);
+      setOutcome({ ok: true, text: "Limite salvato." });
+    } catch {
+      setCap(saved === null ? "" : String(saved));
+      setOutcome({ ok: false, text: "Non sono riuscito a salvare il limite. Riprova." });
+    }
   };
 
   return (
@@ -182,6 +196,12 @@ function BackgroundCapRow() {
         <p className="text-xs text-text-tertiary mt-0.5">
           Quante volte al massimo, ogni giorno, l'AI può lavorare senza che tu lo chieda. Contano anche i riassunti, le risposte rapide e le traduzioni che partono da soli quando apri un messaggio.{used !== null ? ` Oggi: ${used}.` : ""}
         </p>
+        {saved === 0 && <p className="text-xs text-warning mt-0.5">Con 0 l'AI lavora solo quando lo chiedi tu.</p>}
+        {outcome && (
+          <p role="status" className={`text-xs mt-0.5 ${outcome.ok ? "text-success" : "text-danger"}`}>
+            {outcome.text}
+          </p>
+        )}
       </div>
       <input
         id="ai-background-cap"
@@ -211,7 +231,11 @@ function WritingStyleRow() {
     setError(null);
     try {
       const { refreshWritingStyle } = await import("@/services/ai/writingStyleService");
-      await refreshWritingStyle(activeId);
+      if ((await refreshWritingStyle(activeId)) === null) {
+        setError("Servono almeno tre email inviate per ricavarlo.");
+        setState("idle");
+        return;
+      }
       setState("done");
     } catch (err) {
       setError(aiErrorMessage(err));

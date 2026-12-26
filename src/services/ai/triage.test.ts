@@ -335,6 +335,7 @@ describe("readThreadTalk", () => {
   let n = 0;
   const head = (from: string, folder: string | null = null): MessageHead => ({
     id: `m${++n}`,
+    account_id: "acc1",
     thread_id: "t1",
     from_address: from,
     from_name: null,

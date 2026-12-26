@@ -105,7 +105,7 @@ export function AiTaskExtractDialog({
             <h3 className="text-sm font-semibold text-text-primary">Crea attività dall'email</h3>
             <AiMark />
           </div>
-          <button onClick={onClose} className="p-1 text-text-tertiary hover:text-text-primary">
+          <button onClick={onClose} title="Chiudi" aria-label="Chiudi" className="p-1 text-text-tertiary hover:text-text-primary">
             <X size={16} />
           </button>
         </div>

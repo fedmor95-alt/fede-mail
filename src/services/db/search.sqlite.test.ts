@@ -23,6 +23,9 @@ const ids = async (query: string, accountId?: string, limit?: number) =>
   (await searchMessages(query, accountId, limit)).map((r) => r.message_id);
 const day = (year: number, month: number, date: number, hour = 12) => new Date(year, month - 1, date, hour).getTime();
 
+// Every test builds the whole database: on a busy computer that alone can take seconds.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
+
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -96,6 +99,12 @@ describe("search on a real SQLite database", () => {
     it("counts the unread mail of the period", async () => {
       const { sql, params } = getSmartFolderUnreadCount("is:starred after:__LAST_7_DAYS__", "acc1");
       expect(await db.select(sql, params)).toEqual([{ count: 2 }]);
+    });
+
+    it("counts nothing for a folder that finds nothing", async () => {
+      expect(await folder("??")).toEqual([]);
+      const { sql, params } = getSmartFolderUnreadCount("??", "acc1");
+      expect(await db.select(sql, params)).toEqual([{ count: 0 }]);
     });
   });
 

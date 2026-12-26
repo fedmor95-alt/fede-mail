@@ -27,6 +27,9 @@ npx vitest run src/stores/uiStore.test.ts
 # Type-check
 npx tsc --noEmit
 
+# Type-check the AI and search tests
+npm run test:types
+
 # Build for production
 npm run tauri build
 

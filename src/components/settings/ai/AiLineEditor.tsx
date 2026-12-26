@@ -35,6 +35,14 @@ function stepTrouble(step: AiLineStep, status: AiLineStepStatus[] | undefined): 
   return null;
 }
 
+/** How long the choice of a step waits for the account's model list before leaving the model to the user. */
+const MODEL_LIST_WAIT_MS = 15_000;
+
+/** A model Ollama runs on its own servers, not on the user's computer. */
+function isCloudModel(account: Pick<AiAccountInfo, "kind">, model: string): boolean {
+  return account.kind === "ollama" && /[:-]cloud$/i.test(model.trim());
+}
+
 /** A step with the identity its row keeps while the step is edited or moved. */
 interface Row {
   id: number;
@@ -112,22 +120,36 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
       mounted.current = false;
     };
   }, []);
-  /** True while a step waits for its account's model list: a second press must not add a second step. */
+  /**
+   * What is waiting for its account's model list, a row or the step being
+   * added. The ref answers at once: a second press must not add a second step.
+   */
   const choosing = useRef(false);
+  const [waitingFor, setWaitingFor] = useState<number | "new" | null>(null);
 
   /**
    * Asks the account's provider what models it has, when that is not known
    * yet. False when the editor went away meanwhile.
    */
-  const learnModels = async (account: AiAccountInfo): Promise<boolean> => {
+  const learnModels = async (account: AiAccountInfo, rowId: number | "new"): Promise<boolean> => {
     if (knownModelOptions(account)) return true;
     choosing.current = true;
+    setWaitingFor(rowId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await loadModelOptions(account);
+      // A server that does not answer must not hold the choice for good: the user can type the model.
+      await Promise.race([
+        loadModelOptions(account),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, MODEL_LIST_WAIT_MS);
+        }),
+      ]);
     } finally {
+      clearTimeout(timer);
       choosing.current = false;
     }
     if (!mounted.current) return false;
+    setWaitingFor(null);
     listArrived();
     return true;
   };
@@ -213,7 +235,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
     let model = freeModel();
     // No model left to propose but an empty one: the provider may list more.
     if (model === "" && !knownModelOptions(picked)) {
-      if (!(await learnModels(picked))) return;
+      if (!(await learnModels(picked, rowId))) return;
       model = freeModel();
     }
     if (model === undefined) return;
@@ -240,7 +262,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
     // the provider is asked what it has (a local server answers at once).
     const account = step && byId.get(step.accountId);
     if (step?.model === "" && account && !knownModelOptions(account)) {
-      if (!(await learnModels(account))) return;
+      if (!(await learnModels(account, "new"))) return;
       step = current();
     }
     if (!step) return;
@@ -313,6 +335,7 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                 <select
                   aria-label={`Account del passo ${position}`}
                   value={step.accountId}
+                  disabled={waitingFor !== null}
                   onChange={(e) => {
                     const picked = byId.get(e.target.value);
                     if (picked) void changeAccount(index, picked);
@@ -369,7 +392,17 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
                   {note.text}
                 </p>
               )}
+              {waitingFor === id && (
+                <p role="status" className="text-xs text-text-tertiary mt-1 ml-5.5">
+                  Leggo i modelli...
+                </p>
+              )}
               {asking?.rowId === id && consentPrompt(asking)}
+              {isCloudModel(account, step.model) && (
+                <p className="text-xs text-warning mt-1 ml-5.5">
+                  Questo modello gira sui server di Ollama: il testo delle email esce dal computer.
+                </p>
+              )}
               {noteText && (
                 <p className="text-xs text-text-tertiary mt-1 ml-5.5 flex flex-wrap items-center gap-x-2">
                   <span>{noteText}</span>
@@ -388,11 +421,11 @@ export function AiLineEditor({ tier, accounts, steps, onChange, status }: Props)
       {asking?.rowId === "new" && consentPrompt(asking)}
       <Button
         icon={<Plus size={14} />}
-        disabled={!proposal}
+        disabled={!proposal || waitingFor !== null}
         onClick={() => void addStep()}
         className="bg-bg-tertiary text-text-primary border border-border-primary"
       >
-        Aggiungi passo
+        {waitingFor === "new" ? "Leggo i modelli..." : "Aggiungi passo"}
       </Button>
     </div>
   );

@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
-const { getProviderClient, getAiAccount } = vi.hoisted(() => ({ getProviderClient: vi.fn(), getAiAccount: vi.fn() }));
+const { getProviderClient, getAiAccount, readLine } = vi.hoisted(() => ({
+  getProviderClient: vi.fn(),
+  getAiAccount: vi.fn(),
+  readLine: vi.fn(),
+}));
+vi.mock("@/services/ai/line", () => ({ readLine }));
 vi.mock("@/services/ai/providerManager", () => ({ getProviderClient }));
 vi.mock("@/services/db/aiAccounts", () => ({ getAiAccount }));
 
@@ -21,6 +26,7 @@ function saved(account: AiAccount = aiAccount()) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readLine.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -93,6 +99,41 @@ describe("checkAiAccount", () => {
       }),
     );
     expect((await checkAiAccount(saved())).ok).toBe(false);
+  });
+
+  describe("the models written on the lines", () => {
+    const server = () => aiAccount({ id: "l1", kind: "ollama", secret: null, baseUrl: "http://localhost:11434" });
+    const listing = (listModels: () => Promise<unknown>) =>
+      getProviderClient.mockResolvedValue({ ...clientChecking(async () => ({ ok: true })), listModels });
+    const onLines = (interactive: string[], background: string[] = []) =>
+      readLine.mockImplementation(async (tier: string) =>
+        (tier === "interactive" ? interactive : background).map((model) => ({ accountId: "l1", model })),
+      );
+
+    it("says which one the server does not have, whatever the line", async () => {
+      listing(async () => [{ id: "llama3.2:latest", label: "llama3.2" }]);
+      onLines(["llama3.2"], ["lama3.2"]);
+      expect(await checkAiAccount(saved(server()))).toEqual({
+        ok: true,
+        warning: "Risponde, ma non ha il modello «lama3.2» che hai messo nella linea.",
+      });
+    });
+
+    it("has nothing to say when all are there, none is written, or the list cannot be read", async () => {
+      listing(async () => [{ id: "llama3.2:latest", label: "llama3.2" }]);
+      onLines(["llama3.2", "llama3.2:latest"]);
+      expect(await checkAiAccount(saved(server()))).toEqual({ ok: true });
+      onLines([""]);
+      expect(await checkAiAccount(saved(server()))).toEqual({ ok: true });
+
+      onLines(["altro"]);
+      listing(async () => []);
+      expect(await checkAiAccount(saved(server()))).toEqual({ ok: true });
+      listing(async () => {
+        throw new Error("boom");
+      });
+      expect(await checkAiAccount(saved(server()))).toEqual({ ok: true });
+    });
   });
 
   it("gives up on a server that never answers", async () => {

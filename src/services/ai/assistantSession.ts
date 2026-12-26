@@ -9,7 +9,7 @@ import {
   type AssistantIntent,
   type AssistantUser,
 } from "./assistant";
-import { AiError, aiErrorMessage } from "./errors";
+import { AiError, aiErrorMessage, isFixedInAiSettings } from "./errors";
 
 /**
  * Runs the questions asked in the assistant's chats. It lives outside the
@@ -120,7 +120,7 @@ export async function askAssistant(
       // What had arrived stays, marked as interrupted.
       patchTurn(key, turnId, { status: "stopped", phase: null });
     } else {
-      patchTurn(key, turnId, { status: "error", phase: null, answer: "", error: aiErrorMessage(err) });
+      patchTurn(key, turnId, { status: "error", phase: null, answer: "", error: aiErrorMessage(err), errorInSettings: isFixedInAiSettings(err) });
     }
   } finally {
     if (running.get(key)?.turnId === turnId) running.delete(key);

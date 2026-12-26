@@ -37,6 +37,7 @@ vi.mock("@/services/db/signatures", () => ({ getDefaultSignature }));
 import { createMockDbMessage } from "@/test/mocks";
 import { useAccountStore } from "@/stores/accountStore";
 import type { Thread } from "@/stores/threadStore";
+import { AiError } from "@/services/ai/errors";
 import { InlineReply } from "./InlineReply";
 
 const ENGLISH =
@@ -411,7 +412,7 @@ describe("InlineReply: writing with AI", () => {
     );
     render(<InlineReply thread={thread} messages={messages} accountId="acc-1" onSent={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Rispondi" }));
-    await screen.findByText("Generazione bozza...");
+    await screen.findByText("Preparo una bozza…");
 
     expect(screen.queryByRole("button", { name: "Scrivi con l'AI" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Aiutami a scrivere/ })).toBeNull();
@@ -426,6 +427,42 @@ describe("InlineReply: writing with AI", () => {
     // Said in words: a text the user did not write must not pass for theirs.
     expect(screen.getByText(/Bozza scritta dall'AI/)).toHaveAttribute("title", "Generato dall'AI: può contenere errori");
     expect(screen.getByTitle("Elimina la bozza")).toBeInTheDocument();
+  });
+
+  it("lets the user write instead of waiting for the draft", async () => {
+    autoDraft.isAutoDraftEnabled.mockResolvedValue(true);
+    let signal: AbortSignal | undefined;
+    autoDraft.generateAutoDraft.mockImplementation((...args: unknown[]) => {
+      signal = (args.find((a) => a && typeof a === "object" && "signal" in a) as { signal?: AbortSignal })?.signal;
+      return new Promise(() => {});
+    });
+    render(<InlineReply thread={thread} messages={messages} accountId="acc-1" onSent={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rispondi" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Scrivo io" }));
+
+    expect(screen.queryByText("Preparo una bozza…")).toBeNull();
+    expect(signal?.aborted).toBe(true);
+    expect(await screen.findByRole("button", { name: "Scrivi con l'AI" })).toBeInTheDocument();
+  });
+
+  it("says why «Rigenera» gave no new draft, and keeps the one there", async () => {
+    autoDraft.isAutoDraftEnabled.mockResolvedValue(true);
+    autoDraft.generateAutoDraft.mockResolvedValue("<p>Prima bozza.</p>");
+    autoDraft.regenerateAutoDraft.mockRejectedValueOnce(new AiError("AUTH_ERROR", "Chiave rifiutata."));
+    render(<InlineReply thread={thread} messages={messages} accountId="acc-1" onSent={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rispondi" }));
+
+    fireEvent.click(await screen.findByTitle("Rigenera la bozza"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Bozza non rigenerata. Chiave rifiutata.");
+    expect(screen.getByRole("button", { name: "Apri le impostazioni AI" })).toBeInTheDocument();
+    expect(replyEditor().getHTML()).toBe("<p>Prima bozza.</p>");
+
+    autoDraft.regenerateAutoDraft.mockResolvedValueOnce("<p>Seconda bozza.</p>");
+    fireEvent.click(screen.getByTitle("Rigenera la bozza"));
+    await waitFor(() => expect(replyEditor().getHTML()).toBe("<p>Seconda bozza.</p>"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("does not take a message sent from one of the user's other addresses for the message received", async () => {

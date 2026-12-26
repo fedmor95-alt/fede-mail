@@ -852,6 +852,13 @@ const MIGRATIONS = [
       ${AI_RESULTS_INDEX};
     `,
   },
+  {
+    version: 30,
+    // Nothing reads or writes it since version 29: what models wrote about
+    // the user's mail must not lie there for good.
+    description: "Empty the old AI cache",
+    sql: `DELETE FROM ai_cache;`,
+  },
 ];
 
 /**

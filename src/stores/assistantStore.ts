@@ -27,6 +27,8 @@ export interface AssistantTurn {
   searchedMailbox: boolean;
   /** The Italian sentence to show when the answer failed. */
   error: string | null;
+  /** True when that error is put right in the AI settings. */
+  errorInSettings?: boolean;
   servedBy: { label: string; model: string } | null;
   /** The sentence that says another model answered in place of the first one, or null. */
   fallbackNote: string | null;

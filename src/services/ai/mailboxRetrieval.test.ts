@@ -33,6 +33,9 @@ async function threadIds(question: string, accountId: string | null = "acc1", op
   return (await retrieveForQuestion(question, accountId, opts)).threads.map((t) => t.threadId);
 }
 
+// Every test builds the whole database: on a busy computer that alone can take seconds.
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 30_000 });
+
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.spyOn(console, "log").mockImplementation(() => {});

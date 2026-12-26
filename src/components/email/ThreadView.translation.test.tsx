@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { DbMessage } from "@/services/db/messages";
 import type { MessageTranslation } from "@/services/ai/translation";
 
@@ -78,6 +78,9 @@ vi.mock("@/services/ai/translation", async () => {
 });
 
 import { ThreadView } from "./ThreadView";
+import { getSetting } from "@/services/db/settings";
+import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
+import { rememberImagesShown } from "@/utils/imageBlocker";
 import { resetMessageTranslationRuns } from "@/hooks/useMessageTranslation";
 import { useComposerStore } from "@/stores/composerStore";
 import { useTranslationStore } from "@/stores/translationStore";
@@ -210,5 +213,36 @@ describe("a thread with a translated message", () => {
     expect(written.files[0]).toContain("Subject: Updated proposal");
     expect(written.files[0]).toContain(ENGLISH);
     expect(written.files[0]).not.toMatch(/Proposta aggiornata|Ciao Federico/);
+  });
+});
+
+describe("printing a message with remote images", () => {
+  const LOGO = "https://img.example.com/logo.png";
+  async function printed(): Promise<Element | null | undefined> {
+    thread.messages = [{ ...message, id: "m-img", body_html: `<p>${ENGLISH}</p><img src="${LOGO}">` }];
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await showTranslatedThread();
+    await act(async () => {});
+    fireEvent.click(screen.getByRole("button", { name: "print" }));
+    return [...document.querySelectorAll("iframe")].pop()?.contentDocument?.querySelector("img");
+  }
+
+  it("does not fetch the ones kept back on screen", async () => {
+    expect((await printed())?.getAttribute("src")).toBe("");
+  });
+
+  it("prints them when remote images are not hidden, or not for this sender", async () => {
+    vi.mocked(getSetting).mockImplementation(async (key) => (key === "block_remote_images" ? "false" : null));
+    expect((await printed())?.getAttribute("src")).toBe(LOGO);
+    cleanup();
+
+    vi.mocked(getSetting).mockImplementation(async () => null);
+    vi.mocked(getAllowlistedSenders).mockResolvedValueOnce(new Set(["sarah@example.com"]));
+    expect((await printed())?.getAttribute("src")).toBe(LOGO);
+  });
+
+  it("prints them when the user has loaded them on screen", async () => {
+    rememberImagesShown("m-img");
+    expect((await printed())?.getAttribute("src")).toBe(LOGO);
   });
 });

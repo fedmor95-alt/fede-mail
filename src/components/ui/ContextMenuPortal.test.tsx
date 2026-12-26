@@ -10,9 +10,10 @@ vi.mock("@/hooks/translationShared", () => ({
 
 import { ContextMenuPortal } from "./ContextMenuPortal";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
+import { useComposerStore } from "@/stores/composerStore";
 import { TRANSLATE_MESSAGE_EVENT } from "@/hooks/useMessageTranslation";
 
-function openMessageMenu() {
+function openMessageMenu(changes: Record<string, unknown> = {}) {
   useContextMenuStore.getState().openMenu("message", { x: 10, y: 10 }, {
     messageId: "m1",
     threadId: "t1",
@@ -26,6 +27,7 @@ function openMessageMenu() {
     date: 1_700_000_000_000,
     bodyHtml: "<p>Hello</p>",
     bodyText: "Hello",
+    ...changes,
   });
 }
 
@@ -46,6 +48,24 @@ describe("ContextMenuPortal: message menu", () => {
 
     window.removeEventListener(TRANSLATE_MESSAGE_EVENT, listener);
     expect(heard).toEqual([{ messageId: "m1", accountId: "a1" }]);
+  });
+
+  it.each(["Rispondi", "Rispondi a tutti", "Inoltra"])("quotes the message cleaned of what runs («%s»)", (entry) => {
+    openMessageMenu({
+      fromName: "<img src=x onerror=alert(1)>",
+      subject: "<b>Hi</b>",
+      toAddresses: '"<i>A</i>" <alice@example.com>',
+      bodyHtml: "<p onclick='x()'>Hello</p><script>alert(1)</script>",
+    });
+    render(<ContextMenuPortal />);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: new RegExp(`^${entry}(?! a tutti)`) }));
+
+    const { bodyHtml, threadAccountId } = useComposerStore.getState();
+    expect(bodyHtml).toContain("<p>Hello</p>");
+    expect(bodyHtml).not.toMatch(/<script|onclick|<img|<b>|<i>/);
+    // The conversation is read from the account it is in, whichever is active.
+    expect(threadAccountId).toBe("a1");
   });
 
   it("has no translation entry while the feature is off", () => {

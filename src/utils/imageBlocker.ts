@@ -33,6 +33,17 @@ export function restoreRemoteImages(html: string): string {
   );
 }
 
+const shownMessages = new Set<string>();
+
+/** The user asked to see the remote images of this message. */
+export function rememberImagesShown(messageId: string): void {
+  shownMessages.add(messageId);
+}
+
+export function imagesWereShown(messageId: string): boolean {
+  return shownMessages.has(messageId);
+}
+
 /**
  * Check if an HTML string contains any blocked images.
  */

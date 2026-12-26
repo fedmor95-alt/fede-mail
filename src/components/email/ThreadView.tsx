@@ -13,6 +13,8 @@ import { getSetting } from "@/services/db/settings";
 import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
 import { VolumeX } from "lucide-react";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
+import { buildForwardQuote, buildQuote } from "@/utils/quoteHtml";
+import { imagesWereShown, stripRemoteImages } from "@/utils/imageBlocker";
 import { isNoReplyAddress } from "@/utils/noReply";
 import { ThreadSummary } from "./ThreadSummary";
 import { ThreadSubjectText } from "./ThreadSubjectText";
@@ -252,7 +254,11 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
         ? `${escapeHtml(msg.from_name)} &lt;${escapeHtml(msg.from_address ?? "")}&gt;`
         : escapeHtml(msg.from_address ?? "Sconosciuto");
       const to = escapeHtml(msg.to_addresses ?? "");
-      const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
+      // On paper as on screen: images kept back there are not fetched for the print either.
+      const hideImages =
+        blockImages !== false && !allowlistedSenders.has(msg.from_address ?? "") && !imagesWereShown(msg.id);
+      const html = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
+      const body = hideImages ? stripRemoteImages(html) : html;
       return `
         <div style="margin-bottom:24px;padding-bottom:16px;border-bottom:1px solid #e5e5e5">
           <div style="margin-bottom:8px;color:#666;font-size:12px">
@@ -275,7 +281,7 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     setTimeout(() => document.body.removeChild(iframe), 1000);
-  }, [messages, thread.subject]);
+  }, [messages, thread.subject, blockImages, allowlistedSenders]);
 
   // Message-level keyboard navigation (ArrowUp / ArrowDown)
   const [focusedMsgIdx, setFocusedMsgIdx] = useState(-1);
@@ -567,19 +573,4 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
       )}
     </div>
   );
-}
-
-function buildQuote(msg: DbMessage): string {
-  const date = new Date(msg.date).toLocaleString();
-  const from = msg.from_name
-    ? `${escapeHtml(msg.from_name)} &lt;${escapeHtml(msg.from_address ?? "")}&gt;`
-    : escapeHtml(msg.from_address ?? "Sconosciuto");
-  const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
-  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">Il ${date}, ${from} ha scritto:<br>${body}</div>`;
-}
-
-function buildForwardQuote(msg: DbMessage): string {
-  const date = new Date(msg.date).toLocaleString();
-  const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
-  return `<br><br>---------- Messaggio inoltrato ---------<br>Da: ${escapeHtml(msg.from_name ?? "")} &lt;${escapeHtml(msg.from_address ?? "")}&gt;<br>Data: ${date}<br>Oggetto: ${escapeHtml(msg.subject ?? "")}<br>A: ${escapeHtml(msg.to_addresses ?? "")}<br><br>${body}`;
 }

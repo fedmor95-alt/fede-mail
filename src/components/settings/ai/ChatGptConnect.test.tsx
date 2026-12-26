@@ -95,7 +95,7 @@ describe("ChatGptConnect", () => {
   it("says what happens before the first sign-in, and asks for nothing to type", () => {
     render(<ChatGptConnect account={null} onSaved={vi.fn()} onCancel={vi.fn()} />);
 
-    expect(screen.getByText("A OpenAI arriva il testo delle mail su cui chiedi all'AI di lavorare.")).toBeInTheDocument();
+    expect(screen.getByText("A OpenAI arriva il testo delle email su cui chiedi all'AI di lavorare.")).toBeInTheDocument();
     expect(screen.getByText("L'uso conta sul tuo piano ChatGPT.")).toBeInTheDocument();
     expect(screen.getByText("L'accesso resta salvato solo su questo computer, cifrato.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continua con ChatGPT" })).toBeInTheDocument();

@@ -112,7 +112,7 @@ beforeEach(() => {
 describe("an empty chat", () => {
   it("offers the four suggestions, and asks the one that is clicked", async () => {
     renderPanel();
-    for (const label of ["Riassumi", "Cosa mi viene chiesto?", "Prepara una risposta", "Trova mail collegate"]) {
+    for (const label of ["Riassumi", "Cosa mi viene chiesto?", "Prepara una risposta", "Trova email collegate"]) {
       expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
     }
     fireEvent.click(screen.getByRole("button", { name: "Cosa mi viene chiesto?" }));
@@ -408,6 +408,7 @@ describe("stopping and asking again", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Il servizio AI non è raggiungibile. Controlla la connessione.");
     expect(alert).not.toHaveTextContent("ECONNREFUSED");
+    expect(within(alert).queryByRole("button", { name: "Apri le impostazioni AI" })).toBeNull();
     expect(screen.queryByText(/può contenere errori/)).toBeNull();
 
     fireEvent.click(within(alert).getByRole("button", { name: "Riprova" }));
@@ -415,6 +416,14 @@ describe("stopping and asking again", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(answerAssistant).toHaveBeenCalledTimes(2);
   });
+});
+
+it("offers the AI settings when an error is put right there", async () => {
+  answerAssistant.mockRejectedValueOnce(new AiError("AUTH_ERROR"));
+  renderPanel();
+  await ask("Riassumi");
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getByRole("button", { name: "Apri le impostazioni AI" })).toBeInTheDocument();
 });
 
 describe("sources", () => {
@@ -449,7 +458,7 @@ describe("sources", () => {
     answerAssistant.mockResolvedValue(answer({ text: "Non trovo la risposta.", sources, cited: [], searchedMailbox: true }));
     renderPanel();
     await ask("Ci sono altre fatture?");
-    expect(await screen.findByText("Mail consultate")).toBeInTheDocument();
+    expect(await screen.findByText("Email consultate")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /^Apri: / })).toHaveLength(3);
   });
 
@@ -458,7 +467,7 @@ describe("sources", () => {
     await ask("Riassumi");
     await screen.findByText("Giulia manda un preventivo.");
     expect(screen.queryByText("Fonti")).toBeNull();
-    expect(screen.queryByText("Mail consultate")).toBeNull();
+    expect(screen.queryByText("Email consultate")).toBeNull();
   });
 
   it("says so when the conversation of a source is no longer there", async () => {

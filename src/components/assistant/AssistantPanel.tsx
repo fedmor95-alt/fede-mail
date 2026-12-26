@@ -13,6 +13,7 @@ import {
 } from "@/stores/assistantStore";
 import { useUIStore } from "@/stores/uiStore";
 import { AI_MARK_TOOLTIP } from "@/components/ui/AiMark";
+import { AiSettingsLink } from "@/components/ui/AiSettingsLink";
 import { AssistantText } from "./AssistantText";
 import { closeMailThread, isThreadWindow, openMailThread } from "./openMailThread";
 
@@ -102,7 +103,7 @@ function SourceChips({
 
   return (
     <div className="mt-2">
-      <div className="text-[0.6875rem] text-text-tertiary mb-1">{cited.length > 0 ? "Fonti" : "Mail consultate"}</div>
+      <div className="text-[0.6875rem] text-text-tertiary mb-1">{cited.length > 0 ? "Fonti" : "Email consultate"}</div>
       <div className="flex flex-col gap-1">
         {shown.map((source) => (
           <button
@@ -214,6 +215,11 @@ function TurnView({
                 Riprova
               </button>
             )}
+            {turn.errorInSettings && (
+              <div className="mt-1">
+                <AiSettingsLink />
+              </div>
+            )}
           </div>
         )}
 
@@ -277,7 +283,7 @@ function CameFrom({
       </button>
       {sources.length > 1 && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
-          <span className="text-[0.6875rem] text-text-tertiary mr-0.5">Le mail di quella risposta:</span>
+          <span className="text-[0.6875rem] text-text-tertiary mr-0.5">Le email di quella risposta:</span>
           {sources.map((source) => {
             const here = source.accountId === trail.at.accountId && source.threadId === trail.at.threadId;
             return (

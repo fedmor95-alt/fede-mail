@@ -112,7 +112,12 @@ beforeEach(() => {
   runs = [];
   vi.mocked(runUnifiedSearch).mockImplementation((query, accounts, onUpdate) => {
     const cancel = vi.fn();
-    runs.push({ query, accountIds: accounts.map((a) => a.id), onUpdate, cancel });
+    runs.push({
+      query,
+      accountIds: accounts.map((a) => a.id),
+      onUpdate: (threads, pending, details = { partial: false }) => onUpdate(threads, pending, details),
+      cancel,
+    });
     return cancel;
   });
   vi.mocked(isAiFeatureUsable).mockResolvedValue(true);
@@ -192,6 +197,44 @@ describe("SearchBar", () => {
       expect(useThreadStore.getState()).toMatchObject({ searchQuery: "", searchResults: null, searchPending: false });
     });
 
+    it("waits for Enter before searching words too short for the index, and says so", async () => {
+      vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
+      await renderBar();
+      type("ab");
+      await wait(400);
+
+      expect(runs).toHaveLength(0);
+      expect(screen.getByRole("status")).toHaveTextContent("Premi Invio per cercare parole così corte.");
+
+      await pressEnter();
+      expect(queries()).toEqual(["ab"]);
+      expect(screen.queryByRole("status")).toBeNull();
+
+      // Once searched, Enter does not start it over.
+      await pressEnter();
+      expect(runs).toHaveLength(1);
+    });
+
+    it("does not leave the results of the text before under words that wait for Enter", async () => {
+      await renderBar();
+      type("abc");
+      await wait(400);
+      act(() => runs[0]!.onUpdate([thread("t1")], false));
+
+      type("ab");
+      await wait(400);
+
+      expect(runs[0]?.cancel).toHaveBeenCalled();
+      expect(useThreadStore.getState()).toMatchObject({ searchResults: null, searchPending: false });
+    });
+
+    it.each(["ab from:rossi", "ab fattura", "is:unread"])("searches «%s» while typing", async (text) => {
+      await renderBar();
+      type(text);
+      await wait(400);
+      expect(queries()).toEqual([text]);
+    });
+
     it("starts no search for a text cut down to one character within the wait", async () => {
       await renderBar();
       type("fattura");
@@ -220,6 +263,24 @@ describe("SearchBar", () => {
       await waitFor(() => expect(runs).toHaveLength(2));
       act(() => runs[1]!.onUpdate([thread("t2")], false, { partial: false }));
       expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("can be closed, and stays closed until another search", async () => {
+      await renderBar();
+      type("fattura bolletta");
+      await waitFor(() => expect(runs).toHaveLength(1));
+      act(() => runs[0]!.onUpdate([thread("t1")], false, { partial: true }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Chiudi" }));
+      expect(screen.queryByRole("status")).toBeNull();
+      act(() => runs[0]!.onUpdate([thread("t1"), thread("t2")], false, { partial: true }));
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(useThreadStore.getState().searchResults).toHaveLength(2);
+
+      type("fattura bollette");
+      await waitFor(() => expect(runs).toHaveLength(2));
+      act(() => runs[1]!.onUpdate([thread("t1")], false, { partial: true }));
+      expect(screen.getByRole("status")).toHaveTextContent(PARTIAL_NOTE);
     });
 
     it("takes the note away when the search is cleared", async () => {
@@ -553,6 +614,14 @@ describe("SearchBar", () => {
       type("le mail della banca di ieri");
       await pressEnter();
       expect(screen.getByRole("status")).toHaveTextContent("Nessuna interpretazione");
+    });
+
+    it("says what stopped the request, when it is known", async () => {
+      vi.mocked(interpretQueryWithOutcome).mockResolvedValue({ status: "failed", reason: "Chiave rifiutata." });
+      await renderBar();
+      type(SENTENCE);
+      await pressEnter();
+      expect(screen.getByRole("status")).toHaveTextContent("Chiave rifiutata. Ho cercato il testo così com'è.");
     });
 
     it("takes the note away by itself after a while", async () => {

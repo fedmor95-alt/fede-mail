@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:types": "tsc --noEmit -p tsconfig.test.json",
     "tauri": "tauri",
     "dev:landing": "npm run dev --prefix landing",
     "flatpak": "flatpak-builder --force-clean --user --install --install-deps-from=flathub build-dir com.velomail.app.yml"
@@ -63,6 +64,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/dompurify": "^3.0.5",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.2.13",
     "@types/react-dom": "^19.2.3",
     "@types/react-transition-group": "^4.4.12",

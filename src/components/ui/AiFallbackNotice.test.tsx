@@ -32,7 +32,7 @@ describe("AiFallbackNotice", () => {
     fallBack();
 
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Ha risposto Gemini · gemini-3.8-flash perché Claude non era disponibile",
+      "Ha risposto Gemini · Gemini 3.8 Flash perché Claude non era disponibile",
     );
 
     act(() => {

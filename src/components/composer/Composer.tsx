@@ -5,7 +5,6 @@ import { EditorState } from "@tiptap/pm/state";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import Image from "@tiptap/extension-image";
 import { Clock, Maximize2, Minimize2, ExternalLink } from "lucide-react";
 
 import { Button } from "@/components/ui/Button";
@@ -13,6 +12,7 @@ import { AddressInput } from "./AddressInput";
 import { EditorToolbar } from "./EditorToolbar";
 import { AiWriting, aiWritingKey, isAiWritingTransaction } from "./ai/aiWritingExtension";
 import { QuotedMessage } from "./ai/quotedMessage";
+import { ComposerImage, composedHtml, forgetImagePermission } from "./composerImage";
 import { AiWritingOverlay } from "./ai/AiWritingOverlay";
 import { AiWritingRow } from "./ai/AiWritingRow";
 import { useAiWriting } from "./ai/useAiWriting";
@@ -93,7 +93,7 @@ export function Composer() {
       Placeholder.configure({
         placeholder: "Scrivi il tuo messaggio...",
       }),
-      Image.configure({
+      ComposerImage.configure({
         inline: true,
         allowBase64: true,
       }),
@@ -107,7 +107,7 @@ export function Composer() {
       // one update the job announces when it ends.
       if (aiWritingKey.getState(ed.state)?.phase === "working") return;
 
-      useComposerStore.getState().setBodyHtml(ed.getHTML());
+      useComposerStore.getState().setBodyHtml(composedHtml(ed));
 
       // Text a model wrote is not the user typing a template shortcut.
       if (isAiWritingTransaction(transaction)) return;
@@ -196,6 +196,7 @@ export function Composer() {
     if (!editor || editor.isDestroyed) return;
     aiRef.current.settle();
     aiRef.current.closeRow();
+    forgetImagePermission(editor);
     let doc = createDocument(useComposerStore.getState().bodyHtml, editor.schema);
     // The editor keeps an empty line under a message that ends with a quoted
     // message or a list. It is there from the start: added afterwards it
@@ -213,6 +214,10 @@ export function Composer() {
   useEffect(() => {
     if (!isOpen) settleAi();
   }, [isOpen, settleAi]);
+
+  // Another message opened over the one on screen starts from its own
+  // account, not from the one picked in "Da" for the message before it.
+  useEffect(() => setSendAccountId(null), [openCount]);
 
   // Every account's addresses for the "Da" selector (unified compose)
   useEffect(() => {
@@ -241,7 +246,9 @@ export function Composer() {
     ).then((lists) => setAllAliases(lists.flat()));
   }, [isOpen, accounts]);
 
-  // Load signature, aliases, and templates in parallel when composer opens
+  // Load signature, aliases, and templates in parallel when composer opens,
+  // and again for each message opened while it is open: the store starts it
+  // without a signature and without a sender.
   useEffect(() => {
     if (!isOpen || !activeAccountId) return;
     let cancelled = false;
@@ -276,7 +283,7 @@ export function Composer() {
     });
 
     return () => { cancelled = true; };
-  }, [isOpen, activeAccountId]);
+  }, [isOpen, activeAccountId, openCount]);
 
   // Start/stop draft auto-save
   useEffect(() => {
@@ -330,7 +337,8 @@ export function Composer() {
     // Text a model is still writing is never sent: the original goes back first.
     settleAi();
     // Without a usable editor the body is the last one it reported.
-    const editorHtml = liveEditor(editor)?.getHTML() ?? useComposerStore.getState().bodyHtml;
+    const live = liveEditor(editor);
+    const editorHtml = live ? composedHtml(live) : useComposerStore.getState().bodyHtml;
     if (!signatureHtml) return editorHtml;
     return `${editorHtml}<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
   }, [editor, signatureHtml, settleAi]);
@@ -493,7 +501,8 @@ export function Composer() {
       if (state.fromEmail) params.set("fromEmail", state.fromEmail);
       // Encode body as base64 to safely pass HTML
       settleAi();
-      const bodyHtml = liveEditor(editor)?.getHTML() ?? state.bodyHtml;
+      const live = liveEditor(editor);
+      const bodyHtml = live ? composedHtml(live) : state.bodyHtml;
       if (bodyHtml) params.set("body", btoa(unescape(encodeURIComponent(bodyHtml))));
 
       const windowLabel = `compose-${Date.now()}`;

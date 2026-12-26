@@ -2,11 +2,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/services/ai/askInbox", () => ({ askMyInbox: vi.fn() }));
-vi.mock("@/router/navigate", () => ({ navigateToLabel: vi.fn() }));
+vi.mock("@/router/navigate", () => ({ navigateToLabel: vi.fn(), navigateToSettings: vi.fn() }));
 
 import { AskInbox } from "./AskInbox";
 import { askMyInbox, type AskInboxResult } from "@/services/ai/askInbox";
-import { navigateToLabel } from "@/router/navigate";
+import { navigateToLabel, navigateToSettings } from "@/router/navigate";
 import { AiError } from "@/services/ai/errors";
 import { useAccountStore } from "@/stores/accountStore";
 
@@ -94,5 +94,37 @@ describe("AskInbox", () => {
     expect(await screen.findByText("Fai un'altra domanda")).toBeInTheDocument();
     expect(screen.queryByTitle("Generato dall'AI: può contenere errori")).toBeNull();
     expect(screen.queryByText(/NOT_CONFIGURED/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apri le impostazioni AI" }));
+    expect(navigateToSettings).toHaveBeenCalledWith("ai");
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("does not send to the settings for a failure they cannot put right", async () => {
+    vi.mocked(askMyInbox).mockRejectedValue(new AiError("NETWORK_ERROR"));
+    await ask("Quando arriva il pacco?");
+
+    expect(await screen.findByText("Fai un'altra domanda")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Apri le impostazioni AI" })).toBeNull();
+  });
+
+  it("names its buttons, and can be stopped while it looks for the answer", async () => {
+    let signal: AbortSignal | undefined;
+    vi.mocked(askMyInbox).mockImplementation((_question, _account, options) => {
+      signal = options?.signal;
+      return new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(new AiError("ABORTED"))),
+      );
+    });
+    render(<AskInbox isOpen onClose={onClose} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Domanda sulle tue email" }), { target: { value: "Pacco?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Invia la domanda" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Interrompi" }));
+    expect(signal?.aborted).toBe(true);
+    expect(await screen.findByRole("button", { name: "Invia la domanda" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Chiudi" }));
+    expect(onClose).toHaveBeenCalled();
   });
 });

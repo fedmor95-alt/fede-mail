@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 #[derive(Serialize)]
 pub struct OAuthResult {
@@ -120,36 +120,11 @@ fn parse_query_string(path: &str) -> HashMap<String, String> {
         for pair in query.split('&') {
             let mut kv = pair.splitn(2, '=');
             if let (Some(key), Some(value)) = (kv.next(), kv.next()) {
-                params.insert(key.to_string(), urlencoding_decode(value));
+                params.insert(key.to_string(), percent_decode(value));
             }
         }
     }
     params
-}
-
-fn urlencoding_decode(s: &str) -> String {
-    let mut result = Vec::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(
-                &s[i + 1..i + 3],
-                16,
-            ) {
-                result.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        if bytes[i] == b'+' {
-            result.push(b' ');
-        } else {
-            result.push(bytes[i]);
-        }
-        i += 1;
-    }
-    String::from_utf8(result).unwrap_or_else(|_| s.to_string())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -502,6 +477,8 @@ async fn wait_for_callback(
     // Every connection is read on its own, so one that says nothing (browsers
     // open spare ones) keeps neither the callback nor a cancellation waiting.
     let mut reads: JoinSet<(TcpStream, String)> = JoinSet::new();
+    // The connections being read, the oldest first.
+    let mut open: VecDeque<AbortHandle> = VecDeque::new();
     // The parameters of this attempt's callback, once it has arrived: what is
     // left to do then is to show the browser its page.
     let mut arrived: Option<HashMap<String, String>> = None;
@@ -516,14 +493,20 @@ async fn wait_for_callback(
             }
             accepted = listener.accept() => {
                 match accepted {
-                    Ok((mut stream, _)) if reads.len() < MAX_OPEN_CONNECTIONS => {
-                        reads.spawn(async move {
+                    Ok((mut stream, _)) => {
+                        open.retain(|read| !read.is_finished());
+                        // Too many at once: the one that has been silent the longest gives way.
+                        // Turning the new one away would let sixteen idle connections shut out the callback.
+                        if open.len() >= MAX_OPEN_CONNECTIONS {
+                            if let Some(oldest) = open.pop_front() {
+                                oldest.abort();
+                            }
+                        }
+                        open.push_back(reads.spawn(async move {
                             let request = read_request_head(&mut stream).await;
                             (stream, request)
-                        });
+                        }));
                     }
-                    // Too many at once: this one is closed unanswered.
-                    Ok(_) => {}
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
             }
@@ -1032,6 +1015,36 @@ mod tests {
         assert_eq!(waiting.await.unwrap().unwrap()["code"], "c");
         // Well under the time a silent connection is given to speak.
         assert!(started.elapsed() < REQUEST_READ_TIMEOUT / 2, "{:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn many_silent_connections_do_not_shut_out_the_callback() {
+        let listeners = Arc::new(OAuthListeners::default());
+        let port = listen_on(&listeners, &[0], CALLBACK).await.unwrap();
+        let waiting = {
+            let listeners = listeners.clone();
+            tokio::spawn(async move { wait_for_callback(&listeners, port, "st-16", WAIT, LANDING).await })
+        };
+        let mut idle = Vec::new();
+        for _ in 0..MAX_OPEN_CONNECTIONS + 4 {
+            idle.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let started = std::time::Instant::now();
+        let (redirected, page) = visit(port, "/auth/callback?code=c&state=st-16").await;
+        assert!(redirected.starts_with("HTTP/1.1 302"), "{redirected}");
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        assert_eq!(waiting.await.unwrap().unwrap()["code"], "c");
+        assert!(started.elapsed() < REQUEST_READ_TIMEOUT / 2, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_broken_escape_in_the_mail_sign_in_callback_is_read_without_panicking() {
+        // The escape is cut in the middle of a character of more than one byte.
+        let (code, state) = parse_auth_code_and_state("GET /?code=%a\u{20ac}x&state=a%20b+c HTTP/1.1").unwrap();
+        assert_eq!(code, "%a\u{20ac}x");
+        assert_eq!(state, "a b c");
     }
 
     #[tokio::test]

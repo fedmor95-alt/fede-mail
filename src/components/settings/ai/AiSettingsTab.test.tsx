@@ -118,7 +118,7 @@ describe("AiSettingsTab", () => {
       expect(await screen.findByText(title)).toBeInTheDocument();
     }
     expect(screen.getByText(/Si prova il primo; se non risponde si passa al successivo\./)).toBeInTheDocument();
-    expect(screen.getByText(/Riassunti nell'elenco, Prioritarie, categorie, etichette smart e bozze di risposta già pronte/)).toBeInTheDocument();
+    expect(screen.getByText(/Riassunti nell'elenco, Prioritarie, categorie, etichette smart, bozze di risposta già pronte e lo studio del tuo stile di scrittura lavorano da soli/)).toBeInTheDocument();
     const models = screen.getAllByLabelText("Modello del passo 1");
     expect(models.map((m) => (m as HTMLSelectElement).value)).toEqual(["claude-sonnet-5-6", "gemini-3.5-flash-lite"]);
   });
@@ -168,6 +168,26 @@ describe("AiSettingsTab", () => {
     fireEvent.blur(cap);
     await waitFor(() => expect(cap).toHaveValue(150));
     expect(setBackgroundDailyCap).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Scrivi un numero, da 0 in su.")).toBeInTheDocument();
+  });
+
+  it("says that the daily limit is saved, what zero means, and when it could not be saved", async () => {
+    state.accounts = [claude];
+    render(<AiSettingsTab />);
+    const cap = await screen.findByLabelText("Limite al giorno");
+    await waitFor(() => expect(cap).toHaveValue(400));
+
+    fireEvent.change(cap, { target: { value: "0" } });
+    fireEvent.blur(cap);
+    expect(await screen.findByText("Limite salvato.")).toBeInTheDocument();
+    expect(screen.getByText("Con 0 l'AI lavora solo quando lo chiedi tu.")).toBeInTheDocument();
+
+    vi.mocked(setBackgroundDailyCap).mockRejectedValueOnce(new Error("db locked"));
+    fireEvent.change(cap, { target: { value: "90" } });
+    fireEvent.blur(cap);
+    expect(await screen.findByText("Non sono riuscito a salvare il limite. Riprova.")).toBeInTheDocument();
+    // What is really in force, not what was typed.
+    expect(cap).toHaveValue(0);
   });
 
   it("says which step the router is skipping, and why", async () => {
@@ -317,6 +337,17 @@ describe("AiSettingsTab", () => {
 
       const done = await screen.findByRole("button", { name: "Fatto" });
       expect(done).toBeEnabled();
+    });
+
+    it("says that there are too few sent messages, instead of «Fatto»", async () => {
+      withActiveMailAccount();
+      refreshWritingStyle.mockResolvedValueOnce(null);
+      render(<AiSettingsTab />);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Rianalizza" }));
+
+      expect(await screen.findByText("Servono almeno tre email inviate per ricavarlo.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Fatto" })).toBeNull();
     });
 
     it("says in Italian why it failed, and can be tried again", async () => {

@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
-import { aiErrorMessage, AiError } from "@/services/ai/errors";
+import { aiErrorMessage, AiError, isFixedInAiSettings } from "@/services/ai/errors";
 import {
   generateThreadSummary,
   isLongThread,
@@ -15,6 +15,8 @@ import { isAiFeatureUsable } from "@/services/ai/features";
 import { useAiFeature } from "@/hooks/useAiFeature";
 import { useAiAvailable } from "@/hooks/useAiAvailable";
 import { AI_MARK_TOOLTIP } from "@/components/ui/AiMark";
+import { AiSettingsLink, type ShownAiError } from "@/components/ui/AiSettingsLink";
+import { modelName } from "@/services/ai/types";
 import { useAccountStore } from "@/stores/accountStore";
 import type { DbMessage } from "@/services/db/messages";
 
@@ -79,7 +81,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
   const [stale, setStale] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ShownAiError | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   /** The state of the thread for which the saved summary has been read. */
   const [ready, setReady] = useState<string | null>(null);
@@ -165,7 +167,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
         // Nobody asked for this one: at the day's limit, or once switched
         // off, the button to ask for it is all there is to show.
         if (automatic && err instanceof AiError && (err.code === "DAILY_LIMIT" || err.code === "NOT_CONFIGURED")) return;
-        setError(aiErrorMessage(err));
+        setError({ text: aiErrorMessage(err), inSettings: isFixedInAiSettings(err) });
       } finally {
         if (requestRef.current === controller) {
           requestRef.current = null;
@@ -237,7 +239,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
     );
   }
 
-  const writtenBy = shown ? [shown.servedBy, shown.model].filter(Boolean).join(" · ") : "";
+  const writtenBy = shown ? [shown.servedBy, shown.model && modelName(shown.model)].filter(Boolean).join(" · ") : "";
   // What has arrived replaces the skeleton once there is a line to show.
   const arrivingLines = draft ? parseThreadSummary(draft, { partial: true }) : null;
   const arriving = arrivingLines !== null && arrivingLines.points.length + arrivingLines.actions.length > 0;
@@ -290,11 +292,17 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
             </p>
           )}
           {error && (
-            <p className="text-xs text-text-secondary">
-              {error}{" "}
+            <p role="alert" className="text-xs text-text-secondary">
+              {error.text}{" "}
               <button onClick={() => void generate(false)} className="text-accent hover:underline">
                 Riprova
               </button>
+              {error.inSettings && (
+                <>
+                  {" "}
+                  <AiSettingsLink />
+                </>
+              )}
             </p>
           )}
           {arriving && draft ? (

@@ -38,7 +38,13 @@ function modelAnswers(document: unknown) {
     if (typeof req.messages === "function") req.messages({ maxInputChars });
     const value = validate(document);
     if (value === null) throw new AiError("BAD_RESPONSE");
-    return { value, servedBy: { accountId: "a1", label: "Claude", kind: "claude", model: "m" }, attempts: [] };
+    return {
+      value: value as never,
+      servedBy: { accountId: "a1", label: "Claude", kind: "claude", model: "m" },
+      attempts: [],
+      first: { accountId: "a1", label: "Claude", model: "m" },
+      fellBack: false,
+    };
   });
 }
 
@@ -509,12 +515,17 @@ describe("interpretQueryWithOutcome", () => {
   });
 
   it("says «failed» when the request did not get an answer, so that it can be tried again", async () => {
-    for (const failure of [new AiError("RATE_LIMITED"), new AiError("ABORTED"), new AiError("BAD_RESPONSE"), new Error("boom")]) {
+    for (const failure of [new AiError("ABORTED"), new Error("boom")]) {
       vi.mocked(runAiJson).mockRejectedValue(failure);
       expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({ status: "failed" });
     }
+    // What stopped it is told, so that the bar can say it.
+    for (const failure of [new AiError("RATE_LIMITED"), new AiError("BAD_RESPONSE"), new AiError("AUTH_ERROR", "Chiave rifiutata.")]) {
+      vi.mocked(runAiJson).mockRejectedValue(failure);
+      expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({ status: "failed", reason: failure.message });
+    }
     modelAnswers({ query: 5 });
-    expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toEqual({ status: "failed" });
+    expect(await interpretQueryWithOutcome(SENTENCE, CTX)).toMatchObject({ status: "failed" });
   });
 });
 

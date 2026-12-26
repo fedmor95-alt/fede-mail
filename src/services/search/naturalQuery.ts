@@ -47,8 +47,8 @@ export type QueryInterpretationOutcome =
   | { status: "nothing" }
   /** No model was asked: the feature is off or cannot be served, the text has operators, is empty or too long, or the request was stopped before it started. */
   | { status: "skipped" }
-  /** The request failed or was stopped on the way: asking again may work. */
-  | { status: "failed" };
+  /** The request failed or was stopped on the way: asking again may work. `reason` is the sentence to show, when there is one. */
+  | { status: "failed"; reason?: string };
 
 /** A longer text is not something typed in a search box. */
 const MAX_SENTENCE_CHARS = 300;
@@ -451,8 +451,11 @@ export async function interpretQueryWithOutcome(
       : describeSearchQuery(rebuilt.parsed);
     return { status: "interpreted", interpretation: { query: rebuilt.query, explanation } };
   } catch (err) {
-    if (!(err instanceof AiError)) console.warn("[search] could not interpret the sentence:", err);
-    return { status: "failed" };
+    if (!(err instanceof AiError)) {
+      console.warn("[search] could not interpret the sentence:", err);
+      return { status: "failed" };
+    }
+    return err.code === "ABORTED" ? { status: "failed" } : { status: "failed", reason: err.message };
   }
 }
 

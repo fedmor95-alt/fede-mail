@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const { aiOptions } = vi.hoisted(() => ({ aiOptions: { current: null as AiWritingOptions | null } }));
 
@@ -55,6 +55,7 @@ vi.mock("@/services/composer/draftAutoSave", () => ({ startAutoSave: vi.fn(), st
 
 import { Composer } from "./Composer";
 import type { AiWritingOptions } from "./ai/useAiWriting";
+import { getDefaultSignature } from "@/services/db/signatures";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 
@@ -147,5 +148,28 @@ describe("Composer: which conversation the AI is given, and from which account",
 
     await waitFor(() => expect(told().ownAddresses).toHaveLength(4));
     expect(new Set(told().ownAddresses)).toEqual(new Set(["me@work.example", "me@home.example"]));
+  });
+});
+
+describe("Composer: a message opened over the one on screen", () => {
+  it("gets its signature and its sender again, from its own account", async () => {
+    vi.mocked(getDefaultSignature).mockImplementation(async (accountId) =>
+      ({ id: `sig-${accountId}`, body_html: `<p>${accountId}</p>` }) as never,
+    );
+    useComposerStore.getState().openComposer({ subject: "Primo" });
+    render(<Composer />);
+    await waitFor(() => expect(useComposerStore.getState().signatureHtml).toBe("<p>acc-work</p>"));
+    await sendFrom("acc-home");
+    await waitFor(() => expect(useComposerStore.getState().signatureHtml).toBe("<p>acc-home</p>"));
+
+    act(() => useComposerStore.getState().openComposer({ subject: "Secondo" }));
+
+    await waitFor(() => expect(useComposerStore.getState().signatureHtml).toBe("<p>acc-work</p>"));
+    expect(told().accountId).toBe("acc-work");
+
+    // Also when the account does not change.
+    act(() => useComposerStore.getState().openComposer({ subject: "Terzo" }));
+    expect(useComposerStore.getState().signatureHtml).toBe("");
+    await waitFor(() => expect(useComposerStore.getState().signatureHtml).toBe("<p>acc-work</p>"));
   });
 });

@@ -20,6 +20,8 @@ export interface SearchBuildOptions {
    * messages that match, the conversations with the newest one first.
    */
   perThread?: boolean;
+  /** Of what the query finds, only the messages not read yet. */
+  unreadOnly?: boolean;
 }
 
 /**
@@ -153,7 +155,7 @@ export function buildSearchQuery(
   }
 
   // is:unread
-  if (parsed.isUnread) {
+  if (parsed.isUnread || options.unreadOnly) {
     whereClauses.push(`m.is_read = 0`);
   }
 

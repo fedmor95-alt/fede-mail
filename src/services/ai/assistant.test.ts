@@ -134,12 +134,12 @@ describe("what the question asks for", () => {
       "Riassumi",
       "Cosa mi viene chiesto?",
       "Prepara una risposta",
-      "Trova mail collegate",
+      "Trova email collegate",
     ]);
     expect(suggestionOf("Riassumi")).toBe("summarize");
     expect(suggestionOf("cosa mi viene chiesto")).toBe("asked");
     expect(suggestionOf(" Prepara una risposta. ")).toBe("draft");
-    expect(suggestionOf("Trova mail collegate")).toBe("related");
+    expect(suggestionOf("Trova email collegate")).toBe("related");
     expect(suggestionOf("Riassumi le fatture di Rossi")).toBeNull();
   });
 
@@ -246,7 +246,7 @@ describe("whether the mailbox is needed", () => {
     expect(mailboxNeed("Riassumi", true)).toBe("no");
     expect(mailboxNeed("Cosa mi viene chiesto?", true)).toBe("no");
     expect(mailboxNeed("Prepara una risposta", true, "draft")).toBe("no");
-    expect(mailboxNeed("Trova mail collegate", true)).toBe("yes");
+    expect(mailboxNeed("Trova email collegate", true)).toBe("yes");
     // A draft is written from the conversation, whatever words it uses.
     expect(mailboxNeed("Rispondi che cerco un'altra data", true, "draft")).toBe("no");
     // No word that points outside: the conversation is enough.
@@ -524,7 +524,7 @@ describe("what the model is sent", () => {
       [120_000, 24_000],
       [6_000, 5_300],
     ])("keeps the whole conversation and fills the rest with sources (input %i, sources of %i)", (budget, chars) => {
-      const ctx = context({ thread: oneLine, question: "Trova mail collegate", ...longSources(chars) });
+      const ctx = context({ thread: oneLine, question: "Trova email collegate", ...longSources(chars) });
       const messages = buildAssistantMessages(ctx, { maxInputChars: budget });
       const content = lastUser(messages);
       // Nothing of the conversation was cut to make room.
@@ -532,7 +532,7 @@ describe("what the model is sent", () => {
       expect(content).not.toContain("Open conversation:\n<email_content>\n[Shortened");
       expect(content).toContain("Mailbox sources:\n<email_content>");
       expect(content).toContain("[1]\nSubject: Fattura 1");
-      expect(content.endsWith("Question: Trova mail collegate")).toBe(true);
+      expect(content.endsWith("Question: Trova email collegate")).toBe(true);
       const total = messages.reduce((sum, m) => sum + m.content.length, 0) + ctx.system.length;
       expect(total).toBeLessThanOrEqual(budget);
       // The sources really use what the conversation left free.
@@ -730,7 +730,7 @@ describe("answerAssistant", () => {
   it("finds related mail straight away, by subject and correspondent", async () => {
     retrieveForQuestion.mockResolvedValue({ threads: [retrieved(4)], usedQuery: "" });
     answerWith("C'è una conversazione collegata [1].");
-    const result = await ask("Trova mail collegate");
+    const result = await ask("Trova email collegate");
     expect(runAiJson).not.toHaveBeenCalled();
     expect(retrieveForQuestion).toHaveBeenCalledWith("Preventivo impianto Giulia Bianchi", "acc-1", expect.any(Object));
     expect(result.sources).toHaveLength(1);
@@ -1029,7 +1029,7 @@ describe("answerAssistant", () => {
     });
     // The first account's messages never arrive.
     getMessagesByIds.mockImplementation(() => new Promise(() => {}));
-    const pending = ask("Trova mail collegate", {}, { signal: controller.signal });
+    const pending = ask("Trova email collegate", {}, { signal: controller.signal });
     await vi.waitFor(() => expect(getMessagesByIds).toHaveBeenCalledTimes(1));
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
@@ -1049,7 +1049,7 @@ describe("answerAssistant", () => {
 
   it("says in Italian that the search failed, without the raw error", async () => {
     retrieveForQuestion.mockRejectedValue(new Error("SQLITE_ERROR: no such table: messages_fts"));
-    await expect(ask("Trova mail collegate")).rejects.toMatchObject({
+    await expect(ask("Trova email collegate")).rejects.toMatchObject({
       code: "BAD_RESPONSE",
       message: "Non sono riuscito a cercare nella posta. Riprova.",
     });

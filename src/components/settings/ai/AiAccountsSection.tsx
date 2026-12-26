@@ -180,7 +180,9 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
                   <p className="text-xs text-text-tertiary mt-1.5">Prova in corso...</p>
                 )}
                 {shown === account.id && check && check !== "checking" && check.ok && (
-                  <p className="text-xs text-success mt-1.5">Funziona.</p>
+                  <p role="status" className={`text-xs mt-1.5 ${check.warning ? "text-warning" : "text-success"}`}>
+                    {check.warning ?? "Funziona."}
+                  </p>
                 )}
               </li>
             );

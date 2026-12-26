@@ -19,10 +19,14 @@ vi.mock("@/services/db/aiResults", () => ({
   threadFingerprint: (messages: { id: string }[]) => `m${messages.length}:${messages[messages.length - 1]?.id ?? ""}`,
 }));
 
+vi.mock("@/router/navigate", () => ({ navigateToSettings: vi.fn() }));
+
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
+import { navigateToSettings } from "@/router/navigate";
 import { isAiFeatureUsable } from "@/services/ai/features";
 import { generateSmartReplies, getSavedSmartReplies } from "@/services/ai/aiService";
 import { AiError } from "@/services/ai/errors";
+import { deleteAiResult } from "@/services/db/aiResults";
 import { getAliasesForAccount, type DbSendAsAlias } from "@/services/db/sendAsAliases";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
@@ -88,11 +92,38 @@ describe("SmartReplySuggestions", () => {
     vi.mocked(generateSmartReplies).mockRejectedValueOnce(new AiError("RATE_LIMITED"));
     render(<SmartReplySuggestions threadId="t1" accountId="acc1" messages={messages} />);
 
-    expect(await screen.findByText("Troppe richieste in poco tempo. Riprova tra un minuto.")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Troppe richieste in poco tempo. Riprova tra un minuto.",
+    );
+    // Waiting puts it right, not the settings.
+    expect(screen.queryByRole("button", { name: "Apri le impostazioni AI" })).toBeNull();
 
-    fireEvent.click(screen.getByTitle("Riprova"));
+    fireEvent.click(screen.getByRole("button", { name: "Riprova" }));
 
     expect(await screen.findByText("Confermo.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers the settings when the failure is put right there", async () => {
+    vi.mocked(generateSmartReplies).mockRejectedValueOnce(new AiError("AUTH_ERROR"));
+    render(<SmartReplySuggestions threadId="t1" accountId="acc1" messages={messages} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apri le impostazioni AI" }));
+
+    expect(navigateToSettings).toHaveBeenCalledWith("ai");
+  });
+
+  it("leaves only the button when a model had nothing to suggest, and says so to who presses it", async () => {
+    vi.mocked(generateSmartReplies).mockResolvedValue([]);
+    render(<SmartReplySuggestions threadId="t1" accountId="acc1" messages={messages} />);
+
+    const ask = await screen.findByRole("button", { name: /Proponi risposte/ });
+    expect(screen.queryByText("Nessuna risposta da proporre.")).toBeNull();
+
+    fireEvent.click(ask);
+    expect(await screen.findByText("Nessuna risposta da proporre.")).toBeInTheDocument();
+    // The saved empty answer is dropped, or the press would only read it again.
+    expect(deleteAiResult).toHaveBeenCalled();
   });
 
   it("shows the saved suggestions at once, without asking a model", async () => {

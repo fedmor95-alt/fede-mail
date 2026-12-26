@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AiAccountKind, AiTier } from "@/services/ai/types";
+import { modelName, type AiAccountKind, type AiTier } from "@/services/ai/types";
 
 export interface AiServedBy {
   accountId: string;
@@ -71,9 +71,9 @@ export const useAiStatusStore = create<AiStatusState>((set) => ({
  */
 export function fallbackNoticeText(event: Pick<AiStatusReport, "servedBy" | "first">): string {
   const { servedBy, first } = event;
-  const who = `${servedBy.label} · ${servedBy.model}`;
+  const who = `${servedBy.label} · ${modelName(servedBy.model)}`;
   if (!first) return `Ha risposto ${who}`;
-  const missing = first.accountId === servedBy.accountId ? first.model || "il primo modello" : first.label;
+  const missing = first.accountId === servedBy.accountId ? modelName(first.model) || "il primo modello" : first.label;
   return `Ha risposto ${who} perché ${missing} non era disponibile`;
 }
 

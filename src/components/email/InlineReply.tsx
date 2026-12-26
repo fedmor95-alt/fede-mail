@@ -18,7 +18,9 @@ import {
   regenerateAutoDraft,
   type AutoDraftMode,
 } from "@/services/ai/writingStyleService";
+import { aiErrorMessage, AiError, isFixedInAiSettings } from "@/services/ai/errors";
 import { AiMark } from "@/components/ui/AiMark";
+import { AiSettingsLink, type ShownAiError } from "@/components/ui/AiSettingsLink";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
 import { AI_WRITING_SHORTCUT_LABEL, AiWriting } from "@/components/composer/ai/aiWritingExtension";
 import { AiWritingOverlay } from "@/components/composer/ai/AiWritingOverlay";
@@ -45,6 +47,8 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   const [signatureHtml, setSignatureHtml] = useState("");
   const [autoDraftLoading, setAutoDraftLoading] = useState(false);
   const [hasAutoDraft, setHasAutoDraft] = useState(false);
+  /** Why "Rigenera" did not give a new draft. */
+  const [draftError, setDraftError] = useState<ShownAiError | null>(null);
   const accounts = useAccountStore((s) => s.accounts);
   const activeAccount = accounts.find((a) => a.id === accountId);
   const openComposer = useComposerStore((s) => s.openComposer);
@@ -142,6 +146,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   const activateMode = useCallback((newMode: ReplyMode) => {
     setMode(newMode);
     setHasAutoDraft(false);
+    setDraftError(null);
     cancelAutoDraft(); // Cancel any in-flight draft
     if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
     focusTimerRef.current = setTimeout(() => liveEditor(editorRef.current)?.commands.focus(), 50);
@@ -313,14 +318,17 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     const controller = new AbortController();
     autoDraftRequestRef.current = controller;
     setAutoDraftLoading(true);
+    setDraftError(null);
     try {
       const draft = await regenerateAutoDraft(thread.id, accountId, messages, mode, { signal: controller.signal });
       const target = liveEditor(editorRef.current);
       if (controller.signal.aborted || !draft || !target) return;
       target.commands.setContent(draft);
       setHasAutoDraft(true);
-    } catch {
+    } catch (err) {
       // The draft already in the editor stays as it is.
+      if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
+      setDraftError({ text: aiErrorMessage(err), inSettings: isFixedInAiSettings(err) });
     } finally {
       if (autoDraftRequestRef.current === controller) {
         autoDraftRequestRef.current = null;
@@ -335,8 +343,16 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     settleAi();
     editor.commands.setContent("");
     setHasAutoDraft(false);
+    setDraftError(null);
     editor.commands.focus();
   }, [settleAi]);
+
+  /** The user would rather write than wait for the draft. */
+  const handleWriteMyself = useCallback(() => {
+    cancelAutoDraft();
+    setAutoDraftLoading(false);
+    liveEditor(editorRef.current)?.commands.focus();
+  }, [cancelAutoDraft]);
 
   // Abort auto-draft on user typing
   useEffect(() => {
@@ -475,18 +491,34 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       {/* Writing with AI: the offer to translate the reply, and the AI row */}
       <AiWritingRow ai={ai} editor={editor} />
 
+      {/* The draft being prepared: the editor stays in sight, and typing in it stops the draft. */}
+      {autoDraftLoading && (
+        <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary border-b border-border-secondary">
+          <span role="status" className="flex items-center gap-2">
+            <Loader2 size={12} className="animate-spin" />
+            Preparo una bozza…
+          </span>
+          <button type="button" onClick={handleWriteMyself} className="text-accent hover:underline">
+            Scrivo io
+          </button>
+        </div>
+      )}
+      {draftError && (
+        <p role="alert" className="px-3 py-1.5 text-xs text-text-secondary border-b border-border-secondary">
+          Bozza non rigenerata. {draftError.text}
+          {draftError.inSettings && (
+            <>
+              {" "}
+              <AiSettingsLink />
+            </>
+          )}
+        </p>
+      )}
+
       {/* Editor */}
       <div className="relative">
         <EditorContent editor={editor} />
         <AiWritingOverlay ai={ai} editor={editor} />
-        {autoDraftLoading && (
-          <div className="absolute inset-0 flex items-center justify-center bg-bg-primary backdrop-blur-[1px]">
-            <div className="flex items-center gap-2 text-xs text-text-secondary">
-              <Loader2 size={14} className="animate-spin" />
-              Generazione bozza...
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Footer */}

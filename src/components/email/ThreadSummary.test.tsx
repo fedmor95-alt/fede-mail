@@ -99,7 +99,7 @@ describe("ThreadSummary", () => {
 
       expect(screen.getByText(/AI · può contenere errori/)).toHaveAttribute(
         "title",
-        "Generato dall'AI: può contenere errori\nScritto da: Claude · claude-haiku-5-5",
+        "Generato dall'AI: può contenere errori\nScritto da: Claude · Claude Haiku 5.5",
       );
     });
 
@@ -473,7 +473,8 @@ describe("ThreadSummary", () => {
       vi.mocked(generateThreadSummary).mockRejectedValueOnce(new AiError("AUTH_ERROR"));
       render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
 
-      expect(await screen.findByText(/La chiave non è valida o è scaduta\./)).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent("La chiave non è valida o è scaduta.");
+      expect(screen.getByRole("button", { name: "Apri le impostazioni AI" })).toBeInTheDocument();
       await act(async () => {});
       expect(generateThreadSummary).toHaveBeenCalledTimes(1);
 

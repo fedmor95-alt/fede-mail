@@ -113,7 +113,7 @@ export const ASSISTANT_SUGGESTIONS: readonly { id: AssistantSuggestionId; label:
   { id: "summarize", label: "Riassumi" },
   { id: "asked", label: "Cosa mi viene chiesto?" },
   { id: "draft", label: "Prepara una risposta" },
-  { id: "related", label: "Trova mail collegate" },
+  { id: "related", label: "Trova email collegate" },
 ];
 
 function plain(text: string): string {

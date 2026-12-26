@@ -82,6 +82,11 @@ describe("AiAccountsSection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Prova" }));
     expect(await screen.findByText("Funziona.")).toBeInTheDocument();
+
+    checkAiAccount.mockResolvedValueOnce({ ok: true, warning: "Risponde, ma manca un modello." });
+    fireEvent.click(screen.getByRole("button", { name: "Prova" }));
+    expect(await screen.findByText("Risponde, ma manca un modello.")).toBeInTheDocument();
+    expect(screen.queryByText("Funziona.")).toBeNull();
   });
 
   it("adds an account: kind, key, then both lines", async () => {

@@ -1,9 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { Sparkles, X, Send, ExternalLink } from "lucide-react";
+import { Sparkles, X, Send, Square, ExternalLink } from "lucide-react";
 import { askMyInbox, type AskInboxResult } from "@/services/ai/askInbox";
-import { aiErrorMessage, AiError } from "@/services/ai/errors";
+import { aiErrorMessage, AiError, isFixedInAiSettings } from "@/services/ai/errors";
 import { AiMark } from "@/components/ui/AiMark";
+import { AiSettingsLink } from "@/components/ui/AiSettingsLink";
 import { useAccountStore } from "@/stores/accountStore";
 import { navigateToLabel } from "@/router/navigate";
 
@@ -16,6 +17,8 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AskInboxResult | null>(null);
+  /** The answer shown is an error that is put right in the settings. */
+  const [inSettings, setInSettings] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
 
@@ -32,12 +35,14 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
     requestRef.current = controller;
     setLoading(true);
     setResult(null);
+    setInSettings(false);
     try {
       const res = await askMyInbox(question.trim(), activeAccountId, { signal: controller.signal });
       if (!controller.signal.aborted) setResult(res);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
       setResult({ answer: aiErrorMessage(err), sourceMessages: [], aiGenerated: false });
+      setInSettings(isFixedInAiSettings(err));
     } finally {
       if (requestRef.current === controller) requestRef.current = null;
       setLoading(false);
@@ -79,6 +84,8 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
           <span className="text-sm font-medium text-text-primary flex-1">Chiedi all'AI sulla tua posta</span>
           <button
             onClick={onClose}
+            title="Chiudi"
+            aria-label="Chiudi"
             className="text-text-tertiary hover:text-text-primary transition-colors"
           >
             <X size={16} />
@@ -95,19 +102,33 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
             onChange={(e) => setQuestion(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Fai una domanda sulle tue email..."
+            aria-label="Domanda sulle tue email"
             className="flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
           />
-          <button
-            onClick={handleAsk}
-            disabled={!question.trim() || loading}
-            className="p-1.5 text-accent hover:text-accent-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-          >
-            <Send size={16} />
-          </button>
+          {loading ? (
+            <button
+              onClick={() => requestRef.current?.abort()}
+              title="Interrompi"
+              aria-label="Interrompi"
+              className="p-1.5 text-accent hover:text-accent-hover transition-colors"
+            >
+              <Square size={16} />
+            </button>
+          ) : (
+            <button
+              onClick={handleAsk}
+              disabled={!question.trim()}
+              title="Invia la domanda"
+              aria-label="Invia la domanda"
+              className="p-1.5 text-accent hover:text-accent-hover disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              <Send size={16} />
+            </button>
+          )}
         </div>
 
         {/* Results */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 overflow-y-auto" role="status">
           {loading && (
             <div className="flex items-center gap-2 px-4 py-6 text-text-tertiary justify-center">
               <div className="w-4 h-4 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
@@ -122,6 +143,7 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
                 {result.aiGenerated && <AiMark className="mr-1.5 align-middle" />}
                 {result.answer}
               </div>
+              {inSettings && <AiSettingsLink onNavigate={onClose} />}
 
               {/* Source messages */}
               {result.sourceMessages.length > 0 && (

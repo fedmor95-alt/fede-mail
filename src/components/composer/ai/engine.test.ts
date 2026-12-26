@@ -1157,7 +1157,7 @@ describe("undo and redo around a job", () => {
     engine.run({ kind: "rewrite", action: "improve", scope: "own" });
     rewrite.last().options.onDelta?.("UNO testo a metà");
     paint();
-    rewrite.last().reject(new AiError("NETWORK"));
+    rewrite.last().reject(new AiError("NETWORK_ERROR"));
     await settled();
     expect(engine.getState().phase).toBe("error");
     engine.keep();
@@ -1268,7 +1268,7 @@ describe("undo and redo around a job", () => {
   it("keeps the user's undo when a job fails after they wrote elsewhere meanwhile", async () => {
     writingElsewhereMeanwhile();
 
-    rewrite.last().reject(new AiError("NETWORK"));
+    rewrite.last().reject(new AiError("NETWORK_ERROR"));
     await settled();
     expect(engine.getState().phase).toBe("error");
     expect(editor.getHTML()).toBe("<p>e ecco uno due tre</p><p>in coda</p>");

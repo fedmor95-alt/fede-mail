@@ -293,7 +293,7 @@ describe("forwarded messages", () => {
       body_text: ["---------- Forwarded message ---------", ...original].join("\n"),
     });
 
-    expect(buildThreadContext([forward], 10_000)).toContain("Codice di ritiro 4471.");
+    expect(buildThreadContext([forward], { maxChars: 10_000 })).toContain("Codice di ritiro 4471.");
   });
 });
 

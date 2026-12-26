@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // The real model lists (asked of the provider, kept in memory), with only the provider replaced.
 const { getProviderClient, saved } = vi.hoisted(() => ({
@@ -112,7 +112,10 @@ describe("AiLineEditor, a second step of the same local account", () => {
     render(<Editor accounts={[localServer()]} initial={[firstStep]} />);
 
     addStep();
-    addStep();
+    // It says what it waits for, and takes no second press.
+    const waiting = screen.getByRole("button", { name: "Leggo i modelli..." });
+    expect(waiting).toBeDisabled();
+    fireEvent.click(waiting);
 
     await waitFor(() => expect(shownSteps()).toHaveLength(2));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -127,6 +130,38 @@ describe("AiLineEditor, a second step of the same local account", () => {
 
     await waitFor(() => expect(shownSteps()).toEqual([firstStep, { accountId: "l1", model: "" }]));
     expect(screen.getByText(EMPTY_MODEL_HINT)).toBeInTheDocument();
+  });
+
+  it("adds the step without a model when the server keeps silent, instead of waiting for good", async () => {
+    vi.useFakeTimers();
+    try {
+      getProviderClient.mockResolvedValue({ generate: vi.fn(), check: vi.fn(), listModels: () => new Promise(() => {}) });
+      render(<Editor accounts={[localServer()]} initial={[firstStep]} />);
+      addStep();
+      await act(async () => vi.advanceTimersByTimeAsync(14_000));
+      expect(shownSteps()).toEqual([firstStep]);
+      await act(async () => vi.advanceTimersByTimeAsync(1_500));
+
+      expect(shownSteps()).toEqual([firstStep, { accountId: "l1", model: "" }]);
+      expect(screen.getByText(EMPTY_MODEL_HINT)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Aggiungi passo" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says when an Ollama model does not run on this computer", () => {
+    const ollama = createMockAiAccountInfo({ id: "o1", kind: "ollama", label: "Ollama", hasSecret: false });
+    render(
+      <Editor
+        accounts={[ollama]}
+        initial={[
+          { accountId: "o1", model: "gpt-oss:120b-cloud" },
+          { accountId: "o1", model: "llama3.2" },
+        ]}
+      />,
+    );
+    expect(screen.getAllByText(/gira sui server di Ollama: il testo delle email esce dal computer/)).toHaveLength(1);
   });
 
   it("gives a step moved onto the local account a model the server has", async () => {

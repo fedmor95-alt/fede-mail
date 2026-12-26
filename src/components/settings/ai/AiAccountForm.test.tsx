@@ -175,6 +175,38 @@ describe("AiAccountForm", () => {
     });
   });
 
+  it("does not send the saved key to another server unless told to", async () => {
+    render(<AiAccountForm def={kind("openai_compatible")} account={localWithKey} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    const address = screen.getByLabelText("Indirizzo");
+
+    // The same server, written otherwise.
+    fireEvent.change(address, { target: { value: "192.168.1.20:8080/v1" } });
+    expect(screen.queryByRole("button", { name: "usa la stessa chiave" })).toBeNull();
+
+    fireEvent.change(address, { target: { value: "https://ai.example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Salva" }));
+    expect(await screen.findByText("L'indirizzo è cambiato: scegli cosa fare della chiave salvata.")).toBeInTheDocument();
+    expect(updateAiAccount).not.toHaveBeenCalled();
+
+    // The yes is for that address only.
+    fireEvent.click(screen.getByRole("button", { name: "usa la stessa chiave" }));
+    fireEvent.change(address, { target: { value: "https://altro.example.com" } });
+    expect(screen.getByRole("button", { name: "usa la stessa chiave" })).toBeInTheDocument();
+    fireEvent.change(address, { target: { value: "https://ai.example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Salva" }));
+    await waitFor(() =>
+      expect(updateAiAccount).toHaveBeenCalledWith("l1", { label: "Server di casa", baseUrl: "https://ai.example.com" }),
+    );
+  });
+
+  it("says when the mail leaves this computer", () => {
+    render(<AiAccountForm def={kind("ollama")} account={null} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    const note = /Questo server non è su questo computer/;
+    expect(screen.queryByText(note)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Indirizzo"), { target: { value: "http://192.168.1.20:11434" } });
+    expect(screen.getByText(note)).toBeInTheDocument();
+  });
+
   it("offers no removal when no key is saved", () => {
     render(
       <AiAccountForm

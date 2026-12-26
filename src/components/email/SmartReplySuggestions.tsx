@@ -2,11 +2,12 @@ import { useState, useCallback, useRef, useEffect } from "react";
 import { RefreshCw } from "lucide-react";
 import { generateSmartReplies, getSavedSmartReplies } from "@/services/ai/aiService";
 import { AUTOMATIC_DWELL_MS } from "@/services/ai/dwell";
-import { aiErrorMessage, AiError } from "@/services/ai/errors";
+import { aiErrorMessage, AiError, isFixedInAiSettings } from "@/services/ai/errors";
 import { deleteAiResult, threadFingerprint } from "@/services/db/aiResults";
 import { useComposerStore } from "@/stores/composerStore";
 import { escapeHtml } from "@/utils/sanitize";
 import { AiMark } from "@/components/ui/AiMark";
+import { AiSettingsLink, type ShownAiError } from "@/components/ui/AiSettingsLink";
 import { useAiFeature } from "@/hooks/useAiFeature";
 import { useOwnAddresses } from "@/hooks/useOwnAddresses";
 import type { DbMessage } from "@/services/db/messages";
@@ -26,10 +27,12 @@ interface SmartReplySuggestionsProps {
 export function SmartReplySuggestions({ threadId, accountId, messages, noReply }: SmartReplySuggestionsProps) {
   const [replies, setReplies] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ShownAiError | null>(null);
   const available = useAiFeature("smart_replies");
   /** Nothing was asked for by itself: the button to ask is offered instead. */
   const [offered, setOffered] = useState(false);
+  /** The user asked, and there was nothing to suggest. */
+  const [nothingFound, setNothingFound] = useState(false);
   const own = useOwnAddresses();
   const requestRef = useRef<AbortController | null>(null);
   const openComposer = useComposerStore((s) => s.openComposer);
@@ -43,17 +46,20 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
     setLoading(true);
     setError(null);
     setOffered(false);
+    setNothingFound(false);
     try {
       const result = await generateSmartReplies(threadId, accountId, messages, {
         signal: controller.signal,
         automatic,
       });
-      if (!controller.signal.aborted) setReplies(result);
+      if (controller.signal.aborted) return;
+      setReplies(result);
+      setNothingFound(!automatic && result.length === 0);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
       // Nobody asked for these: at the day's limit the button to ask is enough.
       if (automatic && err instanceof AiError && err.code === "DAILY_LIMIT") setOffered(true);
-      else setError(aiErrorMessage(err));
+      else setError({ text: aiErrorMessage(err), inSettings: isFixedInAiSettings(err) });
     } finally {
       if (requestRef.current === controller) {
         requestRef.current = null;
@@ -79,6 +85,7 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
     setReplies(null);
     setError(null);
     setOffered(false);
+    setNothingFound(false);
     void getSavedSmartReplies(threadId, accountId, latest.current.messages)
       .catch(() => null)
       .then((saved) => {
@@ -123,11 +130,12 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
   }, [messages, openComposer]);
 
   if (!wanted) return null;
-  if (offered) {
+  // Asked by itself, a model had nothing to suggest: only the button to ask again is left.
+  if (offered || (replies?.length === 0 && !loading && !nothingFound && !error)) {
     return (
       <div className="mx-4 my-1">
         <button
-          onClick={() => void loadReplies()}
+          onClick={() => void handleRefresh()}
           title="Proponi risposte rapide con l'AI"
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs text-text-tertiary hover:text-accent hover:bg-accent/5 transition-colors"
         >
@@ -147,19 +155,38 @@ export function SmartReplySuggestions({ threadId, accountId, messages, noReply }
           onClick={() => void handleRefresh()}
           disabled={loading}
           className="p-0.5 text-text-tertiary hover:text-accent transition-colors disabled:opacity-50"
-          title={error ? "Riprova" : "Aggiorna suggerimenti"}
+          title="Aggiorna suggerimenti"
+          aria-label="Aggiorna suggerimenti"
         >
           <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
         </button>
       </div>
       {loading && !replies && (
-        <div className="flex items-center gap-2 text-text-tertiary">
+        <div role="status" className="flex items-center gap-2 text-text-tertiary">
           <div className="w-3 h-3 border-2 border-accent/30 border-t-accent rounded-full animate-spin" />
           <span className="text-xs">Generazione suggerimenti...</span>
         </div>
       )}
-      {error && !replies && !loading && <p className="text-xs text-text-tertiary">{error}</p>}
-      {replies && (
+      {error && !replies && !loading && (
+        <p role="alert" className="text-xs text-text-secondary">
+          {error.text}{" "}
+          <button type="button" onClick={() => void handleRefresh()} className="text-accent hover:underline">
+            Riprova
+          </button>
+          {error.inSettings && (
+            <>
+              {" "}
+              <AiSettingsLink />
+            </>
+          )}
+        </p>
+      )}
+      {nothingFound && !loading && (
+        <p role="status" className="text-xs text-text-tertiary">
+          Nessuna risposta da proporre.
+        </p>
+      )}
+      {replies && replies.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {replies.map((reply, i) => (
             <button

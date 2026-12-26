@@ -121,7 +121,7 @@ describe("TranslationBanner", () => {
 
       expect(screen.getByText("Tradotto dall'inglese")).toBeInTheDocument();
       expect(screen.getByTitle("Generato dall'AI: può contenere errori")).toBeInTheDocument();
-      expect(screen.getByTitle("Tradotto con Claude · claude-haiku-5-5")).toBeInTheDocument();
+      expect(screen.getByTitle("Tradotto con Claude · Claude Haiku 5.5")).toBeInTheDocument();
     });
 
     it("switches between original and translation", () => {
