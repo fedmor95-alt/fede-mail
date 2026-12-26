@@ -9,10 +9,21 @@ let currentAccountId: string | null = null;
 
 const DEBOUNCE_MS = 3000;
 
-async function saveDraft(): Promise<void> {
-  const state = useComposerStore.getState();
-  // Capture the accountId at save time to avoid mismatch if user switches accounts during debounce
-  const accountId = currentAccountId;
+type ComposerSnapshot = ReturnType<typeof useComposerStore.getState>;
+
+/** Whether the composer still holds the message `snapshot` was taken of. */
+function isStillOpen(snapshot: ComposerSnapshot): boolean {
+  const current = useComposerStore.getState();
+  return current.isOpen && current.openCount === snapshot.openCount;
+}
+
+/**
+ * Saves a message as a draft. What the save learns (the draft's id, when it
+ * was saved) is written back only while the composer still holds that
+ * message: a draft saved for a message that has since been replaced must not
+ * give its id to the message that took its place.
+ */
+async function saveSnapshot(state: ComposerSnapshot, accountId: string | null): Promise<void> {
   if (!state.isOpen || !accountId) return;
 
   const accounts = useAccountStore.getState().accounts;
@@ -22,7 +33,7 @@ async function saveDraft(): Promise<void> {
   // Don't save empty drafts
   if (!state.bodyHtml && !state.subject && state.to.length === 0) return;
 
-  state.setIsSaving(true);
+  if (isStillOpen(state)) state.setIsSaving(true);
 
   try {
     const raw = buildRawEmail({
@@ -44,17 +55,23 @@ async function saveDraft(): Promise<void> {
       await updateDraftAction(accountId, state.draftId, raw, state.threadId ?? undefined);
     } else {
       const result = await createDraftAction(accountId, raw, state.threadId ?? undefined);
-      if (result.data && typeof result.data === "object" && "draftId" in result.data) {
+      if (isStillOpen(state) && result.data && typeof result.data === "object" && "draftId" in result.data) {
         state.setDraftId((result.data as { draftId: string }).draftId);
       }
     }
 
-    state.setLastSavedAt(Date.now());
+    if (isStillOpen(state)) state.setLastSavedAt(Date.now());
   } catch (err) {
     console.error("Failed to auto-save draft:", err);
   } finally {
-    state.setIsSaving(false);
+    if (isStillOpen(state)) state.setIsSaving(false);
   }
+}
+
+async function saveDraft(): Promise<void> {
+  debounceTimer = null;
+  // Capture the accountId at save time to avoid mismatch if user switches accounts during debounce
+  await saveSnapshot(useComposerStore.getState(), currentAccountId);
 }
 
 function scheduleSave(): void {
@@ -73,6 +90,20 @@ export function startAutoSave(accountId: string): void {
   unsubscribe = useComposerStore.subscribe(
     (state, prevState) => {
       if (!state.isOpen) return;
+
+      // The composer was given another message while one was open. What had
+      // been written in the one before, and not saved yet, is saved as a
+      // draft now: it is no longer on screen. The new message has not been
+      // touched yet, and is not saved for having been opened.
+      if (prevState.isOpen && state.openCount !== prevState.openCount) {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+          void saveSnapshot(prevState, currentAccountId);
+        }
+        return;
+      }
+
       // Only save when content-relevant fields change
       if (
         state.bodyHtml !== prevState.bodyHtml ||

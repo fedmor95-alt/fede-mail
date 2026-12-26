@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CSSTransition } from "react-transition-group";
+import { createDocument } from "@tiptap/core";
+import { EditorState } from "@tiptap/pm/state";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -9,7 +11,11 @@ import { Clock, Maximize2, Minimize2, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { AddressInput } from "./AddressInput";
 import { EditorToolbar } from "./EditorToolbar";
-import { AiAssistPanel } from "./AiAssistPanel";
+import { AiWriting, aiWritingKey, isAiWritingTransaction } from "./ai/aiWritingExtension";
+import { QuotedMessage } from "./ai/quotedMessage";
+import { AiWritingOverlay } from "./ai/AiWritingOverlay";
+import { AiWritingRow } from "./ai/AiWritingRow";
+import { useAiWriting } from "./ai/useAiWriting";
 import { AttachmentPicker } from "./AttachmentPicker";
 import { ScheduleSendDialog } from "./ScheduleSendDialog";
 import { SignatureSelector } from "./SignatureSelector";
@@ -48,6 +54,7 @@ export function Composer() {
   const signatureHtml = useComposerStore((s) => s.signatureHtml);
   const isSaving = useComposerStore((s) => s.isSaving);
   const lastSavedAt = useComposerStore((s) => s.lastSavedAt);
+  const openCount = useComposerStore((s) => s.openCount);
   // Note: bodyHtml intentionally NOT subscribed — TipTap manages its own editor state.
   // Subscribing would cause full re-renders on every keystroke.
   const closeComposer = useComposerStore((s) => s.closeComposer);
@@ -70,7 +77,6 @@ export function Composer() {
   const activeAccount = accounts.find((a) => a.id === activeAccountId);
   const sendingRef = useRef(false);
   const [showSchedule, setShowSchedule] = useState(false);
-  const [showAiAssist, setShowAiAssist] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [aliases, setAliases] = useState<SendAsAlias[]>([]);
   const templateShortcutsRef = useRef<DbTemplate[]>([]);
@@ -90,10 +96,20 @@ export function Composer() {
         inline: true,
         allowBase64: true,
       }),
+      QuotedMessage,
+      AiWriting,
     ],
     content: useComposerStore.getState().bodyHtml,
-    onUpdate: ({ editor: ed }) => {
+    onUpdate: ({ editor: ed, transaction }) => {
+      // While a model is writing, the document holds text that is not there
+      // to stay: what the user types elsewhere meanwhile is saved with the
+      // one update the job announces when it ends.
+      if (aiWritingKey.getState(ed.state)?.phase === "working") return;
+
       useComposerStore.getState().setBodyHtml(ed.getHTML());
+
+      // Text a model wrote is not the user typing a template shortcut.
+      if (isAiWritingTransaction(transaction)) return;
 
       // Check for template shortcut triggers
       const templates = templateShortcutsRef.current;
@@ -146,6 +162,56 @@ export function Composer() {
       },
     },
   });
+
+  const ownAddresses = useMemo(
+    () => [...accounts.map((a) => a.email), ...allAliases.map((a) => a.email)],
+    [accounts, allAliases],
+  );
+  const ai = useAiWriting(editor, {
+    mode,
+    // The writing style is the one of the account the message is sent from.
+    accountId: activeAccountId,
+    // The thread's own account, not the one picked in "Da": the
+    // conversation is read from where it lives.
+    thread:
+      threadId && (threadAccountId ?? activeAccountId)
+        ? { accountId: (threadAccountId ?? activeAccountId) as string, threadId }
+        : null,
+    subject,
+    to,
+    cc,
+    writer: { name: activeAccount?.displayName, email: fromEmail ?? activeAccount?.email },
+    hasSignature: Boolean(signatureHtml),
+    ownAddresses,
+  });
+  const settleAi = ai.settle;
+  const aiRef = useRef(ai);
+  aiRef.current = ai;
+
+  // The editor outlives the composer window: every time the composer opens
+  // (again, or with another message while it is open) the editor takes the
+  // new body, and forgets the history of the message before it.
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    aiRef.current.settle();
+    aiRef.current.closeRow();
+    let doc = createDocument(useComposerStore.getState().bodyHtml, editor.schema);
+    // The editor keeps an empty line under a message that ends with a quoted
+    // message or a list. It is there from the start: added afterwards it
+    // would count as a change, and an untouched message would be saved as a draft.
+    const paragraph = editor.schema.nodes.paragraph;
+    if (paragraph && doc.lastChild && doc.lastChild.type !== paragraph) {
+      doc = doc.copy(doc.content.addToEnd(paragraph.create()));
+    }
+    editor.view.updateState(EditorState.create({ doc, plugins: editor.state.plugins }));
+    // Whoever follows the editor's transactions sees the new document.
+    editor.view.dispatch(editor.state.tr);
+  }, [editor, openCount]);
+
+  // A job still writing when the composer closes is stopped.
+  useEffect(() => {
+    if (!isOpen) settleAi();
+  }, [isOpen, settleAi]);
 
   // Every account's addresses for the "Da" selector (unified compose)
   useEffect(() => {
@@ -211,14 +277,6 @@ export function Composer() {
     return () => { cancelled = true; };
   }, [isOpen, activeAccountId]);
 
-  // The editor outlives the window (it is created once): every opening
-  // loads the body it was given, instead of showing the previous one.
-  useEffect(() => {
-    if (!isOpen || !editor) return;
-    const html = useComposerStore.getState().bodyHtml;
-    if (editor.getHTML() !== html) editor.commands.setContent(html, { emitUpdate: false });
-  }, [isOpen, editor]);
-
   // Start/stop draft auto-save
   useEffect(() => {
     if (!isOpen || !activeAccountId) return;
@@ -268,13 +326,17 @@ export function Composer() {
   }, [addAttachment]);
 
   const getFullHtml = useCallback(() => {
+    // Text a model is still writing is never sent: the original goes back first.
+    settleAi();
     const editorHtml = editor?.getHTML() ?? "";
     if (!signatureHtml) return editorHtml;
     return `${editorHtml}<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
-  }, [editor, signatureHtml]);
+  }, [editor, signatureHtml, settleAi]);
 
   const handleSend = useCallback(async () => {
     if (!activeAccountId || !activeAccount || sendingRef.current) return;
+    // Not while a model is writing: what would leave is the text from before, or none.
+    if (aiRef.current.busy) return;
     const state = useComposerStore.getState();
     if (state.to.length === 0) return;
 
@@ -341,6 +403,7 @@ export function Composer() {
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
     if (!activeAccountId || !activeAccount) return;
+    if (aiRef.current.busy) return;
     const state = useComposerStore.getState();
     if (state.to.length === 0) return;
 
@@ -427,6 +490,7 @@ export function Composer() {
       if (state.draftId) params.set("draftId", state.draftId);
       if (state.fromEmail) params.set("fromEmail", state.fromEmail);
       // Encode body as base64 to safely pass HTML
+      settleAi();
       const bodyHtml = editor?.getHTML() ?? "";
       if (bodyHtml) params.set("body", btoa(unescape(encodeURIComponent(bodyHtml))));
 
@@ -450,7 +514,7 @@ export function Composer() {
     } catch (err) {
       console.error("Failed to pop out composer:", err);
     }
-  }, [editor, closeComposer]);
+  }, [editor, closeComposer, settleAi]);
 
   const isFullpage = viewMode === "fullpage";
 
@@ -569,25 +633,19 @@ export function Composer() {
         {/* Editor toolbar */}
         <EditorToolbar
           editor={editor}
-          onToggleAiAssist={() => setShowAiAssist(!showAiAssist)}
-          aiAssistOpen={showAiAssist}
+          onToggleAiAssist={ai.available ? ai.toggleRow : undefined}
+          aiAssistOpen={ai.rowOpen}
         />
 
-        {/* AI Assist Panel */}
-        {showAiAssist && (
-          <AiAssistPanel
-            editor={editor}
-            isReplyMode={mode === "reply" || mode === "replyAll"}
-            // The thread's own account, not the one picked in "Da": the
-            // conversation is read from where it lives.
-            accountId={threadAccountId ?? activeAccountId}
-            threadId={threadId}
-          />
-        )}
+        {/* Writing with AI: the offer to translate the reply, and the AI row */}
+        <AiWritingRow ai={ai} editor={editor} />
 
         {/* Editor */}
         <div className="flex-1 overflow-y-auto">
-          <EditorContent editor={editor} />
+          <div className="relative">
+            <EditorContent editor={editor} />
+            <AiWritingOverlay ai={ai} editor={editor} />
+          </div>
           {signatureHtml && (
             <div
               className="px-4 py-2 border-t border-border-secondary text-xs text-text-tertiary"
@@ -625,14 +683,14 @@ export function Composer() {
             <div className="flex items-center">
               <button
                 onClick={handleSend}
-                disabled={to.length === 0}
+                disabled={to.length === 0 || ai.busy}
                 className="px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-l-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Invia
               </button>
               <button
                 onClick={() => setShowSchedule(true)}
-                disabled={to.length === 0}
+                disabled={to.length === 0 || ai.busy}
                 className="px-2 py-1.5 text-white bg-accent hover:bg-accent-hover border-l border-white/20 rounded-r-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 title="Programma invio"
               >

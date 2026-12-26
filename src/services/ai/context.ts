@@ -142,7 +142,7 @@ const SEPARATOR_LINE = /^[ \t]*[_-]{5,}[ \t]*$/;
  * "Da: lunedì" in ordinary text is not one: the block must also carry a date
  * line and a subject line, or follow a separator line and carry one of them.
  */
-function findQuotedHeaderBlock(text: string): number {
+export function findQuotedHeaderBlock(text: string): number {
   const lines = text.split("\n");
   const offsets: number[] = [];
   let offset = 0;

@@ -1,8 +1,8 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, X, Loader2 } from "lucide-react";
+import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, Sparkles, X, Loader2 } from "lucide-react";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -11,6 +11,8 @@ import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
 import { getDefaultSignature } from "@/services/db/signatures";
+import { getAliasesForAccount } from "@/services/db/sendAsAliases";
+import { sanitizeHtml } from "@/utils/sanitize";
 import {
   isAutoDraftEnabled,
   generateAutoDraft,
@@ -18,6 +20,11 @@ import {
   type AutoDraftMode,
 } from "@/services/ai/writingStyleService";
 import { AiMark } from "@/components/ui/AiMark";
+import { AI_WRITING_SHORTCUT_LABEL, AiWriting } from "@/components/composer/ai/aiWritingExtension";
+import { AiWritingOverlay } from "@/components/composer/ai/AiWritingOverlay";
+import { AiWritingRow } from "@/components/composer/ai/AiWritingRow";
+import { useAiWriting } from "@/components/composer/ai/useAiWriting";
+import { formatShortcut } from "@/constants/shortcuts";
 import type { DbMessage } from "@/services/db/messages";
 import type { Thread } from "@/stores/threadStore";
 
@@ -60,6 +67,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       Placeholder.configure({
         placeholder: "Scrivi la tua risposta...",
       }),
+      AiWriting,
     ],
     content: "",
     editorProps: {
@@ -68,6 +76,51 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       },
     },
   });
+
+  // Every address of the user's: the accounts, and the addresses they send
+  // as. A message sent from one of them is not a message received.
+  const [aliasAddresses, setAliasAddresses] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all(accounts.map((a) => getAliasesForAccount(a.id).catch(() => [])))
+      .then((lists) => {
+        if (!cancelled) setAliasAddresses(lists.flat().map((alias) => alias.email));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [accounts]);
+  const ownAddresses = useMemo(
+    () => [...accounts.map((a) => a.email), ...aliasAddresses],
+    [accounts, aliasAddresses],
+  );
+  const ai = useAiWriting(editor, {
+    // While the automatic draft is being prepared the editor is its own.
+    enabled: !autoDraftLoading,
+    mode: mode ?? "reply",
+    accountId,
+    thread: { accountId: lastMessage?.account_id ?? accountId, threadId: thread.id },
+    messages,
+    subject: lastMessage?.subject ?? undefined,
+    writer: { name: activeAccount?.displayName, email: activeAccount?.email },
+    hasSignature: Boolean(signatureHtml),
+    ownAddresses,
+  });
+  const settleAi = ai.settle;
+  const closeAiRow = ai.closeRow;
+  // Read by the handlers below at the moment a key is pressed.
+  const aiBusyRef = useRef(ai.busy);
+  aiBusyRef.current = ai.busy;
+  const aiPhaseRef = useRef(ai.state.phase);
+  aiPhaseRef.current = ai.state.phase;
+
+  // The reply box closed (sent, expanded, cancelled): nothing of the AI's stays behind.
+  useEffect(() => {
+    if (mode !== null) return;
+    settleAi();
+    closeAiRow();
+  }, [mode, settleAi, closeAiRow]);
 
   const loadAutoDraft = useCallback(async (draftMode: AutoDraftMode) => {
     if (!editor) return;
@@ -175,14 +228,19 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   const handleSend = useCallback(async () => {
     if (!activeAccount || !editor || sending) return;
+    // Not while a model is writing: what would leave is the text from before
+    // the job, and for a reply being drafted that is an empty message.
+    if (aiBusyRef.current) return;
     const { to, cc } = getRecipients();
     if (to.length === 0 && mode !== "forward") return;
 
     setSending(true);
     try {
+      // Text waiting for "Tieni" counts as kept.
+      settleAi();
       let html = editor.getHTML();
       if (signatureHtml) {
-        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${signatureHtml}</div>`;
+        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
       }
 
       const raw = buildRawEmail({
@@ -233,11 +291,12 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     } finally {
       setSending(false);
     }
-  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent]);
+  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent, settleAi]);
 
   const handleExpandToComposer = useCallback(() => {
     if (!editor || !lastMessage) return;
     const { to, cc } = getRecipients();
+    settleAi();
     const bodyHtml = editor.getHTML();
 
     openComposer({
@@ -254,7 +313,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     // Reset inline state
     editor.commands.setContent("");
     setMode(null);
-  }, [editor, lastMessage, getRecipients, getSubject, mode, thread.id, openComposer]);
+  }, [editor, lastMessage, getRecipients, getSubject, mode, thread.id, openComposer, settleAi]);
 
   const handleRegenerateDraft = useCallback(async () => {
     if (!editor || !mode || mode === "forward") return;
@@ -280,10 +339,11 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   const handleClearDraft = useCallback(() => {
     if (!editor) return;
+    settleAi();
     editor.commands.setContent("");
     setHasAutoDraft(false);
     editor.commands.focus();
-  }, [editor]);
+  }, [editor, settleAi]);
 
   // Abort auto-draft on user typing
   useEffect(() => {
@@ -312,9 +372,16 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
+        // In the AI's own fields ("Cosa vuoi dire?") the keys belong to the
+        // AI, and while its text is arriving there is nothing to send yet.
+        const target = e.target instanceof Element ? e.target : null;
+        if (aiBusyRef.current || target?.closest("[data-ai-writing-ui]")) return;
         handleSend();
       }
       if (e.key === "Escape") {
+        // With the AI's bar under the text, Escape is the bar's (see
+        // useAiWriting): it never empties the reply with that text in it.
+        if (aiPhaseRef.current !== "idle") return;
         e.preventDefault();
         editor?.commands.setContent("");
         setMode(null);
@@ -363,7 +430,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   // Expanded state — editor visible
   const { to } = getRecipients();
-  const modeLabel = mode === "reply" ? "Reply" : mode === "replyAll" ? "Reply All" : "Forward";
+  const modeLabel = mode === "forward" ? "Inoltra" : "Invia";
 
   return (
     <div ref={containerRef} className="mx-4 my-3 border border-border-primary rounded-lg overflow-hidden bg-bg-primary">
@@ -399,9 +466,13 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         </button>
       </div>
 
+      {/* Writing with AI: the offer to translate the reply, and the AI row */}
+      <AiWritingRow ai={ai} editor={editor} />
+
       {/* Editor */}
       <div className="relative">
         <EditorContent editor={editor} />
+        <AiWritingOverlay ai={ai} editor={editor} />
         {autoDraftLoading && (
           <div className="absolute inset-0 flex items-center justify-center bg-bg-primary backdrop-blur-[1px]">
             <div className="flex items-center gap-2 text-xs text-text-secondary">
@@ -423,6 +494,20 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
             <Maximize2 size={12} />
             Espandi
           </button>
+          {ai.available && (
+            <button
+              onClick={ai.toggleRow}
+              title={`Scrivi con l'AI (${formatShortcut(AI_WRITING_SHORTCUT_LABEL)})`}
+              aria-label="Scrivi con l'AI"
+              aria-pressed={ai.rowOpen}
+              className={`flex items-center gap-1 px-2 py-1 text-xs transition-colors ${
+                ai.rowOpen ? "text-accent" : "text-text-tertiary hover:text-accent"
+              }`}
+            >
+              <Sparkles size={11} />
+              AI
+            </button>
+          )}
           {hasAutoDraft && mode !== "forward" && (
             <>
               <AiMark className="ml-1" />
@@ -448,7 +533,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         </div>
         <button
           onClick={handleSend}
-          disabled={sending || (to.length === 0 && mode !== "forward")}
+          disabled={sending || ai.busy || (to.length === 0 && mode !== "forward")}
           className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Send size={12} />

@@ -1,21 +1,40 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-// The editor itself is not what is tested here.
-vi.mock("@tiptap/react", () => ({
-  useEditor: () => ({ getHTML: () => "" }),
-  EditorContent: () => null,
+const { aiOptions } = vi.hoisted(() => ({ aiOptions: { current: null as AiWritingOptions | null } }));
+
+// What is tested here is what the composer tells the AI about the message
+// being written; the AI row and its engine have their own tests.
+vi.mock("./ai/useAiWriting", () => ({
+  useAiWriting: (_editor: unknown, options: AiWritingOptions) => {
+    aiOptions.current = options;
+    const nothing = () => {};
+    return {
+      available: true,
+      state: { phase: "idle", request: null, waiting: false, restarted: false, error: null, note: null },
+      busy: false,
+      hasOwnText: false,
+      mode: options.mode,
+      rowOpen: false,
+      openRow: nothing,
+      closeRow: nothing,
+      toggleRow: nothing,
+      run: nothing,
+      keep: nothing,
+      discard: nothing,
+      retry: nothing,
+      stop: nothing,
+      settle: nothing,
+      translateOffer: null,
+      acceptTranslateOffer: nothing,
+      dismissTranslateOffer: nothing,
+      bar: null,
+    };
+  },
 }));
-vi.mock("./EditorToolbar", () => ({
-  EditorToolbar: ({ onToggleAiAssist }: { onToggleAiAssist?: () => void }) => (
-    <button onClick={onToggleAiAssist}>Assistente AI</button>
-  ),
-}));
-vi.mock("./AiAssistPanel", () => ({
-  AiAssistPanel: ({ accountId, threadId }: { accountId?: string | null; threadId?: string | null }) => (
-    <div data-testid="ai-panel" data-account={accountId ?? ""} data-thread={threadId ?? ""} />
-  ),
-}));
+vi.mock("./ai/AiWritingRow", () => ({ AiWritingRow: () => null }));
+vi.mock("./ai/AiWritingOverlay", () => ({ AiWritingOverlay: () => null }));
+vi.mock("./EditorToolbar", () => ({ EditorToolbar: () => null }));
 vi.mock("./AddressInput", () => ({ AddressInput: () => null }));
 vi.mock("./AttachmentPicker", () => ({ AttachmentPicker: () => null }));
 vi.mock("./ScheduleSendDialog", () => ({ ScheduleSendDialog: () => null }));
@@ -35,20 +54,17 @@ vi.mock("@/services/db/templates", () => ({ getTemplatesForAccount: vi.fn().mock
 vi.mock("@/services/composer/draftAutoSave", () => ({ startAutoSave: vi.fn(), stopAutoSave: vi.fn() }));
 
 import { Composer } from "./Composer";
+import type { AiWritingOptions } from "./ai/useAiWriting";
 import { useComposerStore } from "@/stores/composerStore";
 import { useAccountStore } from "@/stores/accountStore";
 
 const work = { id: "acc-work", email: "me@work.example", displayName: "Lavoro", avatarUrl: null, isActive: true };
 const home = { id: "acc-home", email: "me@home.example", displayName: "Casa", avatarUrl: null, isActive: false };
 
-function panel() {
-  return screen.getByTestId("ai-panel");
-}
-
-async function openAiPanel() {
-  render(<Composer />);
-  fireEvent.click(await screen.findByRole("button", { name: "Assistente AI" }));
-  return panel();
+/** What the composer has last told the AI about the message being written. */
+function told(): AiWritingOptions {
+  if (!aiOptions.current) throw new Error("the composer has not rendered");
+  return aiOptions.current;
 }
 
 /** Picks another account in "Da", once the addresses of every account are listed. */
@@ -64,30 +80,32 @@ beforeEach(() => {
   useAccountStore.setState({ accounts: [work, home], activeAccountId: "acc-work" });
 });
 
-describe("Composer: which account the AI panel reads the thread from", () => {
-  it("is the account the thread is in", async () => {
+describe("Composer: which conversation the AI is given, and from which account", () => {
+  it("is the thread being answered, in the account the thread is in", async () => {
     useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1", inReplyToMessageId: "m1" });
 
-    const shown = await openAiPanel();
+    render(<Composer />);
 
-    expect(shown.dataset.thread).toBe("t1");
-    expect(shown.dataset.account).toBe("acc-work");
+    expect(told().mode).toBe("reply");
+    expect(told().thread).toEqual({ accountId: "acc-work", threadId: "t1" });
   });
 
   // "Genera risposta" used to look for the thread in the account picked in
   // "Da", where it does not exist: the reply was written without the conversation.
   it("stays the thread's account when the reply is sent from another account", async () => {
     useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1", inReplyToMessageId: "m1" });
-    await openAiPanel();
+    render(<Composer />);
 
     await sendFrom("acc-home");
 
     await waitFor(() => expect(useComposerStore.getState().fromEmail).toBe("me@home.example"));
-    expect(panel().dataset.account).toBe("acc-work");
-    expect(panel().dataset.thread).toBe("t1");
+    expect(told().thread).toEqual({ accountId: "acc-work", threadId: "t1" });
+    // The writing style, instead, is the one of the account the reply leaves from.
+    expect(told().accountId).toBe("acc-home");
+    expect(told().writer).toEqual({ name: "Casa", email: "me@home.example" });
   });
 
-  it("is the account the caller names, whatever account is active", async () => {
+  it("is in the account the caller names, whatever account is active", async () => {
     useComposerStore.getState().openComposer({
       mode: "reply",
       threadId: "t9",
@@ -95,17 +113,39 @@ describe("Composer: which account the AI panel reads the thread from", () => {
       inReplyToMessageId: "m9",
     });
 
-    expect((await openAiPanel()).dataset.account).toBe("acc-home");
+    render(<Composer />);
+
+    expect(told().thread).toEqual({ accountId: "acc-home", threadId: "t9" });
+    expect(told().accountId).toBe("acc-work");
   });
 
-  it("is the sending account for a new message, which has no thread", async () => {
-    useComposerStore.getState().openComposer();
-    const shown = await openAiPanel();
-    expect(shown.dataset.thread).toBe("");
-    expect(shown.dataset.account).toBe("acc-work");
+  it("is none for a new message, which is written from its subject and recipients", async () => {
+    useComposerStore.getState().openComposer({
+      to: ["cliente@example.com"],
+      cc: ["socio@example.com"],
+      subject: "Preventivo",
+    });
+    render(<Composer />);
+
+    expect(told().mode).toBe("new");
+    expect(told().thread).toBeNull();
+    expect(told().subject).toBe("Preventivo");
+    expect(told().to).toEqual(["cliente@example.com"]);
+    expect(told().cc).toEqual(["socio@example.com"]);
+    expect(told().accountId).toBe("acc-work");
+    expect(told().writer).toEqual({ name: "Lavoro", email: "me@work.example" });
+    expect(told().hasSignature).toBe(false);
 
     await sendFrom("acc-home");
 
-    await waitFor(() => expect(panel().dataset.account).toBe("acc-home"));
+    await waitFor(() => expect(told().accountId).toBe("acc-home"));
+  });
+
+  it("knows every address of the user's, so that their own mail is not taken for mail received", async () => {
+    useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+    render(<Composer />);
+
+    await waitFor(() => expect(told().ownAddresses).toHaveLength(4));
+    expect(new Set(told().ownAddresses)).toEqual(new Set(["me@work.example", "me@home.example"]));
   });
 });
