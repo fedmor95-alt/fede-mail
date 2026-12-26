@@ -1,6 +1,6 @@
 import type { AiError } from "./errors";
 
-export type AiAccountKind = "claude" | "openai" | "gemini" | "ollama" | "openai_compatible" | "chatgpt";
+export type AiAccountKind = "claude" | "openai" | "gemini" | "ollama" | "openai_compatible" | "chatgpt" | "claude_code";
 
 /** Free-form settings of an account; each kind reads the keys it knows. */
 export interface AiAccountMeta {
@@ -76,6 +76,12 @@ export function isLocalKind(kind: AiAccountKind): boolean {
   return kind === "ollama" || kind === "openai_compatible";
 }
 
+const CLAUDE_MODELS: ModelOption[] = [
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (veloce, economico)" },
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6 (equilibrato)" },
+  { id: "claude-opus-5-6", label: "Claude Opus 5.6 (il più capace)" },
+];
+
 /** Empty where the kind has no fixed catalogue (the user's server, or the account's own list). */
 export const DEFAULT_MODELS: Record<AiAccountKind, string> = {
   claude: "claude-haiku-5-5",
@@ -84,6 +90,7 @@ export const DEFAULT_MODELS: Record<AiAccountKind, string> = {
   ollama: "llama3.2",
   openai_compatible: "",
   chatgpt: "",
+  claude_code: "claude-haiku-5-5",
 };
 
 /** The cheap model of each kind, for automatic jobs. */
@@ -94,14 +101,11 @@ export const BACKGROUND_MODELS: Record<AiAccountKind, string> = {
   ollama: "llama3.2",
   openai_compatible: "",
   chatgpt: "",
+  claude_code: "claude-haiku-5-5",
 };
 
 export const PROVIDER_MODELS: Record<AiAccountKind, ModelOption[]> = {
-  claude: [
-    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 (veloce, economico)" },
-    { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6 (equilibrato)" },
-    { id: "claude-opus-5-6", label: "Claude Opus 5.6 (il più capace)" },
-  ],
+  claude: CLAUDE_MODELS,
   openai: [
     { id: "gpt-6-luna", label: "GPT-6 Luna (veloce, economico)" },
     { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
@@ -117,6 +121,7 @@ export const PROVIDER_MODELS: Record<AiAccountKind, ModelOption[]> = {
   ollama: [],
   openai_compatible: [],
   chatgpt: [],
+  claude_code: CLAUDE_MODELS,
 };
 
 /** The name to show for a model: the curated one without its remark, or the id as it is. */

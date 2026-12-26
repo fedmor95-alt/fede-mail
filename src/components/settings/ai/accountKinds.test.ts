@@ -11,6 +11,7 @@ describe("account kinds", () => {
   it("offers every kind, ChatGPT last", () => {
     expect(listAiAccountKinds().map((k) => k.kind)).toEqual([
       "claude",
+      "claude_code",
       "openai",
       "gemini",
       "ollama",
@@ -38,6 +39,15 @@ describe("account kinds", () => {
       expect(getAiAccountKind(kind)?.backgroundConsent).toBeUndefined();
       expect(getAiAccountKind(kind)?.joinsBackgroundLine).toBe(true);
     }
+  });
+
+  it("adds a Claude plan without a key, and keeps it out of automatic jobs until the user says so", () => {
+    const plan = getAiAccountKind("claude_code")!;
+
+    expect(plan.fields).toEqual([]);
+    expect(plan.joinsBackgroundLine).toBe(false);
+    expect(plan.backgroundConsent).toBe("Userà il tuo abbonamento Claude anche per i lavori automatici.");
+    expect(plan.deleteMessage?.("Claude")).toContain("L'accesso di Claude Code resta com'è.");
   });
 
   // An account can outlive the code that registers its kind.

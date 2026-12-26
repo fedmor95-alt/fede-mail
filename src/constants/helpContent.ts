@@ -768,7 +768,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Come funziona l'AI nell'app",
         summary: "L'AI lavora con gli account che aggiungi tu, e si può spegnere del tutto.",
         description:
-          "Le funzioni AI usano un modello attraverso un account AI che aggiungi tu: una chiave API di Claude, OpenAI o Gemini, un programma che fa girare i modelli sul tuo computer (Ollama, LM Studio e simili) oppure il tuo piano ChatGPT. Senza un account le funzioni AI non lavorano. Il testo delle email va direttamente al servizio dell'account che risponde; con un modello che gira sul tuo computer non esce niente. Tutto quello che scrive l'AI porta il segno «✦ AI»: può contenere errori, quindi rileggilo prima di fidarti o di inviarlo. Riassunti, traduzioni e risposte rapide vengono salvati sul computer: riaprendo la stessa conversazione non vengono chiesti di nuovo.",
+          "Le funzioni AI usano un modello attraverso un account AI che aggiungi tu: una chiave API di Claude, OpenAI o Gemini, un programma che fa girare i modelli sul tuo computer (Ollama, LM Studio e simili) oppure il tuo abbonamento Claude o ChatGPT. Senza un account le funzioni AI non lavorano. Il testo delle email va direttamente al servizio dell'account che risponde; con un modello che gira sul tuo computer non esce niente. Tutto quello che scrive l'AI porta il segno «✦ AI»: può contenere errori, quindi rileggilo prima di fidarti o di inviarlo. Riassunti, traduzioni e risposte rapide vengono salvati sul computer: riaprendo la stessa conversazione non vengono chiesti di nuovo.",
         tips: [
           { text: "Tutto si regola in Impostazioni > AI: account, linea di fallback, lavori automatici e un interruttore per ogni funzione." },
           { text: "Passa il mouse sul segno «✦ AI» per leggere l'avviso «Generato dall'AI: può contenere errori»." },
@@ -781,15 +781,15 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         id: "ai-accounts",
         icon: UserCircle,
         title: "Account AI: come aggiungerne uno",
-        summary: "Con una chiave API, con un modello sul tuo computer o accedendo con ChatGPT.",
+        summary: "Con una chiave API, con un modello sul tuo computer o con il tuo abbonamento Claude o ChatGPT.",
         description:
-          "Vai in Impostazioni > AI, sezione «Account AI», e premi «Aggiungi account». Poi scegli il tipo. «Claude (Anthropic)», «OpenAI» e «Google Gemini» chiedono una chiave API, che crei sul sito del servizio (sotto il campo c'è scritto dove trovarla); Claude e OpenAI si pagano a consumo. «Ollama» e «Server locale (LM Studio, llama.cpp, altri)» chiedono l'indirizzo del programma che fa girare i modelli sul tuo computer o nella tua rete. «ChatGPT» usa il tuo piano ChatGPT (Plus o Pro) senza chiavi: si apre il browser, accedi, e quando hai finito l'account compare da solo. L'account nuovo viene messo da solo in fondo alla linea di fallback e, tranne ChatGPT, ai lavori automatici; se l'app non sa quale modello proporre te lo dice, e il passo lo aggiungi tu. Le chiavi restano su questo computer, cifrate.",
+          "Vai in Impostazioni > AI, sezione «Account AI», e premi «Aggiungi account». Poi scegli il tipo. «Claude (Anthropic)», «OpenAI» e «Google Gemini» chiedono una chiave API, che crei sul sito del servizio (sotto il campo c'è scritto dove trovarla); Claude e OpenAI si pagano a consumo. «Ollama» e «Server locale (LM Studio, llama.cpp, altri)» chiedono l'indirizzo del programma che fa girare i modelli sul tuo computer o nella tua rete. «ChatGPT» usa il tuo piano ChatGPT (Plus o Pro) senza chiavi: si apre il browser, accedi, e quando hai finito l'account compare da solo. «Claude (abbonamento)» usa il tuo piano Claude senza chiavi, attraverso il programma Claude Code installato su questo computer: l'accesso lo fai lì. L'account nuovo viene messo da solo in fondo alla linea di fallback e, tranne gli abbonamenti Claude e ChatGPT, ai lavori automatici; se l'app non sa quale modello proporre te lo dice, e il passo lo aggiungi tu. Le chiavi restano su questo computer, cifrate.",
         tips: [
           { text: "Il pulsante «Prova» accanto a un account controlla se risponde, e altrimenti dice il motivo. Con Ollama e i server locali dice anche se manca un modello che hai messo nella linea." },
           { text: "Ollama: l'indirizzo già scritto (http://localhost:11434) di solito va bene. Non costa niente, e il testo delle email non esce dal computer. Fanno eccezione i modelli con «cloud» nel nome e un Ollama che gira su un altro computer: in quei casi l'app te lo scrive." },
           { text: "Server locale: scegli LM Studio o llama.cpp per avere l'indirizzo già pronto; la chiave serve solo se il server la chiede. Se cambi l'indirizzo, l'app ti chiede cosa fare della chiave salvata." },
           { text: "ChatGPT: a OpenAI arriva il testo delle email su cui chiedi all'AI di lavorare, e l'uso conta sul tuo piano." },
-          { text: "Claude si usa solo con una chiave API: l'accesso con l'abbonamento Claude non è previsto." },
+          { text: "Claude (abbonamento): se «Prova» dice che manca l'accesso, apri un terminale, scrivi claude e accedi con il tuo account Claude. L'uso conta sui limiti del tuo piano, gli stessi di Claude Code. Se nel tuo account hai attivato i crediti extra, finiti i limiti può consumare quelli." },
           { text: "Eliminando un account sparisce anche la sua chiave, e l'account viene tolto dalla linea di fallback e dai lavori automatici." },
         ],
         relatedSettingsTab: "ai",
@@ -819,7 +819,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         tips: [
           { text: "Senza account in «Lavori automatici» questi lavori restano fermi." },
           { text: "Mettendo 0 nel limite l'AI non fa più niente da sola: riassunti, risposte rapide e traduzioni arrivano solo se premi il loro pulsante." },
-          { text: "Un account ChatGPT entra nei lavori automatici solo se lo aggiungi tu e confermi: userà il tuo piano anche per questi lavori." },
+          { text: "Un abbonamento Claude o ChatGPT entra nei lavori automatici solo se lo aggiungi tu e confermi: userà il tuo piano anche per questi lavori." },
           { text: "Ogni lavoro automatico ha anche il suo interruttore tra le Funzioni." },
         ],
         relatedSettingsTab: "ai",
@@ -1425,7 +1425,7 @@ export const CONTEXTUAL_TIPS: Record<string, ContextualTip> = {
   },
   "ai-accounts": {
     title: "Account AI",
-    body: "Aggiungi un account con una chiave API (Claude, OpenAI, Gemini), con un modello che gira sul tuo computer (Ollama, server locale) o accedendo con ChatGPT. Il testo delle email va direttamente al servizio dell'account che risponde.",
+    body: "Aggiungi un account con una chiave API (Claude, OpenAI, Gemini), con un modello che gira sul tuo computer (Ollama, server locale) o con il tuo abbonamento Claude o ChatGPT. Il testo delle email va direttamente al servizio dell'account che risponde.",
     helpTopic: "ai-features",
   },
   "search-operators": {

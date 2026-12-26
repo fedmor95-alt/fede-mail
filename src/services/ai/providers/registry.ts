@@ -117,6 +117,17 @@ registerAiProvider(
   { requiresSecret: false, requiresBaseUrl: true },
 );
 
+// The Claude plan, through the Claude Code program installed on this
+// computer: the sign-in is the program's own, nothing is stored here.
+registerAiProvider(
+  "claude_code",
+  async (_account, model) => {
+    const { createClaudeCodeProvider } = await import("./claudeCodeProvider");
+    return createClaudeCodeProvider(model);
+  },
+  { requiresSecret: false },
+);
+
 // The ChatGPT plan, through Sign in with ChatGPT: the secret holds OAuth
 // tokens, which the provider reads (and renews) by account id at every call.
 registerAiProvider(

@@ -6,6 +6,7 @@ use tauri::{
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
 
+mod claude_code;
 mod commands;
 mod imap;
 mod oauth;
@@ -114,6 +115,7 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .manage(imap::idle::IdleWatchers::default())
         .manage(oauth::OAuthListeners::default())
+        .manage(claude_code::ClaudeCodeRuns::default())
         .invoke_handler(tauri::generate_handler![
             quit_app,
             is_local_build,
@@ -124,6 +126,9 @@ pub fn run() {
             oauth::oauth_wait,
             oauth::oauth_cancel,
             oauth::oauth_post_form,
+            claude_code::claude_code_status,
+            claude_code::claude_code_run,
+            claude_code::claude_code_cancel,
             set_tray_tooltip,
             close_splashscreen,
             open_devtools,

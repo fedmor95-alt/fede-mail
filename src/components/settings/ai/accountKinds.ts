@@ -106,6 +106,7 @@ const KIND_NAMES: Record<AiAccountKind, string> = {
   ollama: "Ollama",
   openai_compatible: "Server locale",
   chatgpt: "ChatGPT",
+  claude_code: "Claude (abbonamento)",
 };
 
 /** The name to show for a kind, also when nothing registered it. */
@@ -135,6 +136,22 @@ registerAiAccountKind({
   defaults: { label: "Claude" },
   freeTextModel: false,
   joinsBackgroundLine: true,
+});
+
+registerAiAccountKind({
+  kind: "claude_code",
+  label: "Claude (abbonamento)",
+  description:
+    "Con il tuo abbonamento Claude, senza chiave API. Serve Claude Code installato su questo computer, con l'accesso già fatto.",
+  fields: [],
+  defaults: { label: "Claude (abbonamento)" },
+  freeTextModel: false,
+  // A personal plan works for automatic jobs only when the user says so, step by step.
+  joinsBackgroundLine: false,
+  deleteMessage: (label) =>
+    `«${label}» viene eliminato e tolto dalla linea di fallback e dai lavori automatici. L'accesso di Claude Code resta com'è.`,
+  backgroundConsent: "Userà il tuo abbonamento Claude anche per i lavori automatici.",
+  stepNote: { text: "Usa l'abbonamento Claude" },
 });
 
 registerAiAccountKind({
