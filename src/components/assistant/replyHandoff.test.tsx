@@ -9,7 +9,6 @@ import { act, render, waitFor } from "@testing-library/react";
  */
 
 vi.mock("@/components/composer/EditorToolbar", () => ({ EditorToolbar: () => null }));
-vi.mock("@/components/composer/AiAssistPanel", () => ({ AiAssistPanel: () => null }));
 vi.mock("@/components/composer/AddressInput", () => ({ AddressInput: () => null }));
 vi.mock("@/components/composer/AttachmentPicker", () => ({ AttachmentPicker: () => null }));
 vi.mock("@/components/composer/ScheduleSendDialog", () => ({ ScheduleSendDialog: () => null }));

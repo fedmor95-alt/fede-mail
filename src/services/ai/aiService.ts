@@ -11,19 +11,10 @@ import {
   wrapEmailContent,
   type MailExcerpt,
 } from "./context";
-import { resolveLine } from "./line";
-import { getProviderClient } from "./providerManager";
-import { accountProblem } from "./providers/registry";
 import { isAiFeatureUsable } from "./features";
 import { requireAiFeature } from "./requireFeature";
 import { runAi, runAiJson, type AiTask } from "./router";
-import { generateThreadSummary } from "./threadSummary";
 import {
-  COMPOSE_PROMPT,
-  REPLY_PROMPT,
-  IMPROVE_PROMPT,
-  SHORTEN_PROMPT,
-  FORMALIZE_PROMPT,
   CATEGORIZE_PROMPT,
   SMART_REPLY_PROMPT,
   ASK_INBOX_PROMPT,
@@ -65,84 +56,6 @@ export function asEmailHtml(answer: string): string {
       .join("");
   }
   return sanitizeHtml(text);
-}
-
-export async function summarizeThread(
-  threadId: string,
-  accountId: string,
-  messages: DbMessage[],
-  options: AiCallOptions = {},
-): Promise<string> {
-  return (await generateThreadSummary(threadId, accountId, messages, options)).text;
-}
-
-export async function composeFromPrompt(instructions: string, options: AiCallOptions = {}): Promise<string> {
-  const { text } = await runAi(interactive("compose"), {
-    system: COMPOSE_PROMPT,
-    messages: (budget) => {
-      // The user's own instructions are never shortened behind their back.
-      if (instructions.length > roomFor(budget, COMPOSE_PROMPT)) throw new AiError("CONTEXT_TOO_LONG");
-      return [{ role: "user", content: instructions }];
-    },
-    maxTokens: 1500,
-    ...options,
-  });
-  return asEmailHtml(text);
-}
-
-/**
- * A reply to a thread. `thread` is the thread's messages (preferred: quoted
- * history is removed and long threads are fitted), or already formatted
- * message texts.
- */
-export async function generateReply(
-  thread: DbMessage[] | string[],
-  instructions?: string,
-  options: AiCallOptions = {},
-): Promise<string> {
-  const request = instructions?.trim() ? `\n\nInstructions from the user: ${instructions.trim()}` : "";
-  const { text } = await runAi(interactive("reply"), {
-    system: REPLY_PROMPT,
-    messages: (budget) => {
-      const room = roomFor(budget, REPLY_PROMPT, request);
-      const isText = (items: DbMessage[] | string[]): items is string[] => typeof items[0] === "string";
-      const context = isText(thread)
-        ? wrapEmailContent(thread.join("\n---\n"), room)
-        : buildThreadContext(thread, { maxChars: room, newestFirstPriority: true });
-      return [{ role: "user", content: `${context}${request}` }];
-    },
-    maxTokens: 1500,
-    ...options,
-  });
-  return asEmailHtml(text);
-}
-
-export type TransformType = "improve" | "shorten" | "formalize";
-
-const TRANSFORM_PROMPTS: Record<TransformType, string> = {
-  improve: IMPROVE_PROMPT,
-  shorten: SHORTEN_PROMPT,
-  formalize: FORMALIZE_PROMPT,
-};
-
-export async function transformText(
-  text: string,
-  type: TransformType,
-  options: AiCallOptions = {},
-): Promise<string> {
-  const system = TRANSFORM_PROMPTS[type];
-  const { text: result } = await runAi(interactive("transform"), {
-    system,
-    messages: (budget) => {
-      const content = wrapEmailContent(text);
-      // Rewriting part of a draft would silently lose the rest of it.
-      if (content.length > roomFor(budget, system)) throw new AiError("CONTEXT_TOO_LONG");
-      return [{ role: "user", content }];
-    },
-    maxTokens: 2000,
-    ...options,
-  });
-  return asEmailHtml(result);
 }
 
 const MAX_SMART_REPLY_CHARS = 300;
@@ -264,14 +177,10 @@ function parseNumberedLines(answer: string, threads: ThreadDigest[], sent: numbe
 
 const VALID_CATEGORIES = new Set(["Primary", "Updates", "Promotions", "Social", "Newsletters"]);
 
-/** An automatic job: runs on the background line. Threads that do not fit the model's input are left for the next run. */
-export async function categorizeThreads(threads: ThreadDigest[]): Promise<Map<string, string>> {
-  return (await categorizeThreadBatch(threads)).categories;
-}
-
 /**
- * Like `categorizeThreads`, and also says which threads the model was
- * actually shown (`sentIds`): those need not be sent again, whether or not
+ * An automatic job: runs on the background line. Threads that do not fit the
+ * model's input are left for the next run: `sentIds` says which ones the
+ * model was actually shown, and those need not be sent again, whether or not
  * the answer had a usable category for them.
  */
 export async function categorizeThreadBatch(
@@ -377,16 +286,4 @@ export async function extractTaskFromThread(
     asTaskDocument,
   );
   return JSON.stringify(value);
-}
-
-/** Whether the first usable step of the main line answers (a cheap check: no tokens spent). */
-export async function testConnection(): Promise<boolean> {
-  try {
-    const step = (await resolveLine("interactive")).find((s) => accountProblem(s.account) === null);
-    if (!step) return false;
-    const client = await getProviderClient(step.account, step.model);
-    return (await client.check()).ok;
-  } catch {
-    return false;
-  }
 }
