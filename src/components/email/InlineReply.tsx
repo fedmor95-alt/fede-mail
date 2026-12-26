@@ -24,6 +24,7 @@ import { AI_WRITING_SHORTCUT_LABEL, AiWriting } from "@/components/composer/ai/a
 import { AiWritingOverlay } from "@/components/composer/ai/AiWritingOverlay";
 import { AiWritingRow } from "@/components/composer/ai/AiWritingRow";
 import { useAiWriting } from "@/components/composer/ai/useAiWriting";
+import { liveEditor } from "@/components/composer/liveEditor";
 import { formatShortcut } from "@/constants/shortcuts";
 import type { DbMessage } from "@/services/db/messages";
 import type { Thread } from "@/stores/threadStore";
@@ -76,6 +77,10 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       },
     },
   });
+  // Read by what runs later than the render it was started in (a timer, the
+  // answer of a model): the editor of that render may have been replaced.
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
 
   // Every address of the user's: the accounts, and the addresses they send
   // as. A message sent from one of them is not a message received.
@@ -123,7 +128,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   }, [mode, settleAi, closeAiRow]);
 
   const loadAutoDraft = useCallback(async (draftMode: AutoDraftMode) => {
-    if (!editor) return;
+    if (!liveEditor(editorRef.current)) return;
     autoDraftAbortRef.current = false;
     const controller = new AbortController();
     autoDraftRequestRef.current = controller;
@@ -136,8 +141,9 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       if (controller.signal.aborted || !draft) return;
 
       // Only set content if the editor is still empty (user hasn't typed)
-      if (editor.isEmpty) {
-        editor.commands.setContent(draft);
+      const target = liveEditor(editorRef.current);
+      if (target?.isEmpty) {
+        target.commands.setContent(draft);
         setHasAutoDraft(true);
       }
     } catch {
@@ -148,20 +154,20 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         setAutoDraftLoading(false);
       }
     }
-  }, [editor, thread.id, accountId, messages]);
+  }, [thread.id, accountId, messages]);
 
   const activateMode = useCallback((newMode: ReplyMode) => {
     setMode(newMode);
     setHasAutoDraft(false);
     cancelAutoDraft(); // Cancel any in-flight draft
     if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = setTimeout(() => editor?.commands.focus(), 50);
+    focusTimerRef.current = setTimeout(() => liveEditor(editorRef.current)?.commands.focus(), 50);
 
     // Trigger auto-draft for reply/replyAll (not forward)
     if (newMode === "reply" || newMode === "replyAll") {
       loadAutoDraft(newMode);
     }
-  }, [editor, loadAutoDraft, cancelAutoDraft]);
+  }, [loadAutoDraft, cancelAutoDraft]);
 
   // Load default signature
   useEffect(() => {
@@ -227,6 +233,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   }, [lastMessage, mode]);
 
   const handleSend = useCallback(async () => {
+    const editor = liveEditor(editorRef.current);
     if (!activeAccount || !editor || sending) return;
     // Not while a model is writing: what would leave is the text from before
     // the job, and for a reply being drafted that is an empty message.
@@ -282,8 +289,8 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
       setUndoSendTimer(timer);
 
-      // Reset state
-      editor.commands.setContent("");
+      // Reset state (the conversation may have been left while the setting was read)
+      liveEditor(editorRef.current)?.commands.setContent("");
       setMode(null);
       onSent();
     } catch (err) {
@@ -291,9 +298,10 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     } finally {
       setSending(false);
     }
-  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent, settleAi]);
+  }, [activeAccount, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent, settleAi]);
 
   const handleExpandToComposer = useCallback(() => {
+    const editor = liveEditor(editorRef.current);
     if (!editor || !lastMessage) return;
     const { to, cc } = getRecipients();
     settleAi();
@@ -313,10 +321,10 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     // Reset inline state
     editor.commands.setContent("");
     setMode(null);
-  }, [editor, lastMessage, getRecipients, getSubject, mode, thread.id, openComposer, settleAi]);
+  }, [lastMessage, getRecipients, getSubject, mode, thread.id, openComposer, settleAi]);
 
   const handleRegenerateDraft = useCallback(async () => {
-    if (!editor || !mode || mode === "forward") return;
+    if (!liveEditor(editorRef.current) || !mode || mode === "forward") return;
     cancelAutoDraft();
     autoDraftAbortRef.current = false;
     const controller = new AbortController();
@@ -324,8 +332,9 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     setAutoDraftLoading(true);
     try {
       const draft = await regenerateAutoDraft(thread.id, accountId, messages, mode, { signal: controller.signal });
-      if (controller.signal.aborted || !draft) return;
-      editor.commands.setContent(draft);
+      const target = liveEditor(editorRef.current);
+      if (controller.signal.aborted || !draft || !target) return;
+      target.commands.setContent(draft);
       setHasAutoDraft(true);
     } catch {
       // The draft already in the editor stays as it is.
@@ -335,15 +344,16 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         setAutoDraftLoading(false);
       }
     }
-  }, [editor, mode, thread.id, accountId, messages, cancelAutoDraft]);
+  }, [mode, thread.id, accountId, messages, cancelAutoDraft]);
 
   const handleClearDraft = useCallback(() => {
+    const editor = liveEditor(editorRef.current);
     if (!editor) return;
     settleAi();
     editor.commands.setContent("");
     setHasAutoDraft(false);
     editor.commands.focus();
-  }, [editor, settleAi]);
+  }, [settleAi]);
 
   // Abort auto-draft on user typing
   useEffect(() => {
@@ -370,28 +380,41 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   useEffect(() => {
     if (!mode) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      const isSend = e.key === "Enter" && (e.ctrlKey || e.metaKey);
+      const isClose = e.key === "Escape";
+      if (!isSend && !isClose) return;
+      // The listener is on the window, so it hears every key of the app.
+      // Only two kinds are the reply box's: a key pressed inside it, and one
+      // pressed with the focus nowhere. A key pressed in another field (the
+      // assistant's question, the search bar, a dialog) is that field's, and
+      // with the composer open over the conversation every key is its own:
+      // Ctrl+Enter there must not send this reply, Escape must not empty it.
+      const target = e.target instanceof Element ? e.target : null;
+      const nowhere = !target || target === document.body || target === document.documentElement;
+      const inBox = target !== null && containerRef.current !== null && containerRef.current.contains(target);
+      if (useComposerStore.getState().isOpen || !(nowhere || inBox)) return;
+
+      if (isSend) {
         e.preventDefault();
         // In the AI's own fields ("Cosa vuoi dire?") the keys belong to the
         // AI, and while its text is arriving there is nothing to send yet.
-        const target = e.target instanceof Element ? e.target : null;
         if (aiBusyRef.current || target?.closest("[data-ai-writing-ui]")) return;
         handleSend();
+        return;
       }
-      if (e.key === "Escape") {
-        // With the AI's bar under the text, Escape is the bar's (see
-        // useAiWriting): it never empties the reply with that text in it.
-        if (aiPhaseRef.current !== "idle") return;
-        e.preventDefault();
-        editor?.commands.setContent("");
-        setMode(null);
-        setHasAutoDraft(false);
-        cancelAutoDraft();
-      }
+      // With the AI's bar under the text, Escape is the bar's (see
+      // useAiWriting): it never empties the reply with that text in it.
+      // An Escape something else already took (a menu it closed) is not ours.
+      if (aiPhaseRef.current !== "idle" || e.defaultPrevented) return;
+      e.preventDefault();
+      liveEditor(editorRef.current)?.commands.setContent("");
+      setMode(null);
+      setHasAutoDraft(false);
+      cancelAutoDraft();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [mode, handleSend, editor, cancelAutoDraft]);
+  }, [mode, handleSend, cancelAutoDraft]);
 
   if (!lastMessage) return null;
 

@@ -11,9 +11,10 @@ export const COMPOSER_BUSY = "Stai già scrivendo un messaggio: chiudilo o invia
  * before anything is sent. Returns null when it did, or the sentence that
  * says why not.
  *
- * A message already being written is never replaced: the composer's editor
- * takes its text only when it opens, so it would keep the old text under the
- * new recipients and subject.
+ * A message already being written is never replaced: the composer loads the
+ * body it is opened with in place of the one on screen, so what the user
+ * wrote there would be lost. A reply being written in the box under the
+ * conversation is another editor: it is left as it is.
  */
 export function replyWithDraft(message: DbMessage, draft: string, quoteHtml: string): string | null {
   const composer = useComposerStore.getState();
