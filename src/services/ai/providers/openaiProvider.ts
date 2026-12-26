@@ -1,6 +1,6 @@
 import OpenAI from "openai";
 import type { AiProviderClient, AiRequest, ModelOption } from "../types";
-import { DEFAULT_MAX_TOKENS, REASONING_HEADROOM_TOKENS } from "../types";
+import { DEFAULT_MAX_TOKENS, PROVIDER_MODELS, REASONING_HEADROOM_TOKENS } from "../types";
 import { AiError } from "../errors";
 import { checkWith, classify, truncatedAnswer } from "./shared";
 
@@ -10,6 +10,15 @@ const NOT_CHAT = /embedding|whisper|tts|dall-e|image|audio|realtime|moderation|t
 /** `json_object` is rejected unless the prompt itself mentions JSON. */
 function mentionsJson(req: AiRequest): boolean {
   return /json/i.test(req.system) || req.messages.some((m) => /json/i.test(m.content));
+}
+
+/**
+ * The curated models reason at medium effort when nothing is said; mail
+ * chores are short and frequent, and low keeps them quick and cheap. A model
+ * picked from the live list may not know the parameter: it is left out.
+ */
+function reasoningEffort(model: string): { reasoning_effort?: "low" } {
+  return PROVIDER_MODELS.openai.some((m) => m.id === model) ? { reasoning_effort: "low" } : {};
 }
 
 export function createOpenAIProvider(apiKey: string, model: string): AiProviderClient {
@@ -22,6 +31,7 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
         model,
         // `max_tokens` is deprecated and rejected by reasoning models
         max_completion_tokens: (req.maxTokens ?? DEFAULT_MAX_TOKENS) + REASONING_HEADROOM_TOKENS,
+        ...reasoningEffort(model),
         messages: [
           { role: "system" as const, content: req.system },
           ...req.messages.map((m) => ({ role: m.role, content: m.content })),

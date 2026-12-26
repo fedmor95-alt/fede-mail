@@ -71,6 +71,19 @@ describe("openaiProvider", () => {
     ]);
   });
 
+  // Left out, these models think at medium effort: slower and dearer for a two-line reply.
+  it("asks the curated models for little reasoning, and says nothing to the others", async () => {
+    mockCreate.mockResolvedValue({ choices: [{ message: { content: "ok" } }] });
+    const effortFor = async (model: string) => {
+      mockCreate.mockClear();
+      await createOpenAIProvider("sk", model).generate({ system: "", messages: [] });
+      return (mockCreate.mock.calls[0] as [Record<string, unknown>])[0];
+    };
+
+    expect((await effortFor("gpt-6-luna")).reasoning_effort).toBe("low");
+    expect("reasoning_effort" in (await effortFor("gpt-4.1-something-older"))).toBe(false);
+  });
+
   it("asks for JSON mode only when the prompt talks about JSON", async () => {
     mockCreate.mockResolvedValue({ choices: [{ message: { content: "{}" } }] });
     const provider = createOpenAIProvider("sk", "gpt-6-luna");

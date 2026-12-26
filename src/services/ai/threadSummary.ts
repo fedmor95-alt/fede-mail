@@ -6,6 +6,7 @@ import { AiError } from "./errors";
 import { buildThreadContext, loadThreadMessagesForAi, messageOwnText, roomFor } from "./context";
 import { SUMMARIZE_PROMPT } from "./prompts";
 import { runAi } from "./router";
+import { withoutOpenDraft } from "./threadMessages";
 
 /** A conversation is summarized by itself from this many messages on… */
 export const LONG_THREAD_MESSAGES = 3;
@@ -97,7 +98,8 @@ export async function readSavedThreadSummary(
 ): Promise<SavedThreadSummary | null> {
   const saved = await getAiResult(accountId, threadId, SUMMARY_KIND);
   if (!saved) return null;
-  const current = await getAiResult(accountId, threadId, SUMMARY_KIND, "", threadFingerprint(messages));
+  const fingerprint = threadFingerprint(await withoutOpenDraft(accountId, threadId, messages));
+  const current = await getAiResult(accountId, threadId, SUMMARY_KIND, "", fingerprint);
   return { text: saved.content, model: saved.model, current: current !== null };
 }
 
@@ -145,6 +147,7 @@ export async function generateThreadSummary(
     const loaded = await loadThreadMessagesForAi(accountId, threadId).catch(() => []);
     if (loaded.length > 0) thread = loaded;
   }
+  thread = await withoutOpenDraft(accountId, threadId, thread);
 
   const fingerprint = threadFingerprint(thread);
   if (!force) {

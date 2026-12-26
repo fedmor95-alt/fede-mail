@@ -1,6 +1,7 @@
 import { getSetting, setSetting } from "@/services/db/settings";
 import { listAiAccounts } from "@/services/db/aiAccounts";
 import { notifyAiConfigChanged } from "./configEvents";
+import { aiErrorMessageForCode } from "./errors";
 import type { AiAccount, AiTier } from "./types";
 
 /** One step of a fallback line: which account to ask, and with which model. */
@@ -51,6 +52,21 @@ export function validateLine(steps: AiLineStep[], accountIds: Iterable<string>):
     seen.add(key);
     return true;
   });
+}
+
+/** Why a line with no usable step cannot serve anything, as a sentence for the user. */
+export async function emptyLineSentence(tier: AiTier): Promise<string> {
+  // Automatic jobs use only the accounts the user put in their own line.
+  if (tier === "background") return "Nessun account AI è abilitato per i lavori automatici.";
+  let hasAccounts = false;
+  try {
+    hasAccounts = (await listAiAccounts()).length > 0;
+  } catch {
+    // unknown: the general sentence is still true
+  }
+  return hasAccounts
+    ? "La linea di fallback è vuota: aggiungi un passo nelle impostazioni AI."
+    : aiErrorMessageForCode("NOT_CONFIGURED");
 }
 
 export async function readLine(tier: AiTier): Promise<AiLineStep[]> {

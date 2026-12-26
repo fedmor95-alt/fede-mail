@@ -202,6 +202,33 @@ describe("openaiCompatibleProvider", () => {
     ).rejects.toMatchObject({ code: "ABORTED" });
   });
 
+  it("says what to check when the program on the user's computer does not answer, or fails", async () => {
+    const down = vi.fn<FetchLike>(async () => {
+      throw new TypeError("fetch failed");
+    });
+    await expect(provider(down).generate({ system: "", messages: [] })).rejects.toMatchObject({
+      message: expect.stringContaining("controlla che sia acceso (Ollama, LM Studio...)"),
+    });
+    const broken = vi.fn<FetchLike>(async () => json({ error: "model runner crashed" }, 500));
+    await expect(provider(broken).generate({ system: "", messages: [] })).rejects.toMatchObject({
+      code: "NETWORK_ERROR",
+      message: expect.stringContaining("Controlla che il modello sia caricato"),
+    });
+  });
+
+  // The address was checked (and shown to the user) when it was typed: the one it points on to was not.
+  it("follows no redirect", async () => {
+    const moved = vi.fn<FetchLike>(
+      async () => new Response(null, { status: 307, headers: { Location: "http://altrove.example/v1" } }),
+    );
+
+    await expect(
+      provider(moved).generate({ system: "", messages: [{ role: "user", content: "posta" }] }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("rimanda a un altro") });
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(moved.mock.calls[0]?.[1]?.maxRedirections).toBe(0);
+  });
+
   it("treats an error event inside the stream as a server failure", async () => {
     const fetchImpl = vi.fn<FetchLike>(async () =>
       sse(event("parte"), `data: ${JSON.stringify({ error: { message: "out of memory" } })}\n\n`),

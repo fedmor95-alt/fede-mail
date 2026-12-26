@@ -1,7 +1,7 @@
 import type { DbMessage } from "@/services/db/messages";
 import { getAiResult, saveAiResult, threadFingerprint } from "@/services/db/aiResults";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
-import { AiError } from "./errors";
+import { AiError, failedOnContent, toAiError } from "./errors";
 import {
   buildExcerptsContext,
   buildThreadContext,
@@ -13,7 +13,8 @@ import {
 } from "./context";
 import { isAiFeatureUsable } from "./features";
 import { requireAiFeature } from "./requireFeature";
-import { runAi, runAiJson, type AiTask } from "./router";
+import { requireUsableLine, runAi, runAiJson, type AiTask } from "./router";
+import { receivedMessages } from "./threadMessages";
 import {
   CATEGORIZE_PROMPT,
   SMART_REPLY_PROMPT,
@@ -87,11 +88,16 @@ export function asEmailHtml(answer: string): string {
 
 const MAX_SMART_REPLY_CHARS = 300;
 
-/** Reads `{"replies": [...]}` (what the prompt asks for) or a bare list (what was saved before, and what some models write). */
+/**
+ * Reads `{"replies": [...]}` (what the prompt asks for) or a bare list (what
+ * was saved before, and what some models write). An empty list is an answer:
+ * there is nothing to suggest.
+ */
 function asSmartReplies(value: unknown): string[] | null {
   const list =
     value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).replies : value;
   if (!Array.isArray(list)) return null;
+  if (list.length === 0) return [];
   const replies = list
     .filter((item): item is string => typeof item === "string")
     .map((reply) => reply.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim())
@@ -102,13 +108,19 @@ function asSmartReplies(value: unknown): string[] | null {
 /** A short answer to the latest message needs the latest messages, not the whole conversation. */
 export const SMART_REPLY_INPUT_CHARS = 4000;
 
-/** The replies saved for the thread as it is now, or null. Asks no model. */
+/** The replies answer what was received: what the user writes in the thread does not change them. */
+async function smartRepliesFingerprint(accountId: string, messages: DbMessage[]): Promise<string> {
+  return threadFingerprint(await receivedMessages(accountId, messages));
+}
+
+/** The replies saved for the thread as it is now (none, when there was nothing to suggest), or null. Asks no model. */
 export async function getSavedSmartReplies(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
 ): Promise<string[] | null> {
-  const cached = await getAiResult(accountId, threadId, "smart_replies", "", threadFingerprint(messages));
+  const fingerprint = await smartRepliesFingerprint(accountId, messages);
+  const cached = await getAiResult(accountId, threadId, "smart_replies", "", fingerprint);
   if (!cached) return null;
   try {
     return asSmartReplies(JSON.parse(cached.content));
@@ -118,9 +130,11 @@ export async function getSavedSmartReplies(
 }
 
 /**
- * One to three short replies to the latest message (fewer when the model
- * gave fewer usable ones). `automatic` says that nobody asked for them: they
- * then count in the day's automatic jobs.
+ * Up to three short replies to the latest message (fewer when the model
+ * gave fewer usable ones, none when it had nothing to suggest). `automatic`
+ * says that nobody asked for them: they then count in the day's automatic
+ * jobs, and a conversation no model can answer is not tried again each time
+ * it is opened.
  */
 export async function generateSmartReplies(
   threadId: string,
@@ -128,9 +142,9 @@ export async function generateSmartReplies(
   messages: DbMessage[],
   options: Pick<AiCallOptions, "signal"> & { automatic?: boolean } = {},
 ): Promise<string[]> {
-  const fingerprint = threadFingerprint(messages);
   const saved = await getSavedSmartReplies(threadId, accountId, messages);
   if (saved) return saved;
+  const fingerprint = await smartRepliesFingerprint(accountId, messages);
 
   await requireAiFeature("smart_replies");
   const { value: replies, servedBy } = await runAiJson(
@@ -150,7 +164,12 @@ export async function generateSmartReplies(
       signal: options.signal,
     },
     asSmartReplies,
-  );
+  ).catch(async (err: unknown) => {
+    if (options.automatic && failedOnContent(err)) {
+      await saveAiResult(accountId, threadId, "smart_replies", "[]", { fingerprint });
+    }
+    throw err;
+  });
 
   await saveAiResult(accountId, threadId, "smart_replies", JSON.stringify(replies), {
     fingerprint,
@@ -237,6 +256,7 @@ export async function categorizeThreadBatch(
     system: CATEGORIZE_PROMPT,
     messages: (budget) => {
       const kept = fitLines(lines, roomFor(budget, CATEGORIZE_PROMPT) - 40);
+      if (kept.length === 0) throw new AiError("CONTEXT_TOO_LONG");
       sent = kept.length;
       return [{ role: "user", content: wrapEmailContent(kept.join("\n")) }];
     },
@@ -253,47 +273,64 @@ export async function categorizeThreadBatch(
  * An automatic job: runs on the background line. Returns no assignments
  * (rather than failing) when its switch is off, no account is enabled for
  * automatic jobs or the day's limit is reached, so labels based on plain
- * criteria keep working.
+ * criteria keep working; `onStopped` is told why. Threads that do not fit in
+ * one request go in the next ones.
  */
 export async function classifyThreadsBySmartLabels(
   threads: ThreadDigest[],
   labelRules: { labelId: string; description: string }[],
+  onStopped?: (reason: AiError) => void,
 ): Promise<Map<string, string[]>> {
   const assignments = new Map<string, string[]>();
   if (threads.length === 0 || labelRules.length === 0) return assignments;
-  if (!(await isAiFeatureUsable("smart_labels"))) return assignments;
+  if (!(await isAiFeatureUsable("smart_labels"))) {
+    if (onStopped) {
+      await requireAiFeature("smart_labels")
+        .then(() => requireUsableLine("background"))
+        .catch((err: unknown) => onStopped(toAiError(err)));
+    }
+    return assignments;
+  }
 
   // Short stand-ins for the label ids too: the model copies them back.
   const labelByAlias = new Map(labelRules.map((rule, i) => [`L${i + 1}`, rule.labelId]));
   const labelDefs = labelRules.map((rule, i) => `LABEL_ID:L${i + 1} — ${oneLine(rule.description, 400)}`).join("\n");
   const intro = `Label definitions:\n${labelDefs}\n\nThreads:\n`;
-  const lines = digestLines(threads);
+  let rest = threads;
+  while (rest.length > 0) {
+    const asked = rest;
+    const lines = digestLines(asked);
+    let sent = 0;
+    let text: string;
+    try {
+      ({ text } = await runAi(background("smart_labels"), {
+        system: SMART_LABEL_PROMPT,
+        messages: (budget) => {
+          const kept = fitLines(lines, roomFor(budget, SMART_LABEL_PROMPT, intro) - 40);
+          if (kept.length === 0) throw new AiError("CONTEXT_TOO_LONG");
+          sent = kept.length;
+          return [{ role: "user", content: `${intro}${wrapEmailContent(kept.join("\n"))}` }];
+        },
+        maxTokens: 100 + asked.length * 30,
+        // Most mail matches no label: a model that says so with silence has answered.
+        allowEmpty: true,
+      }));
+    } catch (err) {
+      const expected = err instanceof AiError && (err.code === "NOT_CONFIGURED" || err.code === "DAILY_LIMIT");
+      // What the earlier requests found is good whatever happened to this one.
+      if (!expected && assignments.size === 0 && !onStopped) throw err;
+      onStopped?.(toAiError(err));
+      return assignments;
+    }
 
-  let sent = 0;
-  let text: string;
-  try {
-    ({ text } = await runAi(background("smart_labels"), {
-      system: SMART_LABEL_PROMPT,
-      messages: (budget) => {
-        const kept = fitLines(lines, roomFor(budget, SMART_LABEL_PROMPT, intro) - 40);
-        sent = kept.length;
-        return [{ role: "user", content: `${intro}${wrapEmailContent(kept.join("\n"))}` }];
-      },
-      maxTokens: 100 + threads.length * 30,
-      // Most mail matches no label: a model that says so with silence has answered.
-      allowEmpty: true,
-    }));
-  } catch (err) {
-    if (err instanceof AiError && (err.code === "NOT_CONFIGURED" || err.code === "DAILY_LIMIT")) return assignments;
-    throw err;
-  }
-
-  for (const [thread, labelsPart] of parseNumberedLines(text, threads, sent)) {
-    const labelIds = labelsPart
-      .split(",")
-      .map((alias) => labelByAlias.get(alias.trim().toUpperCase()))
-      .filter((id): id is string => id !== undefined);
-    if (labelIds.length > 0) assignments.set(thread.id, [...new Set(labelIds)]);
+    for (const [thread, labelsPart] of parseNumberedLines(text, asked, sent)) {
+      const labelIds = labelsPart
+        .split(",")
+        .map((alias) => labelByAlias.get(alias.trim().toUpperCase()))
+        .filter((id): id is string => id !== undefined);
+      if (labelIds.length > 0) assignments.set(thread.id, [...new Set(labelIds)]);
+    }
+    rest = asked.slice(sent);
   }
   return assignments;
 }

@@ -4,7 +4,8 @@ import { AiError } from "../errors";
 import { normalizeBaseUrl } from "./address";
 import { checkWith, classify, truncatedAnswer } from "./shared";
 
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+/** `maxRedirections` is the Tauri HTTP plugin's own option. */
+export type FetchLike = (input: string, init?: RequestInit & { maxRedirections?: number }) => Promise<Response>;
 
 export interface OpenAiCompatibleOptions {
   baseUrl: string;
@@ -18,6 +19,9 @@ export interface OpenAiCompatibleOptions {
 
 const REFUSED_BY_SERVER =
   "Il server rifiuta le richieste di questa app. Controlla nelle sue impostazioni da dove accetta le richieste.";
+
+const REDIRECTED =
+  "Questo indirizzo rimanda a un altro: per sicurezza non lo seguo. Scrivi nelle impostazioni l'indirizzo finale del server.";
 
 /** An HTTP answer that is not a success, with what the body said about it. */
 export class HttpStatusError extends Error {
@@ -200,8 +204,10 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
 
   const call = async (path: string, init: RequestInit): Promise<Response> => {
     const doFetch = options.fetch ?? (await tauriFetch());
-    const res = await doFetch(`${base}${path}`, { ...init, headers: headers(!options.fetch) });
+    // Mail and the key go to the address the user typed, and to no other one it may point to.
+    const res = await doFetch(`${base}${path}`, { ...init, headers: headers(!options.fetch), maxRedirections: 0 });
     if (!res.ok) {
+      if (res.status >= 300 && res.status < 400) throw new AiError("BAD_RESPONSE", REDIRECTED);
       // No key was sent, so this is not a wrong key: the server does not
       // accept requests from this app at all.
       if (res.status === 403 && !options.apiKey) throw new AiError("NETWORK_ERROR", REFUSED_BY_SERVER);

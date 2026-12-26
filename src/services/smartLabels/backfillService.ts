@@ -16,16 +16,31 @@ interface BackfillRow {
   id: string;
 }
 
+export interface BackfillResult {
+  /** Labels applied, in all. */
+  labeled: number;
+  /** Conversations looked at. */
+  checked: number;
+  /** Set when the model stopped reading the mail; the plain criteria were still applied to all of it. */
+  stopped: {
+    /** The sentence to show. */
+    reason: string;
+    /** Conversations the model could have read before that. */
+    after: number;
+  } | null;
+}
+
 /**
  * Apply smart labels to existing inbox threads in batches.
- * Returns the total number of labels applied.
  */
 export async function backfillSmartLabels(
   accountId: string,
   batchSize = 50,
-): Promise<number> {
+): Promise<BackfillResult> {
   const db = await getDb();
   let totalLabeled = 0;
+  let checked = 0;
+  let stopped: BackfillResult["stopped"] = null;
   let offset = 0;
 
   while (true) {
@@ -33,7 +48,9 @@ export async function backfillSmartLabels(
     const rows = await db.select<BackfillRow[]>(
       `SELECT t.id AS thread_id, t.subject, t.snippet,
               m.from_address, m.from_name, m.body_text, m.body_html,
-              m.to_addresses, m.has_attachments, m.id
+              m.to_addresses, m.id,
+              EXISTS (SELECT 1 FROM attachments a
+                      WHERE a.account_id = m.account_id AND a.message_id = m.id) AS has_attachments
        FROM threads t
        INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
        LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
@@ -73,7 +90,14 @@ export async function backfillSmartLabels(
       authResults: null,
     }));
 
-    const matches = await matchSmartLabels(accountId, messages);
+    const before = checked;
+    const matches = await matchSmartLabels(accountId, messages, {
+      ai: stopped === null,
+      onAiStopped: (reason) => {
+        stopped ??= { reason: reason.message, after: before };
+      },
+    });
+    checked += rows.length;
 
     await Promise.allSettled(
       matches.flatMap(({ threadId, labelIds }) =>
@@ -95,5 +119,5 @@ export async function backfillSmartLabels(
     if (rows.length < batchSize) break;
   }
 
-  return totalLabeled;
+  return { labeled: totalLabeled, checked, stopped };
 }

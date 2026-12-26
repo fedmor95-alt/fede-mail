@@ -1,4 +1,4 @@
-import type { AiAccountKind } from "./types";
+import { isLocalKind, type AiAccountKind } from "./types";
 
 export type AiErrorCode =
   | "NOT_CONFIGURED"
@@ -31,6 +31,12 @@ const MESSAGES: Record<AiErrorCode, string> = {
   BAD_RESPONSE: "La risposta del modello non era utilizzabile. Riprova.",
 };
 
+/** What the general "check the connection" sentence cannot say of a program the user runs themselves. */
+const LOCAL_UNREACHABLE =
+  "Il programma non risponde a questo indirizzo: controlla che sia acceso (Ollama, LM Studio...) e che l'indirizzo sia giusto.";
+const LOCAL_FAILED =
+  "Il programma che fa girare il modello ha risposto con un errore. Controlla che il modello sia caricato e riprova.";
+
 export interface AiAttempt {
   accountId: string;
   model: string;
@@ -60,6 +66,18 @@ export class AiError extends Error {
 export function aiErrorMessage(err: unknown): string {
   if (err instanceof AiError) return err.message;
   return MESSAGES[toAiError(err).code];
+}
+
+/** Answers that would be the same if the same text were sent again. */
+const SAME_AGAIN: ReadonlySet<AiErrorCode> = new Set<AiErrorCode>(["REFUSED", "CONTEXT_TOO_LONG", "BAD_RESPONSE"]);
+
+/**
+ * Whether every model of the line turned this text down, or answered it with
+ * something unusable: what failed is the text, not the service.
+ */
+export function failedOnContent(err: unknown): boolean {
+  if (!(err instanceof AiError)) return false;
+  return [err.code, ...(err.attempts ?? []).map((attempt) => attempt.error)].every((code) => SAME_AGAIN.has(code));
 }
 
 export function aiErrorMessageForCode(code: AiErrorCode): string {
@@ -173,15 +191,19 @@ export function toAiError(err: unknown, kind?: AiAccountKind): AiError {
   const name = text(field(err, "name"));
   const constructorName = text(field(field(err, "constructor"), "name"));
   const detail = err instanceof Error ? err.message : typeof err === "string" ? err : undefined;
-  const make = (code: AiErrorCode) => new AiError(code, undefined, detail);
+  const make = (code: AiErrorCode, message?: string) => new AiError(code, message, detail);
+  const local = kind !== undefined && isLocalKind(kind);
 
   if (name === "AbortError" || constructorName === "APIUserAbortError") return make("ABORTED");
   if (name === "TimeoutError" || constructorName === "APIConnectionTimeoutError") return make("TIMEOUT");
 
   const status = field(err, "status");
-  if (typeof status === "number" && status > 0) return make(fromStatus(status, err, kind));
+  if (typeof status === "number" && status > 0) {
+    const code = fromStatus(status, err, kind);
+    return make(code, local && code === "NETWORK_ERROR" ? LOCAL_FAILED : undefined);
+  }
 
   // No status: the request never got an HTTP answer (DNS, refused connection,
   // CORS, server down) or the SDK failed before sending.
-  return make("NETWORK_ERROR");
+  return make("NETWORK_ERROR", local ? LOCAL_UNREACHABLE : undefined);
 }

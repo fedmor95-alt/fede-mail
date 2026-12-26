@@ -1,6 +1,6 @@
 import { isAiFeatureUsable } from "./features";
 import { categorizeThreadBatch } from "./aiService";
-import { AiError } from "./errors";
+import { AiError, failedOnContent } from "./errors";
 import { getAiResultsForThreads, saveAiResult, threadFingerprint } from "@/services/db/aiResults";
 import {
   AI_CATEGORY_KIND,
@@ -8,7 +8,39 @@ import {
   setThreadCategoriesBatch,
 } from "@/services/db/threadCategories";
 
-export async function categorizeNewThreads(accountId: string): Promise<void> {
+/** Requests one run may take to work around mail the model turns down. */
+const MAX_CALLS_PER_RUN = 8;
+
+/** The run in progress for each mail account, and whether it was asked for again meanwhile. */
+const runs = new Map<string, { again: boolean; done: Promise<void> }>();
+
+/**
+ * Has the model refine the categories the rules gave to recent mail. One run
+ * at a time per mail account: a run asked for while one is in progress would
+ * send the same mail again, so it starts when that one ends.
+ */
+export function categorizeNewThreads(accountId: string): Promise<void> {
+  const current = runs.get(accountId);
+  if (current) {
+    current.again = true;
+    return current.done;
+  }
+  const run = { again: false, done: Promise.resolve() };
+  runs.set(accountId, run);
+  run.done = (async () => {
+    try {
+      do {
+        run.again = false;
+        await categorizeOnce(accountId);
+      } while (run.again);
+    } finally {
+      runs.delete(accountId);
+    }
+  })();
+  return run.done;
+}
+
+async function categorizeOnce(accountId: string): Promise<void> {
   try {
     // The switch is on and an account is enabled for automatic jobs.
     if (!(await isAiFeatureUsable("auto_categorize"))) return;
@@ -36,24 +68,48 @@ export async function categorizeNewThreads(accountId: string): Promise<void> {
     const threads = recent.filter((t) => asked.get(t.id)?.fingerprint !== fingerprints.get(t.id));
     if (threads.length === 0) return;
 
-    const { categories, sentIds } = await categorizeThreadBatch(
+    // Every thread the model was shown counts as asked, also when its answer
+    // had nothing usable for it: asking again would give the same.
+    const markAsked = async (threadIds: string[], categories = new Map<string, string>()) => {
+      for (const threadId of threadIds) {
+        await saveAiResult(accountId, threadId, AI_CATEGORY_KIND, categories.get(threadId) ?? "", {
+          fingerprint: fingerprints.get(threadId),
+        });
+      }
+    };
+
+    // One mail a model turns down must not keep the others from their
+    // category, nor be sent again after every sync: a batch that fails for
+    // what it contains is asked again in halves, down to that mail.
+    const batches = [
       threads.map((t) => ({
         id: t.id,
         subject: t.subject ?? "",
         snippet: t.snippet ?? "",
         fromAddress: t.fromAddress ?? "",
       })),
-    );
-
-    // Store results (setThreadCategoriesBatch respects manual overrides)
-    if (categories.size > 0) await setThreadCategoriesBatch(accountId, categories);
-
-    // Every thread the model was shown counts as asked, also when its answer
-    // had nothing usable for it: asking again would give the same.
-    for (const threadId of sentIds) {
-      await saveAiResult(accountId, threadId, AI_CATEGORY_KIND, categories.get(threadId) ?? "", {
-        fingerprint: fingerprints.get(threadId),
-      });
+    ];
+    let calls = 0;
+    for (let batch = batches.shift(); batch; batch = batches.shift()) {
+      if (calls >= MAX_CALLS_PER_RUN) {
+        await markAsked(batch.map((t) => t.id));
+        continue;
+      }
+      calls++;
+      try {
+        const { categories, sentIds } = await categorizeThreadBatch(batch);
+        // Store results (setThreadCategoriesBatch respects manual overrides)
+        if (categories.size > 0) await setThreadCategoriesBatch(accountId, categories);
+        await markAsked(sentIds, categories);
+      } catch (err) {
+        if (!failedOnContent(err)) throw err;
+        if (batch.length === 1) {
+          await markAsked(batch.map((t) => t.id));
+        } else {
+          const half = Math.ceil(batch.length / 2);
+          batches.push(batch.slice(0, half), batch.slice(half));
+        }
+      }
     }
   } catch (err) {
     // Non-blocking. Reaching the day's limit is expected, not an error.

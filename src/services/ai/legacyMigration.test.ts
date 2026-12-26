@@ -110,6 +110,20 @@ describe("migrateLegacyAiSettings", () => {
     expect([...created.keys()]).toEqual(["legacy-openai"]);
     expect(JSON.stringify([...created.values()])).not.toContain(undecryptable);
     expect(line("ai_line")).toBeUndefined();
+  });
+
+  // The key file can be unreadable for one start only (an antivirus, a restore).
+  it("tries again at the next start when a key could not be decrypted", async () => {
+    settings.set("ai_provider", "claude");
+    settings.set("claude_api_key", `${btoa("123456789012")}:${btoa("ciphertext-and-tag-bytes")}`);
+    await migrateLegacyAiSettings();
+    expect(settings.has("ai_accounts_migrated")).toBe(false);
+
+    settings.set("claude_api_key", "sk-claude");
+    await migrateLegacyAiSettings();
+
+    expect([...created.keys()]).toEqual(["legacy-claude"]);
+    expect(line("ai_line")).toMatchObject([{ accountId: "legacy-claude" }]);
     expect(settings.get("ai_accounts_migrated")).toBe("true");
   });
 

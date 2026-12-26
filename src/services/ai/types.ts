@@ -119,6 +119,15 @@ export const PROVIDER_MODELS: Record<AiAccountKind, ModelOption[]> = {
   chatgpt: [],
 };
 
+/** The name to show for a model: the curated one without its remark, or the id as it is. */
+export function modelName(id: string): string {
+  for (const options of Object.values(PROVIDER_MODELS)) {
+    const known = options.find((m) => m.id === id);
+    if (known) return known.label.replace(/\s*\([^)]*\)$/, "");
+  }
+  return id;
+}
+
 /**
  * The model to use for a saved id that comes from OLD settings: the saved one
  * while the curated list still offers it, otherwise the default. Kinds

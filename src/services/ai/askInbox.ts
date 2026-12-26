@@ -3,6 +3,7 @@ import { ensureBodies } from "@/services/messageBodies";
 import { askInbox as callAskInbox, type AiCallOptions } from "./aiService";
 import { messageOwnText, type MailExcerpt } from "./context";
 import { retrieveForQuestion, type RetrievedThread } from "./mailboxRetrieval";
+import { requireUsableLine } from "./router";
 
 /** A message the answer was written from: enough to show it and to open its conversation. */
 export interface AskInboxSource {
@@ -74,6 +75,8 @@ export async function askMyInbox(
   accountId: string,
   options: AiCallOptions = {},
 ): Promise<AskInboxResult> {
+  // Said now, and not after a search whose outcome would hide it.
+  await requireUsableLine();
   const { threads, usedQuery } = await retrieveForQuestion(question, accountId, {
     signal: options.signal,
     limit: MAX_SOURCES,

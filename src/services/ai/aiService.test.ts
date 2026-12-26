@@ -203,8 +203,31 @@ describe("generateSmartReplies", () => {
   it("treats an answer with no usable reply as a bad response", async () => {
     answerJson('{"replies": "none"}');
     await expect(generateSmartReplies("t1", "acc1", thread)).rejects.toMatchObject({ code: "BAD_RESPONSE" });
-    answerJson("[]");
-    await expect(generateSmartReplies("t1", "acc1", thread)).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+    expect(results.size).toBe(0);
+  });
+
+  it("takes an empty list for an answer, and does not ask again", async () => {
+    answerJson('{"replies": []}');
+    expect(await generateSmartReplies("t1", "acc1", thread, { automatic: true })).toEqual([]);
+    expect(await generateSmartReplies("t1", "acc1", thread, { automatic: true })).toEqual([]);
+    expect(runAiJson).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not ask by itself again for a conversation no model could answer", async () => {
+    runAiJson.mockRejectedValue(new AiError("REFUSED"));
+    await expect(generateSmartReplies("t1", "acc1", thread, { automatic: true })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(await generateSmartReplies("t1", "acc1", thread, { automatic: true })).toEqual([]);
+    expect(runAiJson).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again when what failed was the service", async () => {
+    const refusedThenDown = new AiError("REFUSED");
+    refusedThenDown.attempts = [
+      { accountId: "a", model: "m", error: "REFUSED" },
+      { accountId: "b", model: "m", error: "NETWORK_ERROR" },
+    ];
+    runAiJson.mockRejectedValue(refusedThenDown);
+    await expect(generateSmartReplies("t1", "acc1", thread, { automatic: true })).rejects.toBeInstanceOf(AiError);
     expect(results.size).toBe(0);
   });
 

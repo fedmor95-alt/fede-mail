@@ -3,10 +3,18 @@ import { messageMatchesFilter } from "@/services/filters/filterEngine";
 import { classifyThreadsBySmartLabels } from "@/services/ai/aiService";
 import type { FilterCriteria } from "@/services/db/filters";
 import type { ParsedMessage } from "@/services/gmail/messageParser";
+import { toAiError, type AiError } from "@/services/ai/errors";
 
 export interface SmartLabelMatch {
   threadId: string;
   labelIds: string[];
+}
+
+export interface MatchSmartLabelsOptions {
+  /** False to apply only the plain criteria. */
+  ai?: boolean;
+  /** Told why the model did not read (all of) this mail. */
+  onAiStopped?: (reason: AiError) => void;
 }
 
 /**
@@ -17,6 +25,7 @@ export interface SmartLabelMatch {
 export async function matchSmartLabels(
   accountId: string,
   messages: ParsedMessage[],
+  options: MatchSmartLabelsOptions = {},
 ): Promise<SmartLabelMatch[]> {
   const rules = await getEnabledSmartLabelRules(accountId);
   if (rules.length === 0) return [];
@@ -82,9 +91,11 @@ export async function matchSmartLabels(
     }
   }
 
-  if (threadsForAi.length > 0 && allRulesForAi.length > 0) {
+  if (options.ai !== false && threadsForAi.length > 0 && allRulesForAi.length > 0) {
     try {
-      const aiResults = await classifyThreadsBySmartLabels(threadsForAi, allRulesForAi);
+      const aiResults = await (options.onAiStopped
+        ? classifyThreadsBySmartLabels(threadsForAi, allRulesForAi, options.onAiStopped)
+        : classifyThreadsBySmartLabels(threadsForAi, allRulesForAi));
 
       // Merge AI results (skip pairs already matched by criteria)
       for (const [threadId, labelIds] of aiResults) {
@@ -100,6 +111,7 @@ export async function matchSmartLabels(
       }
     } catch (err) {
       console.error("Smart label AI classification failed:", err);
+      options.onAiStopped?.(toAiError(err));
       // Continue with criteria-only matches
     }
   }

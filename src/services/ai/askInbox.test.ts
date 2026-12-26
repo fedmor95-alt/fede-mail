@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("./mailboxRetrieval", () => ({ retrieveForQuestion: vi.fn() }));
 vi.mock("./aiService", () => ({ askInbox: vi.fn() }));
+vi.mock("./router", () => ({ requireUsableLine: vi.fn() }));
 vi.mock("@/services/db/messages", () => ({ getMessagesByIds: vi.fn() }));
 vi.mock("@/services/messageBodies", () => ({ ensureBodies: vi.fn() }));
 
@@ -10,6 +11,7 @@ import { retrieveForQuestion, type RetrievedThread } from "./mailboxRetrieval";
 import { getMessagesByIds, type DbMessage } from "@/services/db/messages";
 import { ensureBodies } from "@/services/messageBodies";
 import { askInbox } from "./aiService";
+import { requireUsableLine } from "./router";
 import { AiError } from "./errors";
 import type { MailExcerpt } from "./context";
 import { createMockDbMessage } from "@/test/mocks";
@@ -46,6 +48,13 @@ beforeEach(() => {
 });
 
 describe("askMyInbox", () => {
+  // Otherwise who has no account yet is told that no mail matches.
+  it("says that nothing could answer before looking for mail", async () => {
+    vi.mocked(requireUsableLine).mockRejectedValueOnce(new AiError("NOT_CONFIGURED"));
+
+    await expect(askMyInbox("Quando arriva il pacco?", "acc1")).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+    expect(retrieveForQuestion).not.toHaveBeenCalled();
+  });
   it("looks the question up in the account's mail, with the interpretation of the question", async () => {
     const controller = new AbortController();
     await askMyInbox("Quando arriva il pacco di Amazon?", "acc1", { signal: controller.signal });

@@ -38,6 +38,7 @@ import {
   getLineStatus,
   isAiAvailable,
   onAiCooldownsChanged,
+  requireUsableLine,
   resetAiRouterState,
   runAi,
   runAiJson,
@@ -1070,6 +1071,91 @@ describe("router", () => {
 
       await expect(runAi(job, hello)).rejects.toMatchObject({ code: "DAILY_LIMIT" });
       expect(a).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("automatic jobs and pauses", () => {
+    it("do not ask again, nor count, while every account is in cool-down", async () => {
+      const bg = addAccount("bg");
+      bg.mockRejectedValue(new AiError("QUOTA_EXCEEDED", "Credito finito."));
+      setLine("background", "bg");
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED", message: "Credito finito." });
+
+      expect(bg).toHaveBeenCalledTimes(1);
+      expect((await getBackgroundBudget()).used).toBe(1);
+    });
+
+    it("try a paused account anyway when somebody is waiting for the job", async () => {
+      const bg = addAccount("bg");
+      bg.mockRejectedValueOnce(new AiError("NETWORK_ERROR"));
+      setLine("background", "bg");
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+
+      expect((await runAi({ ...job, userWaiting: true }, hello)).text).toBe("answer from bg");
+    });
+  });
+
+  describe("the queue of the automatic jobs", () => {
+    it("does not hold up a job somebody is waiting for, which still counts", async () => {
+      const bg = addAccount("bg");
+      setLine("background", "bg");
+      bg.mockImplementationOnce(hanging);
+      const stop = new AbortController();
+      const slow = runAi(job, { ...hello, signal: stop.signal });
+      await vi.waitFor(() => expect(bg).toHaveBeenCalledTimes(1));
+
+      expect((await runAi({ ...job, userWaiting: true }, hello)).text).toBe("answer from bg");
+      expect((await getBackgroundBudget()).used).toBe(2);
+
+      stop.abort();
+      await expect(slow).rejects.toMatchObject({ code: "ABORTED" });
+    });
+
+    it("lets go at once of a waiting job that is stopped, and keeps the order of the others", async () => {
+      const bg = addAccount("bg");
+      setLine("background", "bg");
+      let finish!: (text: string) => void;
+      bg.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      const slow = runAi(job, hello);
+      await vi.waitFor(() => expect(bg).toHaveBeenCalledTimes(1));
+
+      const stop = new AbortController();
+      const left = runAi(job, { ...hello, signal: stop.signal });
+      const next = runAi(job, hello);
+      stop.abort();
+      await expect(left).rejects.toMatchObject({ code: "ABORTED" });
+      expect(bg).toHaveBeenCalledTimes(1);
+
+      finish("lento");
+      await slow;
+      await next;
+      expect(bg).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("requireUsableLine", () => {
+    it("tells an empty line from having no account at all", async () => {
+      await expect(requireUsableLine()).rejects.toMatchObject({ message: aiErrorMessageForCode("NOT_CONFIGURED") });
+
+      addAccount("a");
+      await expect(requireUsableLine()).rejects.toMatchObject({
+        code: "NOT_CONFIGURED",
+        message: "La linea di fallback è vuota: aggiungi un passo nelle impostazioni AI.",
+      });
+      await expect(runAi(ask, hello)).rejects.toMatchObject({ message: expect.stringContaining("è vuota") });
+
+      setLine("interactive", "a");
+      await expect(requireUsableLine()).resolves.toBeUndefined();
+    });
+
+    it("fails when AI is off or no account of the line can be used", async () => {
+      addAccount("a", "claude", { secret: null });
+      setLine("interactive", "a");
+      await expect(requireUsableLine()).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+      settings.set("ai_enabled", "false");
+      await expect(requireUsableLine()).rejects.toMatchObject({ message: AI_OFF_SENTENCE });
     });
   });
 

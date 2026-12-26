@@ -37,6 +37,19 @@ function tidy(text: string): string {
     .trim();
 }
 
+/**
+ * Text the sender keeps from the reader's eyes: a mail can carry, unseen,
+ * words written for the model instead of for the person.
+ */
+function isHidden(element: Element): boolean {
+  if (element.hasAttribute("hidden")) return true;
+  const style = (element.getAttribute("style") ?? "").toLowerCase().replace(/\s+/g, "");
+  if (!style) return false;
+  return /(?:^|;)(?:display:none|visibility:(?:hidden|collapse)|mso-hide:all|font-size:0(?:\.0+)?(?:px|pt|em|rem|%)?(?=!|;|$)|opacity:0(?:\.0+)?(?=!|;|$))/.test(
+    style,
+  );
+}
+
 function renderNode(node: Node, out: string[]): void {
   if (node.nodeType === 3) {
     out.push((node.nodeValue ?? "").replace(/\s+/g, " "));
@@ -45,7 +58,7 @@ function renderNode(node: Node, out: string[]): void {
   if (node.nodeType !== 1) return;
   const element = node as Element;
   const tag = element.tagName.toUpperCase();
-  if (SKIPPED_TAGS.has(tag)) return;
+  if (SKIPPED_TAGS.has(tag) || isHidden(element)) return;
   if (tag === "BR") {
     out.push("\n");
     return;
@@ -328,9 +341,20 @@ export function fitLines(lines: string[], maxChars: number): string[] {
 // The <email_content> envelope
 // ---------------------------------------------------------------------------
 
-/** Mail text cannot close (or reopen) the envelope it is put in. */
+/** Mail text cannot close (or reopen) the envelope it is put in, however the tag is spelled. */
 function neutralize(text: string): string {
-  return text.replace(/<(\/?)email_content>/gi, "<$1email-content>");
+  return text.replace(/<(\s*\/?\s*)email_content/gi, "<$1email-content");
+}
+
+/**
+ * The text of one message among others cannot pass for the start of another
+ * one: a line that looks like the separator, or like the header lines each
+ * message is given here, is kept readable but told apart.
+ */
+function neutralizeBody(text: string): string {
+  return neutralize(text)
+    .replace(/^[ \t]*---[ \t]*$/gm, "- - -")
+    .replace(/^(?=(?:from|to|date|subject)[ \t]*:|\[message id\b)/gim, "  ");
 }
 
 /** Wraps untrusted mail text; `maxChars` (envelope included) shortens it if needed. */
@@ -354,13 +378,13 @@ function formatDate(timestamp: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** The message's own text: quoted history removed, HTML reduced to text. */
+/**
+ * The message's own text: quoted history removed, HTML reduced to text. The
+ * HTML comes first because it is what the reader is shown: the plain version
+ * a mail also carries can say something else, and nobody would see it.
+ */
 export function messageOwnText(message: DbMessage): string {
-  const raw = message.body_text?.trim()
-    ? message.body_text
-    : message.body_html
-      ? htmlToPlainText(message.body_html)
-      : "";
+  const raw = (message.body_html ? htmlToPlainText(message.body_html) : "") || message.body_text || "";
   return stripQuotedReply(raw, { forwarded: isForwardSubject(message.subject) }) || tidy(message.snippet ?? "");
 }
 
@@ -377,7 +401,7 @@ function toPart(message: DbMessage): Part {
   if (message.to_addresses) lines.push(`To: ${neutralize(fitText(message.to_addresses, 200))}`);
   const date = formatDate(message.date);
   if (date) lines.push(`Date: ${date}`);
-  return { header: lines.join("\n"), body: neutralize(messageOwnText(message)) };
+  return { header: lines.join("\n"), body: neutralizeBody(messageOwnText(message)) };
 }
 
 function assemble(subjectLine: string, parts: (Part | string)[], shortened: boolean): string {
@@ -513,7 +537,7 @@ export interface MailExcerpt {
  * messages are left out, and a note says so.
  */
 export function buildExcerptsContext(excerpts: MailExcerpt[], maxChars: number): string {
-  const parts: Part[] = excerpts.map((e) => ({ header: neutralize(e.header), body: neutralize(tidy(e.text)) }));
+  const parts: Part[] = excerpts.map((e) => ({ header: neutralize(e.header), body: neutralizeBody(tidy(e.text)) }));
   const join = (list: Part[], note: string) =>
     `${OPEN}${note}${list.map((p) => `${p.header}\n\n${p.body}`).join(SEPARATOR)}${CLOSE}`;
 

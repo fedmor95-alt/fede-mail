@@ -152,6 +152,59 @@ describe("categorizeNewThreads", () => {
     error.mockRestore();
   });
 
+  // Two syncs close together, or a sync and a new account, ask twice.
+  it("runs once at a time per mail account, and once more when it was asked for meanwhile", async () => {
+    let finish!: () => void;
+    vi.mocked(categorizeThreadBatch).mockImplementationOnce(
+      (threads) =>
+        new Promise((resolve) => {
+          finish = () => resolve({ categories: new Map(), sentIds: threads.map((t) => t.id) });
+        }),
+    );
+
+    const first = categorizeNewThreads("acc1");
+    await vi.waitFor(() => expect(categorizeThreadBatch).toHaveBeenCalledTimes(1));
+    const second = categorizeNewThreads("acc1");
+    const third = categorizeNewThreads("acc1");
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue([recentThread("t1"), recentThread("t2")]);
+    finish();
+    await Promise.all([first, second, third]);
+
+    const sent = vi.mocked(categorizeThreadBatch).mock.calls.map(([threads]) => threads.map((t) => t.id));
+    expect(sent).toEqual([["t1"], ["t2"]]);
+  });
+
+  it("finds the one mail the model turns down, categorizes the others and never sends it again", async () => {
+    const all = Array.from({ length: 8 }, (_, i) => recentThread(`t${i}`));
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue(all);
+    vi.mocked(categorizeThreadBatch).mockImplementation(async (threads) => {
+      if (threads.some((t) => t.id === "t5")) throw new AiError("REFUSED");
+      return { categories: new Map(threads.map((t) => [t.id, "Updates"])), sentIds: threads.map((t) => t.id) };
+    });
+
+    await categorizeNewThreads("acc1");
+
+    const filed = vi.mocked(setThreadCategoriesBatch).mock.calls.flatMap(([, categories]) => [...categories.keys()]);
+    expect(filed.sort()).toEqual(all.map((t) => t.id).filter((id) => id !== "t5"));
+    const calls = vi.mocked(categorizeThreadBatch).mock.calls.length;
+    expect(calls).toBeLessThanOrEqual(8);
+
+    await categorizeNewThreads("acc1");
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(calls);
+  });
+
+  it("gives up after a few requests when every mail is turned down", async () => {
+    vi.mocked(getRecentRuleCategorizedThreadIds).mockResolvedValue(
+      Array.from({ length: 20 }, (_, i) => recentThread(`t${i}`)),
+    );
+    vi.mocked(categorizeThreadBatch).mockRejectedValue(new AiError("BAD_RESPONSE"));
+
+    await categorizeNewThreads("acc1");
+    await categorizeNewThreads("acc1");
+
+    expect(categorizeThreadBatch).toHaveBeenCalledTimes(8);
+  });
+
   it("keeps each mail account's threads apart", async () => {
     await categorizeNewThreads("acc1");
     await categorizeNewThreads("acc2");

@@ -74,6 +74,8 @@ export async function migrateLegacyAiSettings(): Promise<void> {
 
     const migrated: LegacyKind[] = [];
     let localModel = DEFAULT_MODELS.ollama;
+    /** A key is there but could not be read this time. */
+    let unread = false;
 
     for (const kind of LEGACY_ORDER) {
       // Fixed ids make a second run (another window, a crash half way) a no-op.
@@ -88,6 +90,7 @@ export async function migrateLegacyAiSettings(): Promise<void> {
         const key = await getSecureSetting(`${kind}_api_key`);
         // Still in its encrypted form: it could not be decrypted (the key file
         // changed). No provider would accept it as a key.
+        if (key && isEncrypted(key)) unread = true;
         if (!key || isEncrypted(key)) continue;
         await createAiAccount({ id, kind, label: LABELS[kind], secret: key });
       }
@@ -111,7 +114,9 @@ export async function migrateLegacyAiSettings(): Promise<void> {
 
     await keepAutomaticReadingOff();
     await deleteSetting("copilot_api_key");
-    await setSetting(MIGRATED_FLAG, "true");
+    // The key file may only have been busy: the next start tries again (what
+    // was moved now has a fixed id and is left as it is).
+    if (!unread) await setSetting(MIGRATED_FLAG, "true");
   } catch (err) {
     console.error("Could not move the old AI settings to AI accounts:", err instanceof Error ? err.name : "error");
   }

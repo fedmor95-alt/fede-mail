@@ -184,13 +184,32 @@ describe("writingStyleService", () => {
   });
 
   describe("refreshWritingStyle", () => {
-    it("deletes the saved profile and analyses again", async () => {
+    it("analyses again and puts the new style in place of the old one", async () => {
       vi.mocked(getRecentSentMessages).mockResolvedValue(sent(5));
+      answer("Nuovo stile");
 
-      await refreshWritingStyle("acc1");
+      expect(await refreshWritingStyle("acc1")).toBe("Nuovo stile");
 
-      expect(deleteWritingStyleProfile).toHaveBeenCalledWith("acc1");
       expect(callsFor("writing_style")).toHaveLength(1);
+      expect(upsertWritingStyleProfile).toHaveBeenCalledWith("acc1", "Nuovo stile", 5);
+    });
+
+    it("keeps the style known so far when the new one cannot be worked out", async () => {
+      vi.mocked(getRecentSentMessages).mockResolvedValue(sent(5));
+      runAi.mockRejectedValue(new AiError("DAILY_LIMIT"));
+
+      await expect(refreshWritingStyle("acc1")).rejects.toMatchObject({ code: "DAILY_LIMIT" });
+
+      expect(deleteWritingStyleProfile).not.toHaveBeenCalled();
+      expect(upsertWritingStyleProfile).not.toHaveBeenCalled();
+    });
+
+    it("says so, and keeps the old style, when too little mail was sent", async () => {
+      vi.mocked(getRecentSentMessages).mockResolvedValue(sent(2));
+
+      expect(await refreshWritingStyle("acc1")).toBeNull();
+      expect(deleteWritingStyleProfile).not.toHaveBeenCalled();
+      expect(runAi).not.toHaveBeenCalled();
     });
   });
 
@@ -202,7 +221,8 @@ describe("writingStyleService", () => {
 
       expect(draft).toBe("<p>Sì, confermo.</p>");
       const [call] = callsFor("auto_draft");
-      expect(call?.task).toEqual({ feature: "auto_draft", tier: "background" });
+      // Counted with the automatic jobs, but not queued behind them: the reply box is open.
+      expect(call?.task).toEqual({ feature: "auto_draft", tier: "background", userWaiting: true });
       expect(contentFor(call!.req)).toContain("Mi confermi per giovedì?");
       expect(results.get("acc1|t1|auto_draft|reply")).toEqual({ content: "<p>Sì, confermo.</p>", fingerprint: "m1:in1" });
     });
@@ -287,7 +307,23 @@ describe("writingStyleService", () => {
   });
 
   describe("regenerateAutoDraft", () => {
-    it("forgets the saved draft and writes a new one", async () => {
+    it("is what the user pressed a button for: it uses their line, not the automatic one", async () => {
+      vi.mocked(getRecentSentMessages).mockResolvedValue(sent(5));
+      await regenerateAutoDraft("t1", "acc1", incoming, "reply");
+
+      expect(callsFor("auto_draft")[0]?.task).toEqual({ feature: "auto_draft", tier: "interactive" });
+      expect(callsFor("writing_style")).toHaveLength(0);
+    });
+
+    it("keeps the saved draft when the new one fails", async () => {
+      const first = await generateAutoDraft("t1", "acc1", incoming, "reply");
+      runAi.mockRejectedValue(new AiError("NETWORK_ERROR"));
+
+      await expect(regenerateAutoDraft("t1", "acc1", incoming, "reply")).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+      expect(results.get("acc1|t1|auto_draft|reply")?.content).toBe(first);
+    });
+
+    it("writes a new draft in place of the saved one", async () => {
       await generateAutoDraft("t1", "acc1", incoming, "reply");
       answer("<p>Seconda versione</p>");
 
