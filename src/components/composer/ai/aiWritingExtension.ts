@@ -2,6 +2,7 @@ import { Extension } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { AI_WRITING_SHORTCUT_KEYS } from "@/constants/shortcuts";
 
 /**
  * The editor's side of writing with AI: where in the document the text being
@@ -26,7 +27,8 @@ export const aiWritingKey = new PluginKey<AiRangeState | null>("aiWriting");
 
 /** The key Ctrl/Cmd is held with to open the AI row from inside the editor. */
 export const AI_WRITING_SHORTCUT = "Mod-h";
-export const AI_WRITING_SHORTCUT_LABEL = "Ctrl+H";
+/** The same keys as the shortcuts help and the buttons show them. */
+export const AI_WRITING_SHORTCUT_LABEL = AI_WRITING_SHORTCUT_KEYS;
 
 /** Marks a transaction as the AI engine's own, saying where the AI text is after it. */
 export function setAiRange(tr: Transaction, range: AiRangeState | null): Transaction {

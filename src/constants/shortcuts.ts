@@ -19,6 +19,20 @@ export const ALT_SUFFIX = ".alt";
 /** Default binding of the assistant panel (shown next to its button too). */
 export const ASSISTANT_SHORTCUT = "Ctrl+Shift+Y";
 
+/** Opens "Scrivi con l'AI" from inside an editor (bound there: see aiWritingExtension). */
+export const AI_WRITING_SHORTCUT_KEYS = "Ctrl+H";
+
+/**
+ * Keys that work while writing, in the composer and in the reply box under
+ * a conversation. The editor handles them, not useKeyboardShortcuts, and
+ * they cannot be changed in the settings: the help lists them after the
+ * others. No shortcut of SHORTCUTS may use the same keys.
+ */
+export const EDITOR_SHORTCUTS: ShortcutCategory = {
+  category: "Mentre scrivi",
+  items: [{ id: "editor.aiWriting", keys: AI_WRITING_SHORTCUT_KEYS, desc: "Scrivi con l'AI" }],
+};
+
 export const SHORTCUTS: ShortcutCategory[] = [
   { category: "Navigazione", items: [
     { id: "nav.next", keys: "ArrowDown", alt: "j", desc: "Conversazione successiva" },
