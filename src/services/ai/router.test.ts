@@ -114,6 +114,7 @@ describe("router", () => {
       expect(result.text).toBe("answer from a");
       expect(result.servedBy).toEqual({ accountId: "a", label: "A", kind: "claude", model: "a-model" });
       expect(result.attempts).toEqual([]);
+      expect(result.fellBack).toBe(false);
       expect(b).not.toHaveBeenCalled();
       expect(a.mock.calls[0]?.[0]).toMatchObject({ system: "sys", messages: hello.messages });
       expect(useAiStatusStore.getState().last).toMatchObject({ feature: "test", fellBack: false });
@@ -169,6 +170,7 @@ describe("router", () => {
       expect(result.text).toBe("answer from b");
       expect(result.servedBy.accountId).toBe("b");
       expect(result.attempts).toEqual([{ accountId: "a", model: "a-model", error: code }]);
+      expect(result.fellBack).toBe(true);
     });
 
     it("classifies a raw provider error before moving on", async () => {
@@ -447,6 +449,8 @@ describe("router", () => {
       expect(a).toHaveBeenCalledTimes(1);
       expect(second.servedBy.accountId).toBe("b");
       expect(second.attempts).toEqual([]);
+      // Nothing failed this time, but the first step still did not answer.
+      expect(second.fellBack).toBe(true);
       expect((await getLineStatus())[0]?.cooldown?.code).toBe("AUTH_ERROR");
     });
 

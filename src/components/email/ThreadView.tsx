@@ -17,8 +17,9 @@ import { isNoReplyAddress } from "@/utils/noReply";
 import { ThreadSummary } from "./ThreadSummary";
 import { ThreadSubjectText } from "./ThreadSubjectText";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
-import { ContactSidebar } from "./ContactSidebar";
-import { TaskSidebar } from "@/components/tasks/TaskSidebar";
+import { ThreadSidePanels, shownSidePanels } from "./ThreadSidePanels";
+import { replyWithDraft } from "@/components/assistant/replyHandoff";
+import { useAiFeature } from "@/hooks/useAiFeature";
 import { AiTaskExtractDialog } from "@/components/tasks/AiTaskExtractDialog";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { MessageSkeleton } from "@/components/ui/Skeleton";
@@ -29,6 +30,12 @@ const InlineReply = lazy(() => import("./InlineReply").then((m) => ({ default: m
 
 interface ThreadViewProps {
   thread: Thread;
+  /**
+   * Whether the assistant can be offered, when the caller already knows: this
+   * view is rebuilt for every conversation, and finding it out again each
+   * time would show the conversation first without the assistant.
+   */
+  assistantUsable?: boolean;
 }
 
 async function handlePopOut(thread: Thread) {
@@ -72,13 +79,16 @@ function prefetchNeighbours(threadId: string) {
   }
 }
 
-export function ThreadView({ thread }: ThreadViewProps) {
+export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: ThreadViewProps) {
   const storeAccountId = useAccountStore((s) => s.activeAccountId);
   // Everything in the reader acts on the account that owns the thread.
   const activeAccountId = thread.accountId || storeAccountId;
   const contactSidebarVisible = useUIStore((s) => s.contactSidebarVisible);
-  const toggleContactSidebar = useUIStore((s) => s.toggleContactSidebar);
   const taskSidebarVisible = useUIStore((s) => s.taskSidebarVisible);
+  const assistantPanelVisible = useUIStore((s) => s.assistantPanelVisible);
+  const toggleSidePanel = useUIStore((s) => s.toggleSidePanel);
+  const assistantFoundUsable = useAiFeature("assistant_panel");
+  const assistantUsable = assistantKnownUsable ?? assistantFoundUsable;
   const [showTaskExtract, setShowTaskExtract] = useState(false);
   const [messages, setMessages] = useState<DbMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -215,6 +225,13 @@ export function ThreadView({ thread }: ThreadViewProps) {
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);
+
+  // A draft written by the assistant: the reply opens with it, to be read
+  // and changed before anything is sent.
+  const handleUseAssistantDraft = useCallback((draft: string) => {
+    if (!lastMessage) return "Non c'è un messaggio a cui rispondere.";
+    return replyWithDraft(lastMessage, draft, buildQuote(lastMessage));
+  }, [lastMessage]);
 
   const handlePrint = useCallback(() => {
     if (messages.length === 0) return;
@@ -414,6 +431,14 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const primarySender = lastMessage?.from_address ?? null;
   const primarySenderName = lastMessage?.from_name ?? null;
 
+  // The panels of the right slot: one in front, the others behind its tabs.
+  const sidePanels = activeAccountId
+    ? shownSidePanels(
+        { assistant: assistantPanelVisible, contact: contactSidebarVisible, tasks: taskSidebarVisible },
+        { assistant: assistantUsable, contact: !!primarySender },
+      )
+    : [];
+
   return (
     <div className="flex h-full @container relative">
       <div className="flex flex-col flex-1 min-w-0">
@@ -425,14 +450,16 @@ export function ThreadView({ thread }: ThreadViewProps) {
           defaultReplyMode={defaultReplyMode}
           contactSidebarVisible={contactSidebarVisible}
           taskSidebarVisible={taskSidebarVisible}
+          assistantPanelVisible={assistantPanelVisible}
           onReply={handleReply}
           onReplyAll={handleReplyAll}
           onForward={handleForward}
           onPrint={handlePrint}
           onExport={handleExport}
           onPopOut={() => handlePopOut(thread)}
-          onToggleContactSidebar={toggleContactSidebar}
-          onToggleTaskSidebar={() => useUIStore.getState().toggleTaskSidebar()}
+          onToggleContactSidebar={() => toggleSidePanel("contact", sidePanels)}
+          onToggleTaskSidebar={() => toggleSidePanel("tasks", sidePanels)}
+          onToggleAssistantPanel={assistantUsable ? () => toggleSidePanel("assistant", sidePanels) : undefined}
         />
 
         {/* Thread subject */}
@@ -507,28 +534,16 @@ export function ThreadView({ thread }: ThreadViewProps) {
         </div>
       </div>
 
-      {/* Contact sidebar — overlay at narrow widths, inline at wide */}
-      {contactSidebarVisible && primarySender && activeAccountId && (
-        <>
-          {/* Backdrop for overlay mode (narrow widths) */}
-          <div
-            className="absolute inset-0 z-10 bg-black/20 @[640px]:hidden"
-            onClick={toggleContactSidebar}
-          />
-          <div className="absolute right-0 top-0 bottom-0 z-20 shadow-xl @[640px]:relative @[640px]:z-auto @[640px]:shadow-none">
-            <ContactSidebar
-              email={primarySender}
-              name={primarySenderName}
-              accountId={activeAccountId}
-              onClose={toggleContactSidebar}
-            />
-          </div>
-        </>
-      )}
-
-      {/* Task sidebar */}
-      {taskSidebarVisible && activeAccountId && (
-        <TaskSidebar accountId={activeAccountId} threadId={thread.id} />
+      {/* Right slot (assistant, contact, tasks) — overlay at narrow widths, inline at wide */}
+      {activeAccountId && (
+        <ThreadSidePanels
+          shown={sidePanels}
+          accountId={activeAccountId}
+          threadId={thread.id}
+          messages={messages}
+          contact={primarySender ? { email: primarySender, name: primarySenderName } : null}
+          onUseDraft={handleUseAssistantDraft}
+        />
       )}
 
       {/* Raw message source modal */}

@@ -33,6 +33,11 @@ export interface AiRunResult {
   servedBy: AiServedBy;
   /** The steps that failed before the one that answered. */
   attempts: AiAttempt[];
+  /**
+   * True when the first step of the line did not answer: it failed, or it
+   * was left alone because it is in cool-down (which leaves no attempt).
+   */
+  fellBack: boolean;
 }
 
 export interface AiLineStepStatus {
@@ -302,7 +307,7 @@ async function runLine<T>(
   req: AiRunRequest,
   steps: ResolvedLineStep[],
   parse: (text: string) => T,
-): Promise<{ value: T; servedBy: AiServedBy; attempts: AiAttempt[] }> {
+): Promise<{ value: T; servedBy: AiServedBy; attempts: AiAttempt[]; fellBack: boolean }> {
   const first = steps[0];
   if (!first) throw new AiError("NOT_CONFIGURED");
 
@@ -337,14 +342,15 @@ async function runLine<T>(
           kind: step.account.kind,
           model: step.model,
         };
+        const fellBack = step !== first;
         useAiStatusStore.getState().report({
           feature: task.feature,
           tier: task.tier,
           servedBy,
-          fellBack: step !== first,
+          fellBack,
           firstLabel: first.account.label,
         });
-        return { value, servedBy, attempts };
+        return { value, servedBy, attempts, fellBack };
       } catch (err) {
         if (!(err instanceof AiError)) throw err;
         if (err.code === "ABORTED") throw err;
@@ -371,7 +377,7 @@ async function run<T>(
   task: AiTask,
   req: AiRunRequest,
   parse: (text: string) => T,
-): Promise<{ value: T; servedBy: AiServedBy; attempts: AiAttempt[] }> {
+): Promise<{ value: T; servedBy: AiServedBy; attempts: AiAttempt[]; fellBack: boolean }> {
   throwIfAborted(req.signal);
   if (!(await isMasterSwitchOn())) {
     throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
@@ -408,11 +414,11 @@ async function run<T>(
  * when none does.
  */
 export async function runAi(task: AiTask, req: AiRunRequest): Promise<AiRunResult> {
-  const { value, servedBy, attempts } = await run(task, req, (text) => {
+  const { value, servedBy, attempts, fellBack } = await run(task, req, (text) => {
     if (!text.trim()) throw new AiError("BAD_RESPONSE");
     return text;
   });
-  return { text: value, servedBy, attempts };
+  return { text: value, servedBy, attempts, fellBack };
 }
 
 /**

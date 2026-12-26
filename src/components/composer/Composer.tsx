@@ -211,6 +211,14 @@ export function Composer() {
     return () => { cancelled = true; };
   }, [isOpen, activeAccountId]);
 
+  // The editor outlives the window (it is created once): every opening
+  // loads the body it was given, instead of showing the previous one.
+  useEffect(() => {
+    if (!isOpen || !editor) return;
+    const html = useComposerStore.getState().bodyHtml;
+    if (editor.getHTML() !== html) editor.commands.setContent(html, { emitUpdate: false });
+  }, [isOpen, editor]);
+
   // Start/stop draft auto-save
   useEffect(() => {
     if (!isOpen || !activeAccountId) return;

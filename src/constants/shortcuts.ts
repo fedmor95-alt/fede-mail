@@ -16,6 +16,9 @@ export interface ShortcutCategory {
 /** Suffix of the key-map entry that holds an item's alternate binding. */
 export const ALT_SUFFIX = ".alt";
 
+/** Default binding of the assistant panel (shown next to its button too). */
+export const ASSISTANT_SHORTCUT = "Ctrl+Shift+Y";
+
 export const SHORTCUTS: ShortcutCategory[] = [
   { category: "Navigazione", items: [
     { id: "nav.next", keys: "ArrowDown", alt: "j", desc: "Conversazione successiva" },
@@ -63,6 +66,7 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "app.fontReset", keys: "Ctrl+Shift+0", desc: "Testo a dimensione normale" },
     { id: "app.send", keys: "Ctrl+Enter", desc: "Invia email" },
     { id: "app.askInbox", keys: "i", desc: "Chiedi all'AI sulla tua posta" },
+    { id: "app.toggleAssistant", keys: ASSISTANT_SHORTCUT, desc: "Mostra/nascondi l'assistente" },
     { id: "app.help", keys: "?", alt: "F1", desc: "Mostra scorciatoie da tastiera" },
     { id: "app.syncFolder", keys: "F5", desc: "Sincronizza cartella corrente" },
   ]},

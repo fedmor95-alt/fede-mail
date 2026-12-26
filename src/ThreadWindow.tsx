@@ -63,6 +63,11 @@ export default function ThreadWindow() {
           useUIStore.getState().setAvatarSize(savedAvatarSize);
         }
 
+        // Restore assistant panel visibility (the same setting as the main window)
+        if ((await getSetting("assistant_panel_visible")) === "true") {
+          useUIStore.getState().setAssistantPanelVisible(true);
+        }
+
         // Load accounts into store
         const dbAccounts = await getAllAccounts();
         const mapped = dbAccounts.map((a) => ({

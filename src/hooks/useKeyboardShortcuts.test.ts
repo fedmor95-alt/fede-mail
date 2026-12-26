@@ -287,3 +287,55 @@ describe("useKeyboardShortcuts", () => {
     });
   });
 });
+
+describe("the assistant's shortcut", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    platform.mac = false;
+  });
+
+  function listen() {
+    const listener = vi.fn();
+    window.addEventListener("velo-toggle-assistant", listener);
+    return { listener, stop: () => window.removeEventListener("velo-toggle-assistant", listener) };
+  }
+
+  it("asks for the assistant with Ctrl+Shift+Y", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const { listener, stop } = listen();
+    const event = new KeyboardEvent("keydown", { key: "Y", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    stop();
+  });
+
+  it("works while typing too, so the panel can be closed from its own input", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const { listener, stop } = listen();
+    const textarea = document.createElement("textarea");
+    document.body.appendChild(textarea);
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Y", ctrlKey: true, shiftKey: true, bubbles: true }));
+    expect(listener).toHaveBeenCalledTimes(1);
+    textarea.remove();
+    stop();
+  });
+
+  it("is not triggered by the letter alone, or without Shift", () => {
+    renderHook(() => useKeyboardShortcuts());
+    const { listener, stop } = listen();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "y", bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "y", ctrlKey: true, bubbles: true }));
+    expect(listener).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("is ⇧⌘Y on macOS", () => {
+    platform.mac = true;
+    renderHook(() => useKeyboardShortcuts());
+    const { listener, stop } = listen();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Y", metaKey: true, shiftKey: true, bubbles: true }));
+    expect(listener).toHaveBeenCalledTimes(1);
+    stop();
+  });
+});

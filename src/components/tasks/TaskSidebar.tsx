@@ -24,7 +24,7 @@ interface TaskSidebarProps {
 export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
   const threadTasks = useTaskStore((s) => s.threadTasks);
   const setThreadTasks = useTaskStore((s) => s.setThreadTasks);
-  const toggleTaskSidebar = useUIStore((s) => s.toggleTaskSidebar);
+  const closeSidePanel = useUIStore((s) => s.closeSidePanel);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,7 +96,7 @@ export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
   }, [threadTasks]);
 
   return (
-    <div className="w-72 border-l border-border-primary bg-bg-primary flex flex-col shrink-0">
+    <div className="w-full border-l border-border-primary bg-bg-primary flex flex-col shrink-0">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border-secondary">
         <h3 className="text-sm font-semibold text-text-primary">Attività</h3>
@@ -109,7 +109,7 @@ export function TaskSidebar({ accountId, threadId }: TaskSidebarProps) {
             <ExternalLink size={13} />
           </button>
           <button
-            onClick={toggleTaskSidebar}
+            onClick={() => closeSidePanel("tasks")}
             className="p-1 text-text-tertiary hover:text-text-primary transition-colors"
           >
             <X size={14} />

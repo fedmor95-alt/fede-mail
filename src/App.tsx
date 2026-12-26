@@ -32,6 +32,7 @@ import { useAccountStore } from "./stores/accountStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
 import { migrateLegacyAiSettings } from "./services/ai/legacyMigration";
+import { ASSISTANT_TOGGLE_EVENT, toggleAssistantIfUsable } from "./components/assistant/toggleAssistant";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
 import {
@@ -178,6 +179,9 @@ export default function App() {
     const togglePalette = () => setShowCommandPalette((p) => !p);
     const toggleHelp = () => setShowShortcutsHelp((p) => !p);
     const toggleAskInbox = () => setShowAskInbox((p) => !p);
+    const toggleAssistant = () => {
+      void toggleAssistantIfUsable();
+    };
     const handleMoveToFolder = (e: Event) => {
       const detail = (e as CustomEvent<{ threadIds: string[] }>).detail;
       setMoveToFolderState({ open: true, threadIds: detail.threadIds });
@@ -185,11 +189,13 @@ export default function App() {
     window.addEventListener("velo-toggle-command-palette", togglePalette);
     window.addEventListener("velo-toggle-shortcuts-help", toggleHelp);
     window.addEventListener("velo-toggle-ask-inbox", toggleAskInbox);
+    window.addEventListener(ASSISTANT_TOGGLE_EVENT, toggleAssistant);
     window.addEventListener("velo-move-to-folder", handleMoveToFolder);
     return () => {
       window.removeEventListener("velo-toggle-command-palette", togglePalette);
       window.removeEventListener("velo-toggle-shortcuts-help", toggleHelp);
       window.removeEventListener("velo-toggle-ask-inbox", toggleAskInbox);
+      window.removeEventListener(ASSISTANT_TOGGLE_EVENT, toggleAssistant);
       window.removeEventListener("velo-move-to-folder", handleMoveToFolder);
     };
   }, []);
@@ -350,6 +356,15 @@ export default function App() {
         if (savedTaskSidebar === "true") {
           ui.setTaskSidebarVisible(true);
         }
+
+        // Restore assistant panel visibility
+        const savedAssistantPanel = await getSetting("assistant_panel_visible");
+        if (savedAssistantPanel === "true") {
+          ui.setAssistantPanelVisible(true);
+        }
+
+        // Restore which side panel was in front
+        ui.restoreSidePanelFront(await getSetting("side_panel_front"));
 
         // Restore sidebar nav config
         const savedNavConfig = await getSetting("sidebar_nav_config");
