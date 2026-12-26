@@ -30,7 +30,8 @@ export function asOneMessage(messages: AiMessage[]): string {
   if (messages.length === 1) return messages[0]!.content;
   return [
     "This is the conversation so far, as a JSON list of turns, oldest first.",
-    "Answer the last user turn. Write only your answer, as plain text and not as JSON unless you were asked for JSON.",
+    "Write the assistant's next turn: speak directly to the user, in the language of their last turn unless your instructions name another.",
+    "Do not mention this list or comment on the request. Plain text, not JSON, unless you were asked for JSON.",
     "",
     JSON.stringify(messages.map(({ role, content }) => ({ role, content }))),
   ].join("\n");

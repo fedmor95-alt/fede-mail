@@ -31,7 +31,7 @@ Velo follows a **three-layer architecture** with clear separation of concerns.
 | **Backend** | Rust |
 | **Database** | SQLite (via tauri-plugin-sql) |
 | **Search** | FTS5 with trigram tokenizer |
-| **AI** | AI accounts chosen by the user: Anthropic Claude, OpenAI, Google Gemini (API key), Ollama and OpenAI-compatible local servers, ChatGPT plan (sign-in). Requests go down a fallback line of account + model |
+| **AI** | AI accounts chosen by the user: Anthropic Claude, OpenAI, Google Gemini (API key), Ollama and OpenAI-compatible local servers, ChatGPT plan (sign-in), Claude plan (through the installed Claude Code). Requests go down a fallback line of account + model |
 | **Icons** | Lucide React |
 | **Drag & Drop** | @dnd-kit |
 | **Testing** | Vitest + Testing Library |
@@ -135,6 +135,7 @@ The Rust layer (`src-tauri/src/`) handles system integration and performance-cri
 
 - **System tray** -- Show/hide, check mail, quit menu
 - **OAuth server** -- Localhost PKCE server on port 17248; a loopback listener and form posts for the ChatGPT sign-in of the AI accounts
+- **Claude Code** (`claude_code.rs`) -- Runs the user's installed Claude Code, unmodified and with no tools, for AI accounts on the Claude plan
 - **IMAP client** (`imap/`) -- Full IMAP protocol via `async-imap` + `mail-parser`. Supports TLS/STARTTLS/plain, XOAuth2 auth. Operations: FETCH, STORE, MOVE, DELETE, APPEND, LIST, STATUS
 - **SMTP client** (`smtp/`) -- Email sending via `lettre`. Supports TLS/STARTTLS/plain. Parses RFC 2822 envelopes
 - **Splash screen** -- Shown during initialization, closed when ready
