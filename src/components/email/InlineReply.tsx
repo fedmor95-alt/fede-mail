@@ -458,9 +458,9 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   return (
     <div ref={containerRef} className="mx-4 my-3 border border-border-primary rounded-lg overflow-hidden bg-bg-primary">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 bg-bg-secondary border-b border-border-secondary">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-bg-secondary border-b border-border-secondary">
+        <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0">
+          <div className="flex items-center gap-1 flex-wrap">
             {(["reply", "replyAll", "forward"] as const).map((m) => (
               <button
                 key={m}
@@ -476,14 +476,14 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
             ))}
           </div>
           {to.length > 0 && (
-            <span className="text-[0.6875rem] text-text-tertiary truncate max-w-[200px]">
+            <span className="text-[0.6875rem] text-text-tertiary truncate min-w-0 max-w-[200px]">
               a {to.join(", ")}
             </span>
           )}
         </div>
         <button
           onClick={() => setMode(null)}
-          className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
+          className="shrink-0 text-xs text-text-tertiary hover:text-text-primary transition-colors"
         >
           Annulla
         </button>
@@ -507,8 +507,9 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       </div>
 
       {/* Footer */}
-      <div className="flex items-center justify-between px-3 py-2 border-t border-border-secondary bg-bg-secondary">
-        <div className="flex items-center gap-1">
+      {/* It wraps: with a side panel open the pane is narrow, and "Invia" must stay in sight. */}
+      <div className="flex items-center justify-between flex-wrap gap-x-2 gap-y-1.5 px-3 py-2 border-t border-border-secondary bg-bg-secondary">
+        <div className="flex items-center gap-1 flex-wrap min-w-0">
           <button
             onClick={handleExpandToComposer}
             title="Espandi nel compositore completo"
@@ -557,7 +558,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         <button
           onClick={handleSend}
           disabled={sending || ai.busy || (to.length === 0 && mode !== "forward")}
-          className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="ml-auto shrink-0 flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Send size={12} />
           {modeLabel}

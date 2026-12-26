@@ -210,7 +210,8 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   return (
     <>
-      <div className="flex items-center gap-1 px-3 py-3 border-b border-border-secondary bg-bg-secondary">
+      {/* It wraps: beside an open side panel the pane is too narrow for one row, and no button may end up under the panel. */}
+      <div className="flex items-center flex-wrap gap-x-1 gap-y-1.5 px-3 py-3 border-b border-border-secondary bg-bg-secondary">
         {/* Reply / Forward group */}
         {hasLastMessage && (
           <>

@@ -136,7 +136,8 @@ export function AiPromptInput({ placeholder, submitLabel, allowEmpty, autoFocus,
 
   return (
     <form
-      className="flex items-center gap-1.5 flex-1 min-w-0"
+      // As wide as the field and its button at least: in a narrow row it goes to a new line instead of sliding under what follows.
+      className="flex items-center gap-1.5 flex-1 min-w-[15rem]"
       onSubmit={(event) => {
         event.preventDefault();
         submit();

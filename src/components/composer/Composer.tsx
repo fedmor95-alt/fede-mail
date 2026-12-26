@@ -583,6 +583,8 @@ export function Composer() {
             <button
               onClick={closeComposer}
               className="text-text-tertiary hover:text-text-primary text-lg leading-none p-1"
+              title="Chiudi il messaggio"
+              aria-label="Chiudi il messaggio"
             >
               ×
             </button>
