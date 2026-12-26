@@ -7,8 +7,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
  * calls, the database and the mail provider are replaced.
  */
 
-const { writing, loadThreadMessagesForAi, createDraft, updateDraft, getTemplatesForAccount, interpolateVariables } =
+const { writing, loadThreadMessagesForAi, createDraft, updateDraft, getTemplatesForAccount, interpolateVariables, feature } =
   vi.hoisted(() => ({
+    feature: { usable: true },
     writing: {
       rewriteText: vi.fn(),
       draftMessage: vi.fn(),
@@ -23,7 +24,7 @@ const { writing, loadThreadMessagesForAi, createDraft, updateDraft, getTemplates
     interpolateVariables: vi.fn(),
   }));
 
-vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => true }));
+vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => feature.usable }));
 vi.mock("@/services/ai/inlineWriting", () => writing);
 vi.mock("@/services/ai/context", async (original) => ({
   ...(await original<typeof import("@/services/ai/context")>()),
@@ -61,7 +62,7 @@ import { createMockDbMessage } from "@/test/mocks";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { Composer } from "./Composer";
-import { replyQuote, selectText } from "./ai/testEditor";
+import { positionOf, replyQuote, selectText } from "./ai/testEditor";
 
 const work = { id: "acc-work", email: "me@work.example", displayName: "Lavoro", avatarUrl: null, isActive: true };
 
@@ -129,6 +130,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  feature.usable = true;
   calls = [];
   writing.rewriteText.mockImplementation(byHand);
   writing.draftMessage.mockImplementation(byHand);
@@ -195,11 +197,281 @@ describe("Composer: the body it opens with", () => {
     await openWith({ bodyHtml: "<p>primo corpo</p>" });
     expect(screen.queryByRole("button", { name: /Aiutami a scrivere/ })).toBeNull();
 
-    act(() => useComposerStore.getState().openComposer());
+    act(() => useComposerStore.getState().closeComposer());
+    await waitFor(() => expect(document.querySelector(".ProseMirror")).toBeNull());
+    await openWith(undefined);
 
     expect(body()).toBe("<p></p>");
     // The hint follows the new, empty document.
     expect(await screen.findByRole("button", { name: /Aiutami a scrivere/ })).toBeInTheDocument();
+  });
+
+  // "Scrivi" pressed again, the keyboard shortcut, the system-wide one: they
+  // all ask for a blank message, and used to throw away the one on screen.
+  it("keeps the message being written, and its undo, when a blank one is asked for over it", async () => {
+    render(<Composer />);
+    await openWith({ bodyHtml: "<p>primo corpo</p>", subject: "Oggetto mio", to: ["mario@example.com"] });
+    act(() => {
+      composerEditor().commands.insertContentAt(1, "scritto a mano ");
+    });
+    const opened = useComposerStore.getState().openCount;
+
+    act(() => useComposerStore.getState().openComposer());
+
+    expect(body()).toBe("<p>scritto a mano primo corpo</p>");
+    expect(useComposerStore.getState()).toMatchObject({
+      isOpen: true,
+      openCount: opened,
+      subject: "Oggetto mio",
+      to: ["mario@example.com"],
+      bodyHtml: "<p>scritto a mano primo corpo</p>",
+    });
+    act(() => {
+      composerEditor().commands.undo();
+    });
+    expect(body()).toBe("<p>primo corpo</p>");
+  });
+
+  it("saves what was being written as a draft when another message takes its place", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<Composer />);
+    await openWith({ bodyHtml: "<p>primo corpo</p>", subject: "Primo" });
+    act(() => {
+      composerEditor().commands.insertContentAt(1, "scritto a mano ");
+    });
+    expect(createDraft).not.toHaveBeenCalled();
+
+    // A reply opened from a notification, a draft handed over by the assistant.
+    await act(async () => {
+      useComposerStore.getState().openComposer({ bodyHtml: "<p>secondo corpo</p>", subject: "Secondo" });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    // Saved at once, not three seconds later: the text is no longer on screen.
+    expect(createDraft).toHaveBeenCalledTimes(1);
+    const saved = atob(String(createDraft.mock.calls[0]![1]).replace(/-/g, "+").replace(/_/g, "/"));
+    expect(saved).toContain("Subject: Primo");
+    expect(saved).toContain("scritto a mano primo corpo");
+    expect(body()).toBe("<p>secondo corpo</p>");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    // The draft is the first message's: the second one does not take its id, and
+    // is not saved for having been opened.
+    expect(useComposerStore.getState().draftId).toBeNull();
+    expect(createDraft).toHaveBeenCalledTimes(1);
+    expect(updateDraft).not.toHaveBeenCalled();
+  });
+
+  it("does not save an untouched message that another one takes the place of", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<Composer />);
+    await openWith({ bodyHtml: "<p>primo corpo</p>", subject: "Primo" });
+
+    await act(async () => {
+      useComposerStore.getState().openComposer({ bodyHtml: "<p>secondo corpo</p>", subject: "Secondo" });
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(createDraft).not.toHaveBeenCalled();
+  });
+});
+
+describe("Composer: the message being answered", () => {
+  it("keeps the quoted message as a block of its own, and does not count opening it as a change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<Composer />);
+    await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Riunione", bodyHtml: replyQuote() });
+
+    const { doc } = composerEditor().state;
+    expect(doc.child(1).type.name).toBe("quotedMessage");
+    // The empty line under it is there from the start.
+    expect(doc.lastChild?.type.name).toBe("paragraph");
+
+    act(() => {
+      composerEditor().commands.focus("end");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    // Opened and clicked in, nothing typed: the store has the body it was given and no draft was saved.
+    expect(useComposerStore.getState().bodyHtml).toBe(replyQuote());
+    expect(createDraft).not.toHaveBeenCalled();
+  });
+
+  it("sends the quoted message with the line on its left, as the app builds it", async () => {
+    render(<Composer />);
+    await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Riunione", bodyHtml: replyQuote() });
+
+    act(() => {
+      composerEditor().commands.insertContentAt(1, "Va bene lunedì.");
+    });
+
+    const html = useComposerStore.getState().bodyHtml;
+    expect(html.startsWith("<p>Va bene lunedì.")).toBe(true);
+    expect(html).toMatch(/<div data-quoted-message="" style="[^"]*border-left:\s*2px solid/);
+    expect(html).toContain("Ciao, ci vediamo lunedì?");
+  });
+
+  it("leaves the quoted message alone when the user has typed on its first line", async () => {
+    render(<Composer />);
+    await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Riunione", bodyHtml: `<p>ciao mario va bene</p>${replyQuote()}` });
+    act(() => {
+      const editor = composerEditor();
+      editor.commands.insertContentAt(positionOf(editor, "Il 1/2/2026"), "come dicevi ");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Correggi" }));
+    await waitFor(() => expect(writing.rewriteText).toHaveBeenCalledTimes(1));
+
+    // Only the user's own line goes to the model, and only that line changes.
+    expect(calls[0]!.args[0]).toBe("ciao mario va bene");
+    await finish(calls[0]!, "Ciao Mario, va bene.");
+    expect(body().startsWith("<p>Ciao Mario, va bene.</p>")).toBe(true);
+    expect(body()).toContain("come dicevi Il 1/2/2026");
+    expect(body()).toContain("Ciao, ci vediamo lunedì?");
+  });
+});
+
+describe("Composer: the conversation a draft is written from", () => {
+  const first = [createMockDbMessage({ id: "m1", from_address: "mario@example.com", body_text: "Ci vediamo lunedì?" })];
+  const second = [
+    ...first,
+    createMockDbMessage({ id: "m2", from_address: "mario@example.com", body_text: "Anzi no: martedì." }),
+  ];
+  const reply = {
+    mode: "reply" as const,
+    threadId: "t-1",
+    threadAccountId: "acc-work",
+    subject: "Re: Riunione",
+    to: ["mario@example.com"],
+    bodyHtml: replyQuote(),
+  };
+
+  async function draftReply() {
+    fireEvent.click(await screen.findByRole("button", { name: /Aiutami a scrivere/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi la risposta" }));
+  }
+
+  // The engine lives as long as the app: the second reply to the same
+  // conversation used to be written from the messages read for the first.
+  it("is read again when the same conversation is answered a second time", async () => {
+    loadThreadMessagesForAi.mockResolvedValueOnce(first).mockResolvedValue(second);
+    render(<Composer />);
+    await openWith(reply);
+    await draftReply();
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+    expect(calls[0]!.args[0]).toMatchObject({ kind: "reply", thread: first });
+    await finish(calls[0]!, "Va bene lunedì.");
+
+    act(() => useComposerStore.getState().closeComposer());
+    await waitFor(() => expect(document.querySelector(".ProseMirror")).toBeNull());
+    // Meanwhile another message has arrived in the conversation.
+    await openWith(reply);
+    await draftReply();
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(2));
+
+    expect(calls[1]!.args[0]).toMatchObject({ kind: "reply", thread: second });
+  });
+
+  it("is read again at the second draft asked in the same composer", async () => {
+    loadThreadMessagesForAi.mockResolvedValueOnce(first).mockResolvedValue(second);
+    render(<Composer />);
+    await openWith(reply);
+    await draftReply();
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+    await finish(calls[0]!, "Va bene lunedì.");
+    fireEvent.click(barButton("Annulla"));
+
+    await draftReply();
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(2));
+    expect(calls[1]!.args[0]).toMatchObject({ kind: "reply", thread: second });
+  });
+
+  // The drafts folder opens every draft as a new message, in its conversation.
+  it("is the conversation before the draft, for a reply taken up again from the drafts folder", async () => {
+    const ownDraft = createMockDbMessage({ id: "m3", from_address: "me@work.example", body_text: "" });
+    loadThreadMessagesForAi.mockResolvedValue([...second, ownDraft]);
+    render(<Composer />);
+    await openWith({
+      mode: "new",
+      threadId: "t-1",
+      threadAccountId: "acc-work",
+      subject: "Re: Riunione",
+      to: ["mario@example.com"],
+      bodyHtml: "",
+      draftId: "d-9",
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /Aiutami a scrivere/ }));
+    // It is a reply: it can be written from the conversation alone.
+    fireEvent.click(await screen.findByRole("button", { name: "Scrivi la risposta" }));
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+
+    expect(loadThreadMessagesForAi).toHaveBeenCalledWith("acc-work", "t-1");
+    expect(calls[0]!.args[0]).toMatchObject({ kind: "reply", instructions: "", thread: second });
+  });
+
+  it("is none for a draft that starts a conversation: it is written as the new message it is", async () => {
+    const ownDraft = createMockDbMessage({ id: "m1", from_address: "me@work.example", body_text: "" });
+    loadThreadMessagesForAi.mockResolvedValue([ownDraft]);
+    render(<Composer />);
+    await openWith({ mode: "new", threadId: "t-2", threadAccountId: "acc-work", subject: "Cena", bodyHtml: "", draftId: "d-3" });
+    await waitFor(() => expect(loadThreadMessagesForAi).toHaveBeenCalled());
+
+    fireEvent.click(await screen.findByRole("button", { name: /Aiutami a scrivere/ }));
+    // Notes are needed: there is no conversation to answer.
+    expect(screen.getByRole("button", { name: "Scrivi" })).toBeDisabled();
+    const input = screen.getByPlaceholderText("Cosa vuoi dire?");
+    fireEvent.change(input, { target: { value: "invito a cena sabato" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+
+    expect(calls[0]!.args[0]).toMatchObject({ kind: "new", thread: [] });
+  });
+});
+
+describe("Composer: with writing with AI switched off", () => {
+  it("shows nothing of it, and the editor works as it always did", async () => {
+    feature.usable = false;
+    render(<Composer />);
+    act(() => {
+      useComposerStore.getState().openComposer({
+        mode: "reply",
+        threadId: "t-1",
+        subject: "Re: Riunione",
+        to: ["mario@example.com"],
+        bodyHtml: replyQuote(),
+      });
+    });
+    await waitFor(() => expect(document.querySelector(".ProseMirror")).not.toBeNull());
+    await act(async () => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+
+    expect(screen.queryByRole("button", { name: "Scrivi con l'AI" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Aiutami a scrivere/ })).toBeNull();
+    expect(screen.queryByTestId("ai-writing-row")).toBeNull();
+    expect(screen.queryByTestId("ai-selection-bar")).toBeNull();
+
+    act(() => {
+      const editor = composerEditor();
+      editor.commands.insertContentAt(1, "Va bene lunedì, a presto.");
+      editor.storage.aiWriting.onShortcut?.();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+
+    expect(screen.queryByTestId("ai-writing-row")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Traduci la risposta/ })).toBeNull();
+    // Nothing was read or asked on the AI's account.
+    expect(loadThreadMessagesForAi).not.toHaveBeenCalled();
+    expect(writing.rewriteText).not.toHaveBeenCalled();
+    expect(writing.draftMessage).not.toHaveBeenCalled();
+    // The message itself is written and kept as ever.
+    expect(useComposerStore.getState().bodyHtml.startsWith("<p>Va bene lunedì, a presto.")).toBe(true);
+    expect(screen.getByRole("button", { name: "Invia" })).toBeEnabled();
   });
 });
 
@@ -409,6 +681,51 @@ describe("Composer: while a model is writing", () => {
     expect(screen.getByRole("button", { name: "Invia" })).toBeEnabled();
   });
 
+  /** A reply with a line of the user's above the quoted message and one below it; the one above is being rewritten. */
+  async function rewriteAboveTheQuote() {
+    const opened = `<p>ciao mario ti scrivo per il preventivo</p>${replyQuote()}<p>a presto</p>`;
+    render(<Composer />);
+    await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Preventivo", bodyHtml: opened });
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Accorcia" }));
+    await waitFor(() => expect(writing.rewriteText).toHaveBeenCalledTimes(1));
+    expect(calls[0]!.args[0]).toBe("ciao mario ti scrivo per il preventivo");
+    await arrive(calls[0]!, "Ciao Mario, il prev");
+    // The user goes on writing below while the text arrives.
+    act(() => {
+      const editor = composerEditor();
+      editor.commands.insertContentAt(positionOf(editor, "a presto"), "grazie e ");
+    });
+    expect(body().startsWith("<p>Ciao Mario, il prev</p>")).toBe(true);
+    expect(body().endsWith("<p>grazie e a presto</p>")).toBe(true);
+    return opened;
+  }
+
+  it("keeps what the user types elsewhere out of the store until the job ends, then saves it with the text", async () => {
+    const opened = await rewriteAboveTheQuote();
+    // Half a sentence of the AI's is not something to save.
+    expect(useComposerStore.getState().bodyHtml).toBe(opened);
+
+    await finish(calls[0]!, "Ciao Mario, il preventivo?");
+
+    const saved = useComposerStore.getState().bodyHtml;
+    expect(saved).toBe(body());
+    expect(saved.startsWith("<p>Ciao Mario, il preventivo?</p>")).toBe(true);
+    expect(saved.endsWith("<p>grazie e a presto</p>")).toBe(true);
+    expect(saved).toContain("Ciao, ci vediamo lunedì?");
+  });
+
+  it("saves what the user typed elsewhere when the job is stopped", async () => {
+    await rewriteAboveTheQuote();
+
+    fireEvent.click(barButton("Annulla"));
+
+    const saved = useComposerStore.getState().bodyHtml;
+    expect(saved).toBe(body());
+    expect(saved.startsWith("<p>ciao mario ti scrivo per il preventivo</p>")).toBe(true);
+    expect(saved.endsWith("<p>grazie e a presto</p>")).toBe(true);
+  });
+
   it("stops on Escape, puts the text back and leaves the composer open", async () => {
     const closing = vi.fn();
     window.addEventListener("keydown", closing);
@@ -471,6 +788,21 @@ describe("Composer: after a model has written", () => {
     expect(body()).toBe("<p>ciao mario ti scrivo per il preventivo</p>");
     expect(useComposerStore.getState().bodyHtml).toBe("<p>ciao mario ti scrivo per il preventivo</p>");
     expect(screen.queryByTestId("ai-review-bar")).toBeNull();
+  });
+
+  it("Escape puts the original back, as «Annulla» does, and leaves the composer open", async () => {
+    await rewritten();
+    const closing = vi.fn();
+    window.addEventListener("keydown", closing);
+
+    fireEvent.keyDown(composerEditor().view.dom, { key: "Escape" });
+
+    expect(body()).toBe("<p>ciao mario ti scrivo per il preventivo</p>");
+    expect(useComposerStore.getState().bodyHtml).toBe("<p>ciao mario ti scrivo per il preventivo</p>");
+    expect(useComposerStore.getState().isOpen).toBe(true);
+    expect(closing).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("ai-review-bar")).toBeNull();
+    window.removeEventListener("keydown", closing);
   });
 
   it("«Tieni» keeps it and takes the bar away", async () => {

@@ -19,6 +19,7 @@ function fakeAi(overrides: Partial<AiWriting> = {}): AiWriting {
     busy: false,
     hasOwnText: true,
     mode: "new",
+    replying: false,
     rowOpen: false,
     openRow: vi.fn(),
     closeRow: vi.fn(),
@@ -84,12 +85,30 @@ describe("isRewritableSelection", () => {
     expect(isRewritableSelection(editor)).toBe(false);
   });
 
-  it("refuses while a job is writing or waiting to be judged", () => {
+  it("refuses while a job is writing", () => {
     editor = createTestEditor("<p>Va bene lunedì alle dieci in ufficio.</p>");
     selectText(editor, "Va bene lunedì");
-    editor.view.dispatch(setAiRange(editor.state.tr, { from: 1, to: 8, phase: "review" }));
+    editor.view.dispatch(setAiRange(editor.state.tr, { from: 1, to: 8, phase: "working" }));
 
     expect(isRewritableSelection(editor)).toBe(false);
+  });
+
+  it("accepts a new selection while text already written waits for «Tieni», or a notice is open", () => {
+    editor = createTestEditor("<p>Va bene lunedì alle dieci in ufficio.</p><p>Porto io i documenti firmati.</p>");
+    selectText(editor, "Porto io i documenti");
+
+    editor.view.dispatch(setAiRange(editor.state.tr, { from: 1, to: 8, phase: "review" }));
+    expect(isRewritableSelection(editor)).toBe(true);
+
+    editor.view.dispatch(setAiRange(editor.state.tr, { from: 1, to: 1, phase: "error" }));
+    expect(isRewritableSelection(editor)).toBe(true);
+  });
+
+  it("accepts text written under the quoted message, which is the user's too", () => {
+    editor = createTestEditor(`<p>Rispondo qui sopra.</p>${replyQuote()}<p>E aggiungo una riga qui sotto.</p>`);
+
+    selectText(editor, "E aggiungo una riga");
+    expect(isRewritableSelection(editor)).toBe(true);
   });
 });
 

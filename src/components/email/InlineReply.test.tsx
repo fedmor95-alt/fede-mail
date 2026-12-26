@@ -7,7 +7,10 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
  * engine; only the model calls, the database and the mail provider are replaced.
  */
 
-const { writing, autoDraft, sendEmail } = vi.hoisted(() => ({
+const { writing, autoDraft, sendEmail, feature, getAliasesForAccount, getDefaultSignature } = vi.hoisted(() => ({
+  feature: { usable: true },
+  getAliasesForAccount: vi.fn(),
+  getDefaultSignature: vi.fn(),
   writing: {
     rewriteText: vi.fn(),
     draftMessage: vi.fn(),
@@ -19,7 +22,8 @@ const { writing, autoDraft, sendEmail } = vi.hoisted(() => ({
   sendEmail: vi.fn(),
 }));
 
-vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => true }));
+vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => feature.usable }));
+vi.mock("@/services/db/sendAsAliases", () => ({ getAliasesForAccount }));
 vi.mock("@/services/ai/inlineWriting", () => writing);
 vi.mock("@/services/ai/writingStyleService", () => autoDraft);
 vi.mock("@/services/emailActions", () => ({ sendEmail, archiveThread: vi.fn() }));
@@ -28,7 +32,7 @@ vi.mock("@/services/db/settings", () => ({
   getSetting: vi.fn().mockResolvedValue("0"),
   setSetting: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock("@/services/db/signatures", () => ({ getDefaultSignature: vi.fn().mockResolvedValue(null) }));
+vi.mock("@/services/db/signatures", () => ({ getDefaultSignature }));
 
 import { createMockDbMessage } from "@/test/mocks";
 import { useAccountStore } from "@/stores/accountStore";
@@ -89,8 +93,8 @@ async function finish(call: Pending, text: string) {
 }
 
 /** Opens the reply box and waits for the AI to be ready on its editor. */
-async function openReply(label = "Rispondi") {
-  render(<InlineReply thread={thread} messages={messages} accountId="acc-1" onSent={vi.fn()} />);
+async function openReply(label = "Rispondi", conversation = messages) {
+  render(<InlineReply thread={thread} messages={conversation} accountId="acc-1" onSent={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: label }));
   await screen.findByRole("button", { name: "Scrivi con l'AI" });
 }
@@ -103,6 +107,9 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  feature.usable = true;
+  getAliasesForAccount.mockResolvedValue([]);
+  getDefaultSignature.mockResolvedValue(null);
   calls = [];
   writing.rewriteText.mockImplementation(byHand);
   writing.draftMessage.mockImplementation(byHand);
@@ -178,7 +185,17 @@ describe("InlineReply: writing with AI", () => {
     expect(document.querySelector(".ProseMirror")).toBeNull();
   });
 
-  it("does not send while the text is arriving, and never sends half of it", async () => {
+  /** Ctrl+Enter, and enough time for a message to leave if anything sent one. */
+  async function pressSend(target: Element | Window) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await act(async () => {
+      fireEvent.keyDown(target, { key: "Enter", ctrlKey: true });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    vi.useRealTimers();
+  }
+
+  it("does not send while the text is arriving: neither the button nor Ctrl+Enter", async () => {
     await openReply();
     act(() => {
       replyEditor().commands.setContent("<p>ciao anna ti mando il preventivo domani</p>");
@@ -188,20 +205,154 @@ describe("InlineReply: writing with AI", () => {
     await waitFor(() => expect(writing.rewriteText).toHaveBeenCalledTimes(1));
     await arrive(calls[0]!, "Ciao An");
 
-    expect(screen.getByRole("button", { name: "Reply" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Invia" })).toBeDisabled();
+    await pressSend(replyEditor().view.dom);
 
-    // Ctrl+Enter still sends: what leaves is the user's own text, whole.
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
-      await vi.advanceTimersByTimeAsync(50);
+    // Nothing left, the reply box is still there and the text goes on arriving.
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(calls[0]!.options.signal?.aborted).toBe(false);
+    expect(document.querySelector(".ProseMirror")).not.toBeNull();
+    await finish(calls[0]!, "Ciao Anna, ti mando il preventivo domani.");
+    expect(replyEditor().getHTML()).toBe("<p>Ciao Anna, ti mando il preventivo domani.</p>");
+
+    // Once the text is there, the same keys send it, whole.
+    await pressSend(replyEditor().view.dom);
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(1));
+    const raw = atob(String(sendEmail.mock.calls[0]![1]).replace(/-/g, "+").replace(/_/g, "/"));
+    expect(raw).toContain("Ciao Anna, ti mando il preventivo domani.");
+  });
+
+  it("sends the signature cleaned of anything that runs, as the composer does", async () => {
+    getDefaultSignature.mockResolvedValue({ body_html: '<p>Federico</p><img src="x" onerror="alert(1)"><script>alert(2)</script>' });
+    await openReply();
+    act(() => {
+      replyEditor().commands.setContent("<p>ciao anna</p>");
     });
-    vi.useRealTimers();
+
+    await pressSend(replyEditor().view.dom);
 
     await waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(1));
     const raw = atob(String(sendEmail.mock.calls[0]![1]).replace(/-/g, "+").replace(/_/g, "/"));
-    expect(calls[0]!.options.signal?.aborted).toBe(true);
-    expect(raw).not.toContain("Ciao An");
+    expect(raw).toContain("<p>Federico</p>");
+    expect(raw).not.toContain("onerror");
+    expect(raw).not.toContain("alert(");
+  });
+
+  it("does not send an empty reply when Ctrl+Enter is pressed while the reply is being drafted", async () => {
+    await openReply();
+    fireEvent.click(screen.getByRole("button", { name: /Aiutami a scrivere/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi la risposta" }));
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+
+    // Before any text has arrived, and with the first of it on the page.
+    await pressSend(replyEditor().view.dom);
+    await arrive(calls[0]!, "Hello Anna,");
+    await pressSend(window);
+
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(calls[0]!.options.signal?.aborted).toBe(false);
+    expect(replyEditor().getHTML()).toBe("<p>Hello Anna,</p>");
+  });
+
+  it("takes Ctrl+Enter in «Cosa vuoi dire?» as the request to write, and sends nothing", async () => {
+    await openReply();
+    fireEvent.click(screen.getByRole("button", { name: /Aiutami a scrivere/ }));
+    const input = screen.getByPlaceholderText("Cosa vuoi dire?");
+    fireEvent.change(input, { target: { value: "confermo per lunedì" } });
+
+    await pressSend(input);
+
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(document.querySelector(".ProseMirror")).not.toBeNull();
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+    expect(calls[0]!.args[0]).toMatchObject({ kind: "reply", instructions: "confermo per lunedì" });
+  });
+
+  it("does not send from «Come vuoi cambiarlo?» either", async () => {
+    await openReply();
+    act(() => {
+      replyEditor().commands.setContent("<p>ciao anna ti mando il preventivo domani</p>");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
+    const input = screen.getByPlaceholderText("Come vuoi cambiarlo?");
+
+    // An empty request does nothing at all; a written one is a request to rewrite.
+    await pressSend(input);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(writing.rewriteText).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "più breve" } });
+    await pressSend(input);
+    expect(sendEmail).not.toHaveBeenCalled();
+    await waitFor(() => expect(writing.rewriteText).toHaveBeenCalledTimes(1));
+    expect(calls[0]!.options).toMatchObject({ instruction: "più breve" });
+  });
+
+  it("takes the text just written back on Escape, instead of emptying and closing the reply box", async () => {
+    await openReply();
+    act(() => {
+      replyEditor().commands.setContent("<p>ciao anna ti mando il preventivo domani</p>");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Migliora" }));
+    await waitFor(() => expect(writing.rewriteText).toHaveBeenCalledTimes(1));
+    await finish(calls[0]!, "Ciao Anna, ti mando il preventivo domani.");
+    expect(screen.getByTestId("ai-review-bar")).toBeInTheDocument();
+
+    fireEvent.keyDown(replyEditor().view.dom, { key: "Escape" });
+
+    expect(document.querySelector(".ProseMirror")).not.toBeNull();
+    expect(replyEditor().getHTML()).toBe("<p>ciao anna ti mando il preventivo domani</p>");
+    expect(screen.queryByTestId("ai-review-bar")).toBeNull();
+  });
+
+  it("neither empties nor closes the reply box when Escape is pressed on one of its buttons while the AI text waits", async () => {
+    await openReply();
+    act(() => {
+      replyEditor().commands.setContent("<p>ciao anna ti mando il preventivo domani</p>");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Migliora" }));
+    await waitFor(() => expect(writing.rewriteText).toHaveBeenCalledTimes(1));
+    await finish(calls[0]!, "Ciao Anna, ti mando il preventivo domani.");
+
+    // Not a key pressed on the text: the AI's text stays, and so does the reply.
+    fireEvent.keyDown(screen.getByRole("button", { name: "Invia" }), { key: "Escape" });
+
+    expect(document.querySelector(".ProseMirror")).not.toBeNull();
+    expect(replyEditor().getHTML()).toBe("<p>Ciao Anna, ti mando il preventivo domani.</p>");
+    expect(screen.getByTestId("ai-review-bar")).toBeInTheDocument();
+  });
+
+  it("takes the reply drafted by the AI back, and keeps the reply box open, when Escape is pressed on its bar", async () => {
+    await openReply();
+    fireEvent.click(screen.getByRole("button", { name: /Aiutami a scrivere/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi la risposta" }));
+    await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
+    await finish(calls[0]!, "Hello Anna,\n\nI will send it tomorrow.");
+
+    // The key closes the AI's bar (as «Annulla» does), not the reply box.
+    fireEvent.keyDown(within(screen.getByTestId("ai-review-bar")).getByRole("button", { name: "Tieni" }), { key: "Escape" });
+
+    expect(document.querySelector(".ProseMirror")).not.toBeNull();
+    expect(replyEditor().getHTML()).toBe("<p></p>");
+  });
+
+  it("closes the notice of a failed job on Escape, with the reply as it was", async () => {
+    const { AiError } = await import("@/services/ai/errors");
+    writing.rewriteText.mockRejectedValueOnce(new AiError("QUOTA_EXCEEDED"));
+    await openReply();
+    act(() => {
+      replyEditor().commands.setContent("<p>ciao anna ti mando il preventivo domani</p>");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
+    fireEvent.click(screen.getByRole("button", { name: "Migliora" }));
+    await screen.findByRole("alert");
+
+    fireEvent.keyDown(replyEditor().view.dom, { key: "Escape" });
+
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(replyEditor().getHTML()).toBe("<p>ciao anna ti mando il preventivo domani</p>");
   });
 
   it("stops the job when the reply box is closed", async () => {
@@ -272,5 +423,74 @@ describe("InlineReply: writing with AI", () => {
 
     expect(await screen.findByRole("button", { name: "Scrivi con l'AI" })).toBeInTheDocument();
     expect(replyEditor().getHTML()).toBe("<p>Bozza automatica.</p>");
+  });
+
+  it("does not take a message sent from one of the user's other addresses for the message received", async () => {
+    // The user answered from an address they send as; the last message received is the English one.
+    getAliasesForAccount.mockResolvedValue([{ id: "al-1", account_id: "acc-1", email: "vendite@example.com" }]);
+    const conversation = [
+      ...messages,
+      createMockDbMessage({
+        id: "m2",
+        account_id: "acc-1",
+        thread_id: "t-1",
+        from_address: "vendite@example.com",
+        subject: "Quotation",
+        body_text: ITALIAN,
+      }),
+    ];
+    await openReply("Rispondi", conversation);
+    await waitFor(() => expect(getAliasesForAccount).toHaveBeenCalledWith("acc-1"));
+    act(() => {
+      replyEditor().commands.setContent(`<p>${ITALIAN}</p>`);
+    });
+
+    expect(
+      await screen.findByRole("button", { name: /Traduci la risposta in inglese/ }, { timeout: 3000 }),
+    ).toBeInTheDocument();
+  });
+
+  it("says in Italian what its send button does", async () => {
+    await openReply();
+    expect(screen.getByRole("button", { name: "Invia" })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Inoltra" })[0]!);
+    // The mode tab and the send button.
+    expect(screen.getAllByRole("button", { name: "Inoltra" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /^(Reply|Reply All|Forward)$/ })).toBeNull();
+  });
+});
+
+describe("InlineReply: with writing with AI switched off", () => {
+  it("shows nothing of it, and the reply box works as it always did", async () => {
+    feature.usable = false;
+    render(<InlineReply thread={thread} messages={messages} accountId="acc-1" onSent={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Rispondi" }));
+    await waitFor(() => expect(document.querySelector(".ProseMirror")).not.toBeNull());
+
+    expect(screen.queryByRole("button", { name: "Scrivi con l'AI" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Aiutami a scrivere/ })).toBeNull();
+    expect(screen.queryByTestId("ai-writing-row")).toBeNull();
+    expect(screen.queryByTestId("ai-selection-bar")).toBeNull();
+
+    // The shortcut opens nothing, and a reply in another language is offered no translation.
+    act(() => {
+      replyEditor().commands.setContent(`<p>${ITALIAN}</p>`);
+      replyEditor().storage.aiWriting.onShortcut?.();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(screen.queryByTestId("ai-writing-row")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Traduci la risposta/ })).toBeNull();
+
+    // Writing and sending are untouched.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await act(async () => {
+      fireEvent.keyDown(replyEditor().view.dom, { key: "Enter", ctrlKey: true });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    vi.useRealTimers();
+    await waitFor(() => expect(sendEmail).toHaveBeenCalledTimes(1));
+    expect(writing.rewriteText).not.toHaveBeenCalled();
+    expect(writing.draftMessage).not.toHaveBeenCalled();
+    expect(writing.translateWriting).not.toHaveBeenCalled();
   });
 });

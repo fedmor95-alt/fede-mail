@@ -11,6 +11,8 @@ import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
 import { getDefaultSignature } from "@/services/db/signatures";
+import { getAliasesForAccount } from "@/services/db/sendAsAliases";
+import { sanitizeHtml } from "@/utils/sanitize";
 import {
   isAutoDraftEnabled,
   generateAutoDraft,
@@ -75,7 +77,24 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     },
   });
 
-  const ownAddresses = useMemo(() => accounts.map((a) => a.email), [accounts]);
+  // Every address of the user's: the accounts, and the addresses they send
+  // as. A message sent from one of them is not a message received.
+  const [aliasAddresses, setAliasAddresses] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all(accounts.map((a) => getAliasesForAccount(a.id).catch(() => [])))
+      .then((lists) => {
+        if (!cancelled) setAliasAddresses(lists.flat().map((alias) => alias.email));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [accounts]);
+  const ownAddresses = useMemo(
+    () => [...accounts.map((a) => a.email), ...aliasAddresses],
+    [accounts, aliasAddresses],
+  );
   const ai = useAiWriting(editor, {
     // While the automatic draft is being prepared the editor is its own.
     enabled: !autoDraftLoading,
@@ -90,6 +109,11 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   });
   const settleAi = ai.settle;
   const closeAiRow = ai.closeRow;
+  // Read by the handlers below at the moment a key is pressed.
+  const aiBusyRef = useRef(ai.busy);
+  aiBusyRef.current = ai.busy;
+  const aiPhaseRef = useRef(ai.state.phase);
+  aiPhaseRef.current = ai.state.phase;
 
   // The reply box closed (sent, expanded, cancelled): nothing of the AI's stays behind.
   useEffect(() => {
@@ -204,16 +228,19 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   const handleSend = useCallback(async () => {
     if (!activeAccount || !editor || sending) return;
+    // Not while a model is writing: what would leave is the text from before
+    // the job, and for a reply being drafted that is an empty message.
+    if (aiBusyRef.current) return;
     const { to, cc } = getRecipients();
     if (to.length === 0 && mode !== "forward") return;
 
     setSending(true);
     try {
-      // Text a model is still writing is never sent: the original goes back first.
+      // Text waiting for "Tieni" counts as kept.
       settleAi();
       let html = editor.getHTML();
       if (signatureHtml) {
-        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${signatureHtml}</div>`;
+        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
       }
 
       const raw = buildRawEmail({
@@ -345,9 +372,16 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
+        // In the AI's own fields ("Cosa vuoi dire?") the keys belong to the
+        // AI, and while its text is arriving there is nothing to send yet.
+        const target = e.target instanceof Element ? e.target : null;
+        if (aiBusyRef.current || target?.closest("[data-ai-writing-ui]")) return;
         handleSend();
       }
       if (e.key === "Escape") {
+        // With the AI's bar under the text, Escape is the bar's (see
+        // useAiWriting): it never empties the reply with that text in it.
+        if (aiPhaseRef.current !== "idle") return;
         e.preventDefault();
         editor?.commands.setContent("");
         setMode(null);
@@ -396,7 +430,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   // Expanded state — editor visible
   const { to } = getRecipients();
-  const modeLabel = mode === "reply" ? "Reply" : mode === "replyAll" ? "Reply All" : "Forward";
+  const modeLabel = mode === "forward" ? "Inoltra" : "Invia";
 
   return (
     <div ref={containerRef} className="mx-4 my-3 border border-border-primary rounded-lg overflow-hidden bg-bg-primary">

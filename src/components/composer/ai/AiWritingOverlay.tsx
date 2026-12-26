@@ -19,7 +19,9 @@ const selectionBarKey = new PluginKey("aiSelectionBar");
 export function isRewritableSelection(editor: Editor): boolean {
   const { doc, selection } = editor.state;
   if (selection.empty || !editor.isEditable) return false;
-  if (aiWritingKey.getState(editor.state)) return false;
+  // Not while text is arriving: one job at a time. Text waiting for "Tieni"
+  // counts as kept as soon as something else is asked.
+  if (aiWritingKey.getState(editor.state)?.phase === "working") return false;
   if (doc.textBetween(selection.from, selection.to, " ").trim().length < MIN_SELECTION_CHARS) return false;
   return isInOwnArea(doc, selection.from, selection.to);
 }
@@ -117,6 +119,7 @@ function AiSelectionBar({ ai, editor }: { ai: AiWriting; editor: Editor }) {
     <div
       className="flex items-center gap-1 px-1.5 py-1 rounded-md border border-border-primary bg-bg-primary backdrop-blur-md shadow-lg glass-modal max-w-[min(36rem,90vw)]"
       data-testid="ai-selection-bar"
+      data-ai-writing-ui=""
     >
       <span className="text-accent text-xs px-0.5" aria-hidden="true">
         ✦
@@ -217,7 +220,7 @@ function AiReviewBar({ ai }: { ai: AiWriting }) {
         onMouseDown={keepSelection}
         onClick={working ? ai.stop : ai.discard}
         className={BAR_BUTTON}
-        title={working ? "Interrompi e rimetti il testo di prima (Esc)" : "Rimetti il testo di prima"}
+        title={working ? "Interrompi e rimetti il testo di prima (Esc)" : "Rimetti il testo di prima (Esc)"}
       >
         Annulla
       </button>

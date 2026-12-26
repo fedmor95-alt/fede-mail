@@ -11,7 +11,8 @@ import { Clock, Maximize2, Minimize2, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { AddressInput } from "./AddressInput";
 import { EditorToolbar } from "./EditorToolbar";
-import { AiWriting, isAiWritingTransaction } from "./ai/aiWritingExtension";
+import { AiWriting, aiWritingKey, isAiWritingTransaction } from "./ai/aiWritingExtension";
+import { QuotedMessage } from "./ai/quotedMessage";
 import { AiWritingOverlay } from "./ai/AiWritingOverlay";
 import { AiWritingRow } from "./ai/AiWritingRow";
 import { useAiWriting } from "./ai/useAiWriting";
@@ -95,10 +96,16 @@ export function Composer() {
         inline: true,
         allowBase64: true,
       }),
+      QuotedMessage,
       AiWriting,
     ],
     content: useComposerStore.getState().bodyHtml,
     onUpdate: ({ editor: ed, transaction }) => {
+      // While a model is writing, the document holds text that is not there
+      // to stay: what the user types elsewhere meanwhile is saved with the
+      // one update the job announces when it ends.
+      if (aiWritingKey.getState(ed.state)?.phase === "working") return;
+
       useComposerStore.getState().setBodyHtml(ed.getHTML());
 
       // Text a model wrote is not the user typing a template shortcut.
@@ -188,7 +195,14 @@ export function Composer() {
     if (!editor || editor.isDestroyed) return;
     aiRef.current.settle();
     aiRef.current.closeRow();
-    const doc = createDocument(useComposerStore.getState().bodyHtml, editor.schema);
+    let doc = createDocument(useComposerStore.getState().bodyHtml, editor.schema);
+    // The editor keeps an empty line under a message that ends with a quoted
+    // message or a list. It is there from the start: added afterwards it
+    // would count as a change, and an untouched message would be saved as a draft.
+    const paragraph = editor.schema.nodes.paragraph;
+    if (paragraph && doc.lastChild && doc.lastChild.type !== paragraph) {
+      doc = doc.copy(doc.content.addToEnd(paragraph.create()));
+    }
     editor.view.updateState(EditorState.create({ doc, plugins: editor.state.plugins }));
     // Whoever follows the editor's transactions sees the new document.
     editor.view.dispatch(editor.state.tr);
@@ -321,6 +335,8 @@ export function Composer() {
 
   const handleSend = useCallback(async () => {
     if (!activeAccountId || !activeAccount || sendingRef.current) return;
+    // Not while a model is writing: what would leave is the text from before, or none.
+    if (aiRef.current.busy) return;
     const state = useComposerStore.getState();
     if (state.to.length === 0) return;
 
@@ -387,6 +403,7 @@ export function Composer() {
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
     if (!activeAccountId || !activeAccount) return;
+    if (aiRef.current.busy) return;
     const state = useComposerStore.getState();
     if (state.to.length === 0) return;
 

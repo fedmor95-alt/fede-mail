@@ -5,8 +5,8 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 /**
  * The editor's side of writing with AI: where in the document the text being
- * written is, how it is shown, and the guard that keeps the document still
- * while the text arrives.
+ * written is, how it is shown, and the guard that keeps that stretch of the
+ * document still while the text arrives.
  */
 
 export type AiRangePhase = "working" | "review" | "error";
@@ -42,6 +42,31 @@ export function isAiWritingTransaction(tr: Transaction): boolean {
   return tr.getMeta(aiWritingKey) !== undefined;
 }
 
+/**
+ * Whether a change made by the user reaches into the stretch a job is
+ * writing. Its two ends count: text typed right where the AI text ends would
+ * be taken for part of it.
+ */
+function touchesRange(tr: Transaction, range: { from: number; to: number }): boolean {
+  let { from, to } = range;
+  let touched = false;
+  tr.steps.forEach((step, index) => {
+    const map = tr.mapping.maps[index];
+    if (!map) return;
+    map.forEach((start, end) => {
+      if (start <= to && end >= from) touched = true;
+    });
+    // A step that moves nothing (bold on a selection, for one) still says where it works.
+    const span = step as unknown as { from?: unknown; to?: unknown };
+    if (typeof span.from === "number" && typeof span.to === "number" && span.from < to && span.to > from) {
+      touched = true;
+    }
+    from = map.map(from, -1);
+    to = map.map(to, 1);
+  });
+  return touched;
+}
+
 /** After the top-level block that holds `pos`: the bar is drawn there, under the text. */
 function barPosition(doc: PMNode, pos: number): number {
   const $pos = doc.resolve(Math.min(Math.max(pos, 0), doc.content.size));
@@ -53,6 +78,8 @@ export interface AiWritingStorage {
   bar: HTMLElement | null;
   /** Called when the shortcut is pressed. Returns false to let the key through. */
   onShortcut: (() => boolean) | null;
+  /** Called when a change of the user's was refused because it reached into the text being written. */
+  onBlocked: (() => void) | null;
 }
 
 declare module "@tiptap/core" {
@@ -65,7 +92,7 @@ export const AiWriting = Extension.create<Record<string, never>, AiWritingStorag
   name: "aiWriting",
 
   addStorage() {
-    return { bar: null, onShortcut: null };
+    return { bar: null, onShortcut: null, onBlocked: null };
   },
 
   addKeyboardShortcuts() {
@@ -91,13 +118,16 @@ export const AiWriting = Extension.create<Record<string, never>, AiWritingStorag
             return { ...value, from, to: Math.max(from, tr.mapping.map(value.to, -1)) };
           },
         },
-        // While text is arriving the document changes only by the engine's
-        // hand: a key pressed meanwhile would move the place it writes to.
-        // What other extensions append to the engine's own changes passes,
-        // and lands in the same undo step.
+        // While text is arriving, the stretch it is written in changes only
+        // by the engine's hand: a key pressed there would end up inside the
+        // AI text, or be lost with it. Everywhere else the user goes on
+        // writing. What other extensions append to a change passes with it.
         filterTransaction(tr, state) {
           if (!tr.docChanged || isAiWritingTransaction(tr) || tr.getMeta("appendedTransaction")) return true;
-          return aiWritingKey.getState(state)?.phase !== "working";
+          const range = aiWritingKey.getState(state);
+          if (range?.phase !== "working" || !touchesRange(tr, range)) return true;
+          storage.onBlocked?.();
+          return false;
         },
         props: {
           decorations(state) {

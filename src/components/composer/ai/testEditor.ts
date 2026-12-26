@@ -1,7 +1,9 @@
 import { Editor } from "@tiptap/core";
+import Image from "@tiptap/extension-image";
 import StarterKit from "@tiptap/starter-kit";
 import { TextSelection } from "@tiptap/pm/state";
 import { AiWriting } from "./aiWritingExtension";
+import { QuotedMessage } from "./quotedMessage";
 
 /** A real editor, as the composer builds it, for tests. */
 export function createTestEditor(content = ""): Editor {
@@ -9,7 +11,11 @@ export function createTestEditor(content = ""): Editor {
   document.body.appendChild(element);
   return new Editor({
     element,
-    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }), AiWriting],
+    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: false } }),
+      Image.configure({ inline: true, allowBase64: true }),
+      QuotedMessage,
+      AiWriting,
+    ],
     content,
   });
 }
@@ -44,4 +50,18 @@ export function replyQuote(body = "<p>Ciao, ci vediamo lunedì?</p><p>Mario</p>"
 /** The forwarded message the app puts in the composer (see ThreadView's buildForwardQuote). */
 export function forwardQuote(body = "<p>Testo del messaggio inoltrato.</p>"): string {
   return `<br><br>---------- Messaggio inoltrato ---------<br>Da: Mario Rossi &lt;mario@example.com&gt;<br>Data: 1/2/2026, 10:00:00<br>Oggetto: Preventivo<br>A: io@example.com<br><br>${body}`;
+}
+
+/**
+ * The same quotation without the block around it: how it reaches the editor
+ * from a draft saved by an older version, or by a program that does not mark
+ * its quotations. Only the wording of its first line tells it from the user's text.
+ */
+export function flatReplyQuote(body = "<p>Ciao, ci vediamo lunedì?</p><p>Mario</p>"): string {
+  return `<p>Il 1/2/2026, 10:00:00, Mario Rossi &lt;mario@example.com&gt; ha scritto:</p>${body}`;
+}
+
+/** A message quoted the way Outlook does: a block of header lines, then the text. */
+export function outlookQuote(body = "<p>Ciao, ci vediamo lunedì?</p>"): string {
+  return `<p><b>Da:</b> Mario Rossi &lt;mario@example.com&gt;<br><b>Inviato:</b> lunedì 2 febbraio 2026 10:00<br><b>A:</b> io@example.com<br><b>Oggetto:</b> Preventivo</p>${body}`;
 }

@@ -186,6 +186,159 @@ describe("useAiWriting", () => {
     window.removeEventListener("keydown", elsewhere);
   });
 
+  async function rewritten(result: { current: ReturnType<typeof useAiWriting> }) {
+    await waitFor(() => expect(result.current.available).toBe(true));
+    act(() => result.current.run({ kind: "rewrite", action: "improve", scope: "own" }));
+    await act(async () => {
+      calls[0]!.resolve("Uno, due, tre, quattro e cinque.");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(result.current.state.phase).toBe("review");
+  }
+
+  function pressEscape(target: EventTarget) {
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => {
+      target.dispatchEvent(escape);
+    });
+    return escape;
+  }
+
+  it("takes the text just written back on Escape, as «Annulla» does, and keeps the key to itself", async () => {
+    const { result } = mount("<p>uno due tre quattro cinque</p>");
+    await rewritten(result);
+    const elsewhere = vi.fn();
+    window.addEventListener("keydown", elsewhere);
+
+    const escape = pressEscape(editor.view.dom);
+
+    // Not the composer closed, not the reply box emptied: the original back.
+    expect(editor.getHTML()).toBe("<p>uno due tre quattro cinque</p>");
+    expect(result.current.state.phase).toBe("idle");
+    expect(elsewhere).not.toHaveBeenCalled();
+    expect(escape.defaultPrevented).toBe(true);
+    window.removeEventListener("keydown", elsewhere);
+  });
+
+  it("takes the text back on Escape pressed on the bar under it, or with the focus nowhere", async () => {
+    const { result } = mount("<p>uno due tre quattro cinque</p>");
+    await rewritten(result);
+    const button = document.createElement("button");
+    result.current.bar!.appendChild(button);
+
+    pressEscape(button);
+    expect(editor.getHTML()).toBe("<p>uno due tre quattro cinque</p>");
+
+    act(() => result.current.run({ kind: "rewrite", action: "improve", scope: "own" }));
+    await act(async () => {
+      calls[1]!.resolve("Uno e due.");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    pressEscape(document.body);
+    expect(editor.getHTML()).toBe("<p>uno due tre quattro cinque</p>");
+  });
+
+  it("leaves Escape to a field of its own (a prompt, a recipient box) while the text waits to be judged", async () => {
+    const { result } = mount("<p>uno due tre quattro cinque</p>");
+    await rewritten(result);
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    const elsewhere = vi.fn();
+    window.addEventListener("keydown", elsewhere);
+
+    const escape = pressEscape(input);
+
+    expect(result.current.state.phase).toBe("review");
+    expect(editor.getHTML()).toBe("<p>Uno, due, tre, quattro e cinque.</p>");
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(escape.defaultPrevented).toBe(false);
+    window.removeEventListener("keydown", elsewhere);
+  });
+
+  it("leaves Escape to a dialog or a menu open over the editor while the text waits to be judged", async () => {
+    const { result } = mount("<p>uno due tre quattro cinque</p>");
+    await rewritten(result);
+    const dialog = document.createElement("div");
+    const close = document.createElement("button");
+    dialog.appendChild(close);
+    document.body.appendChild(dialog);
+    const elsewhere = vi.fn();
+    window.addEventListener("keydown", elsewhere);
+
+    const escape = pressEscape(close);
+
+    // The dialog hears the key and closes; the text written stays as it is.
+    expect(result.current.state.phase).toBe("review");
+    expect(editor.getHTML()).toBe("<p>Uno, due, tre, quattro e cinque.</p>");
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(escape.defaultPrevented).toBe(false);
+    window.removeEventListener("keydown", elsewhere);
+    dialog.remove();
+  });
+
+  it("closes the notice of a failed job on Escape, and nothing else", async () => {
+    const { result } = mount("<p></p>");
+    await waitFor(() => expect(result.current.available).toBe(true));
+    act(() => result.current.run({ kind: "rewrite", action: "improve", scope: "own" }));
+    expect(result.current.state.phase).toBe("error");
+    const elsewhere = vi.fn();
+    window.addEventListener("keydown", elsewhere);
+
+    pressEscape(editor.view.dom);
+
+    expect(result.current.state.phase).toBe("idle");
+    expect(elsewhere).not.toHaveBeenCalled();
+    window.removeEventListener("keydown", elsewhere);
+  });
+
+  it("draws nothing again for a key pressed in the editor or a piece of text that arrives", async () => {
+    let renders = 0;
+    editor = createTestEditor(`<p>uno due tre quattro cinque</p>${replyQuote()}`);
+    const { result } = renderHook(
+      (props: AiWritingOptions) => {
+        renders++;
+        return useAiWriting(editor, props);
+      },
+      {
+        initialProps: {
+          mode: "reply",
+          accountId: "acc-1",
+          thread: { accountId: "acc-1", threadId: "t-1" },
+          ownAddresses: ["io@example.com"],
+          services,
+        } as AiWritingOptions,
+      },
+    );
+    await waitFor(() => expect(result.current.available).toBe(true));
+
+    // Typing: the answer to "has the user written anything" does not change.
+    const afterMount = renders;
+    for (const letter of ["a", "b", "c", "d", "e", "f"]) {
+      act(() => {
+        editor.commands.insertContentAt(1, letter);
+      });
+    }
+    expect(renders).toBe(afterMount);
+
+    // Text arriving: one drawing for the job starting, one for its first text, none for the rest.
+    act(() => result.current.run({ kind: "rewrite", action: "improve", scope: "own" }));
+    await act(async () => {
+      calls[0]!.options.onDelta?.("Uno");
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    });
+    const whileWriting = renders;
+    for (const piece of [" due", " tre", " quattro", " cinque", " sei"]) {
+      await act(async () => {
+        calls[0]!.options.onDelta?.(piece);
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      });
+    }
+    expect(editor.state.doc.firstChild?.textContent).toBe("Uno due tre quattro cinque sei");
+    expect(renders).toBe(whileWriting);
+  });
+
   it("gives the editor up, job included, while something else has taken it", async () => {
     const { result, rerender } = mount("<p>uno due tre quattro cinque</p>");
     await waitFor(() => expect(result.current.available).toBe(true));
@@ -278,10 +431,11 @@ describe("«Traduci la risposta in …»", () => {
   });
 
   it("is not offered on a new message or a forward", async () => {
-    const fresh = mount(`<p>${ITALIAN}</p>`, { ...reply, mode: "new" });
+    const fresh = mount(`<p>${ITALIAN}</p>`, { mode: "new", ownAddresses: ["io@example.com"] });
     await waitFor(() => expect(fresh.result.current.available).toBe(true));
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(fresh.result.current.translateOffer).toBeNull();
+    expect(fresh.result.current.replying).toBe(false);
     fresh.unmount();
     editor.destroy();
 
@@ -290,6 +444,27 @@ describe("«Traduci la risposta in …»", () => {
     await new Promise((resolve) => setTimeout(resolve, 900));
     expect(forward.result.current.translateOffer).toBeNull();
     expect(loadThread).not.toHaveBeenCalled();
+  });
+
+  it("is offered on a reply taken up again from the drafts folder, which opens as a new message", async () => {
+    // The conversation's last message is the draft itself, written by the user.
+    const ownDraft = createMockDbMessage({ id: "m2", from_address: "io@example.com", body_text: ITALIAN });
+    loadThread.mockResolvedValue([...received, ownDraft]);
+    const { result } = mount(`<p>${ITALIAN}</p>`, { ...reply, mode: "new" });
+
+    await waitFor(() => expect(result.current.replying).toBe(true));
+    await waitFor(() => expect(result.current.translateOffer).toBe("en"), { timeout: 3000 });
+  });
+
+  it("is not offered on a draft that starts a conversation", async () => {
+    const ownDraft = createMockDbMessage({ id: "m1", from_address: "io@example.com", body_text: ITALIAN });
+    loadThread.mockResolvedValue([ownDraft]);
+    const { result } = mount(`<p>${ITALIAN}</p>`, { ...reply, mode: "new" });
+
+    await waitFor(() => expect(loadThread).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(result.current.replying).toBe(false);
+    expect(result.current.translateOffer).toBeNull();
   });
 
   it("is not offered when the feature cannot be used", async () => {

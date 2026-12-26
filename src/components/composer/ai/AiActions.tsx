@@ -122,17 +122,24 @@ interface AiPromptInputProps {
   onCancel: () => void;
 }
 
-/** A one-line prompt: Enter sends it, Escape closes it and nothing else. */
+/**
+ * A one-line prompt: Enter sends it, Escape closes it and nothing else.
+ * Ctrl+Enter sends it too, and goes no further: under a conversation the
+ * same keys send the reply, which here would leave empty.
+ */
 export function AiPromptInput({ placeholder, submitLabel, allowEmpty, autoFocus, onSubmit, onCancel }: AiPromptInputProps) {
   const [text, setText] = useState("");
   const canSubmit = allowEmpty || text.trim().length > 0;
+  const submit = () => {
+    if (canSubmit) onSubmit(text.trim());
+  };
 
   return (
     <form
       className="flex items-center gap-1.5 flex-1 min-w-0"
       onSubmit={(event) => {
         event.preventDefault();
-        if (canSubmit) onSubmit(text.trim());
+        submit();
       }}
     >
       <input
@@ -146,6 +153,10 @@ export function AiPromptInput({ placeholder, submitLabel, allowEmpty, autoFocus,
             event.preventDefault();
             event.stopPropagation();
             onCancel();
+          } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            submit();
           }
         }}
         placeholder={placeholder}

@@ -23,6 +23,24 @@ describe("aiTextToHtml", () => {
     );
   });
 
+  it("keeps a line that only looks like a list item as the line it is", () => {
+    // A date, and the dash in front of a name that closes a message.
+    expect(aiTextToHtml("Ci vediamo il\n3. marzo alle 10")).toBe("<p>Ci vediamo il<br>3. marzo alle 10</p>");
+    expect(aiTextToHtml("3. marzo alle 10 va bene")).toBe("<p>3. marzo alle 10 va bene</p>");
+    expect(aiTextToHtml("A presto\n\n- Federico")).toBe("<p>A presto</p><p>- Federico</p>");
+    expect(aiTextToHtml("Grazie,\n- Federico")).toBe("<p>Grazie,<br>- Federico</p>");
+  });
+
+  it("makes a list of one line when the text being rewritten is itself a list", () => {
+    expect(aiTextToHtml("- uno solo", { singleItemLists: true })).toBe("<ul><li><p>uno solo</p></li></ul>");
+    expect(aiTextToHtml("2. il secondo", { singleItemLists: true })).toBe('<ol start="2"><li><p>il secondo</p></li></ol>');
+  });
+
+  it("keeps the numbers of a list that does not start at one", () => {
+    expect(aiTextToHtml("3. terzo\n4. quarto")).toBe('<ol start="3"><li><p>terzo</p></li><li><p>quarto</p></li></ol>');
+    expect(aiTextToHtml("1. primo\n2. secondo")).toBe("<ol><li><p>primo</p></li><li><p>secondo</p></li></ol>");
+  });
+
   it("returns nothing for blank text", () => {
     expect(aiTextToHtml("")).toBe("");
     expect(aiTextToHtml(" \n\n \n")).toBe("");
@@ -104,5 +122,44 @@ describe("replaceRangeWith", () => {
 
     // The last, empty paragraph is the editor's own: it keeps one after a list.
     expect(editor.getHTML()).toBe("<p>uno ecco:</p><ul><li><p>a</p></li><li><p>b</p></li></ul><p></p>");
+  });
+});
+
+describe("replaceRangeWith in a list", () => {
+  function listEditor() {
+    editor = createTestEditor("<p>prima</p><ol start=\"4\"><li><p>uno</p></li><li><p>due</p></li><li><p>tre</p></li></ol><p>dopo</p>");
+    return editor;
+  }
+
+  /** From before the item that holds `first` to after the item that holds `last`. */
+  function items(first: string, last: string) {
+    const { doc } = editor.state;
+    const $from = doc.resolve(positionOf(editor, first));
+    const $to = doc.resolve(positionOf(editor, last));
+    return { from: $from.before($from.depth - 1), to: $to.after($to.depth - 1) };
+  }
+
+  it("puts items in place of items, in the same list, and keeps its kind and its numbers", () => {
+    listEditor();
+    const tr = editor.state.tr;
+    const range = replaceRangeWith(tr, items("due", "tre"), htmlToFragment(aiTextToHtml("- DUE\n- TRE\n- QUATTRO"), editor.schema));
+    editor.view.dispatch(tr);
+
+    expect(editor.getHTML()).toBe(
+      '<p>prima</p><ol start="4"><li><p>uno</p></li><li><p>DUE</p></li><li><p>TRE</p></li><li><p>QUATTRO</p></li></ol><p>dopo</p>',
+    );
+    // The stretch returned is the new items: the next piece of text replaces them again.
+    expect(editor.state.doc.textBetween(range.from, range.to, "|")).toBe("DUE|TRE|QUATTRO");
+  });
+
+  it("makes an item of each paragraph when the new text is not written as a list", () => {
+    listEditor();
+    const tr = editor.state.tr;
+    replaceRangeWith(tr, items("uno", "due"), htmlToFragment(aiTextToHtml("alfa\n\nbeta"), editor.schema));
+    editor.view.dispatch(tr);
+
+    expect(editor.getHTML()).toBe(
+      '<p>prima</p><ol start="4"><li><p>alfa</p></li><li><p>beta</p></li><li><p>tre</p></li></ol><p>dopo</p>',
+    );
   });
 });

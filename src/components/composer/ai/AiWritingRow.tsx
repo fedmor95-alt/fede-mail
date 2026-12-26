@@ -22,7 +22,7 @@ export function AiWritingRow({ ai, editor }: AiWritingRowProps) {
     ai.closeRow();
     editor?.commands.focus();
   };
-  const replying = ai.mode === "reply" || ai.mode === "replyAll";
+  const replying = ai.replying;
 
   return (
     <>
@@ -54,6 +54,7 @@ export function AiWritingRow({ ai, editor }: AiWritingRowProps) {
         <div
           className="flex items-center gap-2 px-3 py-1.5 border-b border-border-secondary bg-accent/5 flex-wrap"
           data-testid="ai-writing-row"
+          data-ai-writing-ui=""
         >
           <AiMark />
           {ai.hasOwnText ? (
