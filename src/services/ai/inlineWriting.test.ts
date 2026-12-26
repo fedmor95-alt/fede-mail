@@ -376,4 +376,33 @@ describe("the user's writing style", () => {
     await expect(prepareWritingStyle("acc-1")).resolves.toBeUndefined();
     expect(getOrCreateStyleProfile).toHaveBeenCalledWith("acc-1");
   });
+
+  it("works a mailbox's style out once when two drafts ask for it one after the other", async () => {
+    const waiting: Array<() => void> = [];
+    const done = () => waiting.splice(0).forEach((resolve) => resolve());
+    getOrCreateStyleProfile.mockReset();
+    getOrCreateStyleProfile.mockImplementation(
+      () =>
+        new Promise<null>((resolve) => {
+          waiting.push(() => resolve(null));
+        }),
+    );
+
+    const first = prepareWritingStyle("acc-1");
+    const second = prepareWritingStyle("acc-1");
+    await vi.waitFor(() => expect(getOrCreateStyleProfile).toHaveBeenCalledTimes(1));
+    // A third request while the first is still at work, and one for another mailbox.
+    const third = prepareWritingStyle("acc-1");
+    const other = prepareWritingStyle("acc-2");
+    await vi.waitFor(() => expect(getOrCreateStyleProfile).toHaveBeenCalledTimes(2));
+    expect(getOrCreateStyleProfile.mock.calls.map((call) => call[0])).toEqual(["acc-1", "acc-2"]);
+
+    done();
+    getOrCreateStyleProfile.mockResolvedValue(null);
+    await Promise.all([first, second, third, other]);
+
+    // Once it has finished, the next draft can ask again.
+    await prepareWritingStyle("acc-1");
+    expect(getOrCreateStyleProfile).toHaveBeenCalledTimes(3);
+  });
 });

@@ -78,6 +78,28 @@ describe("composerStore", () => {
     expect(useComposerStore.getState().openCount).toBe(before + 2);
   });
 
+  it("keeps the message on screen when a blank one is asked for while it is open", () => {
+    useComposerStore.getState().openComposer({ subject: "Oggetto", bodyHtml: "<p>scritto</p>", to: ["a@b.com"] });
+    useComposerStore.getState().setBodyHtml("<p>scritto e riscritto</p>");
+    const before = useComposerStore.getState();
+
+    // "Scrivi" pressed again, the keyboard shortcut, the system-wide one.
+    useComposerStore.getState().openComposer();
+
+    expect(useComposerStore.getState()).toBe(before);
+    expect(useComposerStore.getState().bodyHtml).toBe("<p>scritto e riscritto</p>");
+
+    // A call that says what to open still replaces it, whatever it leaves out.
+    useComposerStore.getState().openComposer({ mode: "reply", threadId: "t-1" });
+    expect(useComposerStore.getState()).toMatchObject({ mode: "reply", bodyHtml: "", subject: "", to: [] });
+    expect(useComposerStore.getState().openCount).toBe(before.openCount + 1);
+
+    // And once closed, a blank message opens as ever.
+    useComposerStore.getState().closeComposer();
+    useComposerStore.getState().openComposer();
+    expect(useComposerStore.getState()).toMatchObject({ isOpen: true, mode: "new", bodyHtml: "" });
+  });
+
   it("opens with default values", () => {
     useComposerStore.getState().openComposer();
     const state = useComposerStore.getState();

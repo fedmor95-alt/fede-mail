@@ -83,7 +83,7 @@ ${custom ? CUSTOM_TASK : ACTION_TASKS[action]}
 Rules:
 - Keep the language the text is written in${custom ? ", unless the user's request asks for another one" : ""}.
 - Keep names, figures, dates, addresses, links and anything in square brackets exactly as they are. Do not add facts, promises or details that are not in the text.
-- Keep the same paragraphs, with a blank line between them. Where the text has a list, keep one item per line, each starting with "- ".
+- Keep the same paragraphs, with a blank line between them. Where the text has a list, keep one item per line, each starting with "- ", or with its number ("1.", "2.") when the list is numbered.
 - The text may be only a fragment of a sentence. If so, answer with a fragment that fits in the same place: do not complete the sentence and do not add a greeting or a sign-off.
 - Output only the resulting text, as plain text: no HTML, no markdown, no quotation marks around it, no comment before or after it.`;
 }
@@ -313,11 +313,23 @@ export async function getWritingStyleForDraft(accountId: string): Promise<string
  * draft. An automatic job: it runs only when the "writing style" switch is
  * on and an account is enabled for automatic jobs. Never throws.
  */
-export async function prepareWritingStyle(accountId: string): Promise<void> {
-  try {
-    const { getOrCreateStyleProfile } = await import("./writingStyleService");
-    await getOrCreateStyleProfile(accountId);
-  } catch {
-    // the next draft is simply written without it
-  }
+export function prepareWritingStyle(accountId: string): Promise<void> {
+  // Two drafts asked one after the other start one analysis, not two.
+  const running = stylesBeingPrepared.get(accountId);
+  if (running) return running;
+  const work = (async () => {
+    try {
+      const { getOrCreateStyleProfile } = await import("./writingStyleService");
+      await getOrCreateStyleProfile(accountId);
+    } catch {
+      // the next draft is simply written without it
+    } finally {
+      stylesBeingPrepared.delete(accountId);
+    }
+  })();
+  stylesBeingPrepared.set(accountId, work);
+  return work;
 }
+
+/** The mailboxes whose writing style is being worked out right now. */
+const stylesBeingPrepared = new Map<string, Promise<void>>();

@@ -105,30 +105,36 @@ export const useComposerStore = create<ComposerState>((set) => ({
   openCount: 0,
 
   openComposer: (opts) =>
-    set((state) => ({
-      isOpen: true,
-      openCount: state.openCount + 1,
-      mode: opts?.mode ?? "new",
-      to: opts?.to ?? [],
-      cc: opts?.cc ?? [],
-      bcc: opts?.bcc ?? [],
-      subject: opts?.subject ?? "",
-      bodyHtml: opts?.bodyHtml ?? "",
-      threadId: opts?.threadId ?? null,
-      threadAccountId: opts?.threadId
-        ? (opts.threadAccountId ?? useAccountStore.getState().activeAccountId)
-        : null,
-      inReplyToMessageId: opts?.inReplyToMessageId ?? null,
-      showCcBcc: (opts?.cc?.length ?? 0) > 0 || (opts?.bcc?.length ?? 0) > 0,
-      draftId: opts?.draftId ?? null,
-      viewMode: "modal",
-      fromEmail: null,
-      attachments: [],
-      lastSavedAt: null,
-      isSaving: false,
-      signatureHtml: "",
-      signatureId: null,
-    })),
+    set((state) => {
+      // A blank message asked for while one is being written ("Scrivi"
+      // pressed again, the global shortcut): the message on screen stays.
+      // A call that says what to open replaces it.
+      if (!opts && state.isOpen) return state;
+      return {
+        isOpen: true,
+        openCount: state.openCount + 1,
+        mode: opts?.mode ?? "new",
+        to: opts?.to ?? [],
+        cc: opts?.cc ?? [],
+        bcc: opts?.bcc ?? [],
+        subject: opts?.subject ?? "",
+        bodyHtml: opts?.bodyHtml ?? "",
+        threadId: opts?.threadId ?? null,
+        threadAccountId: opts?.threadId
+          ? (opts.threadAccountId ?? useAccountStore.getState().activeAccountId)
+          : null,
+        inReplyToMessageId: opts?.inReplyToMessageId ?? null,
+        showCcBcc: (opts?.cc?.length ?? 0) > 0 || (opts?.bcc?.length ?? 0) > 0,
+        draftId: opts?.draftId ?? null,
+        viewMode: "modal",
+        fromEmail: null,
+        attachments: [],
+        lastSavedAt: null,
+        isSaving: false,
+        signatureHtml: "",
+        signatureId: null,
+      };
+    }),
   closeComposer: () =>
     set({
       isOpen: false,
