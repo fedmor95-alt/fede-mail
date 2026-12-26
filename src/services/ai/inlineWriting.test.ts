@@ -14,7 +14,7 @@ vi.mock("./router", () => ({ runAi }));
 vi.mock("./features", () => ({
   isAiFeatureEnabled,
   isAiMasterEnabled,
-  getAiFeature: (id: string) => ({ id, label: "Aiuto alla scrittura" }),
+  getAiFeature: (id: string) => ({ id, label: "Scrivi con l'AI" }),
 }));
 vi.mock("./translation", () => ({ translateText }));
 vi.mock("./writingStyleService", () => ({ getOrCreateStyleProfile }));
@@ -81,12 +81,12 @@ beforeEach(() => {
 });
 
 describe("the feature switch", () => {
-  it("asks nothing of any model when «Aiuto alla scrittura» is off", async () => {
+  it("asks nothing of any model when «Scrivi con l'AI» is off", async () => {
     isAiFeatureEnabled.mockResolvedValue(false);
 
     await expect(rewriteText("ciao", "improve")).rejects.toMatchObject({
       code: "NOT_CONFIGURED",
-      message: "La funzione «Aiuto alla scrittura» è spenta nelle impostazioni.",
+      message: "La funzione «Scrivi con l'AI» è spenta nelle impostazioni.",
     });
     await expect(draftMessage({ kind: "new", instructions: "saluta" })).rejects.toBeInstanceOf(AiError);
     expect(isAiFeatureEnabled).toHaveBeenCalledWith("inline_writing");

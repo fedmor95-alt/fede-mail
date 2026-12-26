@@ -2,7 +2,8 @@ import type { DbMessage } from "@/services/db/messages";
 import { getWritingStyleProfile } from "@/services/db/writingStyleProfiles";
 import { buildThreadContext, htmlToPlainText, roomFor, wrapEmailContent } from "./context";
 import { AiError } from "./errors";
-import { getAiFeature, isAiFeatureEnabled, isAiMasterEnabled, type AiFeatureId } from "./features";
+import { isAiFeatureEnabled, type AiFeatureId } from "./features";
+import { requireAiFeature } from "./requireFeature";
 import { THREAD_SHAPE, UNTRUSTED_RULE } from "./prompts";
 import { runAi, type AiTask } from "./router";
 
@@ -25,15 +26,6 @@ export interface WritingCallOptions {
   onDelta?: (text: string) => void;
   /** The text received so far must be thrown away: another model is starting over. */
   onRestart?: () => void;
-}
-
-/** Fails, with a sentence for the user, when the feature (or all of AI) is switched off. */
-export async function requireInlineWriting(): Promise<void> {
-  if (await isAiFeatureEnabled(FEATURE)) return;
-  if (!(await isAiMasterEnabled())) {
-    throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
-  }
-  throw new AiError("NOT_CONFIGURED", `La funzione «${getAiFeature(FEATURE).label}» è spenta nelle impostazioni.`);
 }
 
 const MARKUP_SIGNS = /<\/(?:p|div|li|ul|ol|span|strong|em|b|i|h[1-6])\s*>|<br\s*\/?>/i;
@@ -99,7 +91,7 @@ export interface RewriteOptions extends WritingCallOptions {
  * fails with CONTEXT_TOO_LONG.
  */
 export async function rewriteText(text: string, action: RewriteAction, options: RewriteOptions = {}): Promise<string> {
-  await requireInlineWriting();
+  await requireAiFeature(FEATURE);
   const instruction = options.instruction?.trim() ?? "";
   if (action === "custom" && !instruction) {
     throw new AiError("BAD_RESPONSE", "Scrivi come vuoi cambiare il testo.");
@@ -201,7 +193,7 @@ const NO_NOTES =
  * subject and recipients.
  */
 export async function draftMessage(request: DraftRequest, options: WritingCallOptions = {}): Promise<string> {
-  await requireInlineWriting();
+  await requireAiFeature(FEATURE);
   const notes = request.instructions.trim();
   const thread = request.thread ?? [];
   if (request.kind === "reply" && thread.length === 0) {

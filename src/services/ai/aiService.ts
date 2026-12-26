@@ -15,6 +15,7 @@ import { resolveLine } from "./line";
 import { getProviderClient } from "./providerManager";
 import { accountProblem } from "./providers/registry";
 import { isAiFeatureUsable } from "./features";
+import { requireAiFeature } from "./requireFeature";
 import { runAi, runAiJson, type AiTask } from "./router";
 import { generateThreadSummary } from "./threadSummary";
 import {
@@ -176,6 +177,7 @@ export async function generateSmartReplies(
     }
   }
 
+  await requireAiFeature("smart_replies");
   const { value: replies, servedBy } = await runAiJson(
     interactive("smart_replies"),
     {

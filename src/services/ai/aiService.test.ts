@@ -1,16 +1,22 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
-const { runAi, runAiJson, isAiFeatureUsable, results, resolveLine, getProviderClient } = vi.hoisted(() => ({
+const { runAi, runAiJson, isAiFeatureUsable, isAiFeatureEnabled, results, resolveLine, getProviderClient } = vi.hoisted(() => ({
   runAi: vi.fn(),
   runAiJson: vi.fn(),
   isAiFeatureUsable: vi.fn(),
+  isAiFeatureEnabled: vi.fn(),
   results: new Map<string, { content: string; fingerprint: string; model: string | null }>(),
   resolveLine: vi.fn(),
   getProviderClient: vi.fn(),
 }));
 
 vi.mock("./router", () => ({ runAi, runAiJson }));
-vi.mock("./features", () => ({ isAiFeatureUsable }));
+vi.mock("./features", () => ({
+  isAiFeatureUsable,
+  isAiFeatureEnabled,
+  isAiMasterEnabled: vi.fn(async () => true),
+  getAiFeature: (id: string) => ({ id, label: "Risposte rapide" }),
+}));
 vi.mock("./line", () => ({ resolveLine }));
 vi.mock("./providerManager", () => ({ getProviderClient }));
 
@@ -114,6 +120,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   results.clear();
   isAiFeatureUsable.mockResolvedValue(true);
+  isAiFeatureEnabled.mockResolvedValue(true);
 });
 
 describe("summarizeThread", () => {
@@ -361,6 +368,20 @@ describe("generateSmartReplies", () => {
     answerJson('["nuova"]');
 
     expect(await generateSmartReplies("t1", "acc1", thread)).toEqual(["nuova"]);
+  });
+
+  // The card that asks is hidden when the switch is off, but a window opened
+  // before the switch was turned off elsewhere still shows it.
+  it("asks no model when its switch is off", async () => {
+    isAiFeatureEnabled.mockResolvedValue(false);
+    answerJson('["uno"]');
+
+    await expect(generateSmartReplies("t1", "acc1", thread)).rejects.toMatchObject({
+      code: "NOT_CONFIGURED",
+      message: "La funzione «Risposte rapide» è spenta nelle impostazioni.",
+    });
+    expect(isAiFeatureEnabled).toHaveBeenCalledWith("smart_replies");
+    expect(runAiJson).not.toHaveBeenCalled();
   });
 });
 

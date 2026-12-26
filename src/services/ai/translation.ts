@@ -3,7 +3,8 @@ import type { AiServedBy } from "@/stores/aiStatusStore";
 import { sanitizeHtml } from "@/utils/sanitize";
 import { htmlToPlainText, isForwardSubject, roomFor, wrapEmailContent } from "./context";
 import { AiError } from "./errors";
-import { getAiFeature, isAiFeatureEnabled, isAiMasterEnabled, type AiFeatureId } from "./features";
+import type { AiFeatureId } from "./features";
+import { requireAiFeature } from "./requireFeature";
 import { normalizeLanguage } from "./languageNames";
 import { textMark } from "./mark";
 import { runAi, runAiJson, type AiTask } from "./router";
@@ -82,15 +83,6 @@ function promptLanguage(lang: string): string {
 function cost(text: string): number {
   const wide = text.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/g)?.length ?? 0;
   return text.length + wide * 2;
-}
-
-/** Fails, with a sentence for the user, when the feature (or all of AI) is switched off. */
-async function requireFeature(feature: AiFeatureId): Promise<void> {
-  if (await isAiFeatureEnabled(feature)) return;
-  if (!(await isAiMasterEnabled())) {
-    throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
-  }
-  throw new AiError("NOT_CONFIGURED", `La funzione «${getAiFeature(feature).label}» è spenta nelle impostazioni.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +343,7 @@ async function translateSlots(
     try {
       if (options.signal?.aborted || options.shouldContinue?.() === false) throw new AiError("ABORTED");
       // Read again each time: the switch may have been turned off since the last request, here or in another window.
-      await requireFeature(feature);
+      await requireAiFeature(feature);
       const result = await translateChunk(
         chunk.map((piece) => piece.core),
         system,
@@ -694,7 +686,7 @@ export async function translateText(
   const target = promptLanguage(targetLang);
   if (!text.trim()) return text;
   const feature = opts.feature ?? READING_FEATURE;
-  await requireFeature(feature);
+  await requireAiFeature(feature);
   const html = opts.format ? opts.format === "html" : looksLikeHtml(text);
 
   if (html || cost(text) > SINGLE_REQUEST_COST) {
@@ -760,7 +752,7 @@ export async function translateEmailHtml(
 ): Promise<string> {
   promptLanguage(targetLang);
   const feature = opts.feature ?? READING_FEATURE;
-  await requireFeature(feature);
+  await requireAiFeature(feature);
   const prepared = prepareHtml(html, opts.includeQuoted ?? false);
   const outcome = await translateSlots(prepared.slots, targetLang, {
     signal: opts.signal,
@@ -902,7 +894,7 @@ export async function translateMessage(
   opts: TranslateMessageOptions = {},
 ): Promise<MessageTranslation> {
   promptLanguage(targetLang);
-  await requireFeature(READING_FEATURE);
+  await requireAiFeature(READING_FEATURE);
   const key = translationCacheKey(msg.id, targetLang);
   const fingerprint = translationFingerprint(msg);
 

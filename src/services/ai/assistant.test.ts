@@ -988,7 +988,7 @@ describe("answerAssistant", () => {
     features.assistant = false;
     await expect(ask("Riassumi")).rejects.toMatchObject({
       code: "NOT_CONFIGURED",
-      message: "La funzione «Assistente sulla conversazione» è spenta nelle impostazioni.",
+      message: "La funzione «Assistente» è spenta nelle impostazioni.",
     });
     features.master = false;
     await expect(ask("Riassumi")).rejects.toMatchObject({

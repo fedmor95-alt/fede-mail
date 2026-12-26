@@ -9,6 +9,7 @@ import { getAccount } from "@/services/db/accounts";
 import { asEmailHtml, type AiCallOptions } from "./aiService";
 import { buildThreadContext, fitLines, fitText, messageOwnText, roomFor, wrapEmailContent } from "./context";
 import { isAiFeatureEnabled, isAiFeatureUsable } from "./features";
+import { requireAiFeature } from "./requireFeature";
 import { runAi } from "./router";
 import { WRITING_STYLE_ANALYSIS_PROMPT, AUTO_DRAFT_REPLY_PROMPT } from "./prompts";
 
@@ -91,6 +92,7 @@ export async function generateAutoDraft(
   const fingerprint = threadFingerprint(messages);
   const cached = await getAiResult(accountId, threadId, AUTO_DRAFT_KIND, mode, fingerprint);
   if (cached) return cached.content;
+  await requireAiFeature("auto_draft");
 
   // The draft is still worth having when the style cannot be worked out.
   const styleProfile = await getOrCreateStyleProfile(accountId).catch(() => null);
@@ -130,6 +132,8 @@ export async function regenerateAutoDraft(
   mode: AutoDraftMode,
   options: Pick<AiCallOptions, "signal"> = {},
 ): Promise<string> {
+  // Before the saved draft is thrown away: with the switch off no new one would come.
+  await requireAiFeature("auto_draft");
   await deleteAiResult(accountId, threadId, AUTO_DRAFT_KIND, mode);
   return generateAutoDraft(threadId, accountId, messages, mode, options);
 }

@@ -118,7 +118,7 @@ describe("AiSettingsTab", () => {
       expect(await screen.findByText(title)).toBeInTheDocument();
     }
     expect(screen.getByText(/Si prova il primo; se non risponde si passa al successivo\./)).toBeInTheDocument();
-    expect(screen.getByText(/Riassunti nell'elenco, priorità, categorie ed etichette/)).toBeInTheDocument();
+    expect(screen.getByText(/Riassunti nell'elenco, Prioritarie, categorie, etichette smart e bozze di risposta già pronte/)).toBeInTheDocument();
     const models = screen.getAllByLabelText("Modello del passo 1");
     expect(models.map((m) => (m as HTMLSelectElement).value)).toEqual(["claude-sonnet-5-6", "gemini-3.5-flash-lite"]);
   });

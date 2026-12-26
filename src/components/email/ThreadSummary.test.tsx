@@ -200,6 +200,23 @@ describe("ThreadSummary", () => {
       expect(generateThreadSummary).toHaveBeenCalledTimes(1);
     });
 
+    // The pop-out window of a conversation does not hear that a switch was
+    // turned off in the main window: it asks again before it starts.
+    it("does not start by itself when the switch was turned off after this window looked", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+      await settle();
+      vi.mocked(isAiFeatureUsable).mockResolvedValue(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700);
+      });
+
+      expect(generateThreadSummary).not.toHaveBeenCalled();
+      // The summary can still be asked for by hand.
+      expect(screen.getByRole("button", { name: /Riassumi/ })).toBeInTheDocument();
+    });
+
     it("does not wait when the user asks for the summary", async () => {
       render(<ThreadSummary threadId="t1" accountId="acc1" messages={two} />);
 

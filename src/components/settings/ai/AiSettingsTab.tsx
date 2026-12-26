@@ -120,7 +120,7 @@ export function AiSettingsTab() {
 
       <Section title="Lavori automatici">
         <p className="text-xs text-text-tertiary">
-          Riassunti nell'elenco, priorità, categorie ed etichette lavorano da soli mentre arriva la posta, e usano solo gli account messi qui. Conviene un modello economico.
+          Riassunti nell'elenco, Prioritarie, categorie, etichette smart e bozze di risposta già pronte lavorano da soli, e usano solo gli account messi qui. Conviene un modello economico.
         </p>
         <AiLineEditor
           tier="background"

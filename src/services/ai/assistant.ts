@@ -12,7 +12,7 @@ import {
   type MailExcerpt,
 } from "./context";
 import { AiError } from "./errors";
-import { getAiFeature, isAiFeatureEnabled, isAiMasterEnabled } from "./features";
+import { requireAiFeature } from "./requireFeature";
 import { retrieveForQuestion, type RetrievedThread } from "./mailboxRetrieval";
 import { THREAD_SHAPE, UNTRUSTED_RULE } from "./prompts";
 import { runAi, runAiJson, type AiTask } from "./router";
@@ -770,18 +770,6 @@ function cleanDraft(text: string): string {
   return (fenced?.[1] ?? text).trim();
 }
 
-/** Fails, with a sentence for the user, when the assistant (or all of AI) is switched off. */
-async function requireAssistant(): Promise<void> {
-  if (await isAiFeatureEnabled("assistant_panel")) return;
-  if (!(await isAiMasterEnabled())) {
-    throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
-  }
-  throw new AiError(
-    "NOT_CONFIGURED",
-    `La funzione «${getAiFeature("assistant_panel").label}» è spenta nelle impostazioni.`,
-  );
-}
-
 function lacksBody(message: DbMessage): boolean {
   return !message.body_cached && message.body_html == null && message.body_text == null;
 }
@@ -810,7 +798,7 @@ export async function answerAssistant(
   const question = req.question.trim();
   if (!question) throw new AiError("BAD_RESPONSE", "Scrivi prima una domanda.");
   stopIfAborted(call.signal);
-  await requireAssistant();
+  await requireAiFeature("assistant_panel");
 
   const hasThread = req.threadId !== null;
   const history = req.history ?? [];

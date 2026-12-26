@@ -33,14 +33,14 @@ describe("AiFeatureToggles", () => {
 
   it("saves a feature's switch under its own setting", async () => {
     render(<AiFeatureToggles />);
-    const toggle = await screen.findByRole("switch", { name: "Risposte rapide suggerite" });
+    const toggle = await screen.findByRole("switch", { name: "Risposte rapide" });
 
     fireEvent.click(toggle);
 
     await waitFor(() => expect(settings.get("ai_smart_replies")).toBe("false"));
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Risposte rapide suggerite" })).not.toBeChecked());
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Risposte rapide" })).not.toBeChecked());
 
-    fireEvent.click(screen.getByRole("switch", { name: "Risposte rapide suggerite" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Risposte rapide" }));
     await waitFor(() => expect(settings.get("ai_smart_replies")).toBe("true"));
   });
 

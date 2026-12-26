@@ -11,6 +11,7 @@ import {
   setSummaryCollapsed,
 } from "@/services/ai/threadSummary";
 import { threadFingerprint } from "@/services/db/aiResults";
+import { isAiFeatureUsable } from "@/services/ai/features";
 import { useAiFeature } from "@/hooks/useAiFeature";
 import { useAiAvailable } from "@/hooks/useAiAvailable";
 import { AI_MARK_TOOLTIP } from "@/components/ui/AiMark";
@@ -180,12 +181,20 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
   useEffect(() => {
     if (!wantsAutomatic || ready !== version || loading || attemptedRef.current === version) return;
     setDwelling(true);
+    let left = false;
     const timer = setTimeout(() => {
       setDwelling(false);
       attemptedRef.current = version;
-      void generate(false);
+      // The switch is asked again now: it may have been turned off in another
+      // window since this one last looked.
+      void isAiFeatureUsable("thread_summary")
+        .catch(() => false)
+        .then((on) => {
+          if (on && !left) void generate(false);
+        });
     }, SUMMARY_DWELL_MS);
     return () => {
+      left = true;
       clearTimeout(timer);
       setDwelling(false);
     };

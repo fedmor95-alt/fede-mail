@@ -23,7 +23,7 @@ export interface AiFeature {
   /** The setting that holds the switch ("false" is off; anything else, or nothing, follows `defaultOn`). */
   settingKey: string;
   label: string;
-  /** One sentence: what is sent to the model, and when. */
+  /** What is sent to the model, and when (and what stays possible with the switch off). */
   description: string;
   defaultOn: boolean;
   /** Which fallback line serves it: what the user asks for, or automatic jobs. */
@@ -49,7 +49,7 @@ export const AI_FEATURES: readonly AiFeature[] = [
     settingKey: "ai_auto_summarize",
     label: "Riassunto in cima alle conversazioni lunghe",
     description:
-      "Quando apri una conversazione con più messaggi, il suo testo viene mandato al modello per scriverne il riassunto.",
+      "Quando apri una conversazione lunga, il suo testo viene mandato al modello, con il tuo nome e indirizzo, per scriverne il riassunto. Da spento resta il pulsante «Riassumi»: il riassunto si fa solo quando lo premi.",
     defaultOn: true,
     tier: "interactive",
     group: "lettura",
@@ -58,7 +58,8 @@ export const AI_FEATURES: readonly AiFeature[] = [
     id: "translation",
     settingKey: "ai_translation",
     label: "Traduzione dei messaggi",
-    description: "Quando chiedi di tradurre un messaggio, il suo testo viene mandato al modello.",
+    description:
+      "Quando chiedi di tradurre un messaggio, o ne apri uno in una lingua che hai scelto di tradurre sempre, il suo oggetto e il suo testo vengono mandati al modello.",
     defaultOn: true,
     tier: "interactive",
     group: "lettura",
@@ -66,9 +67,9 @@ export const AI_FEATURES: readonly AiFeature[] = [
   {
     id: "assistant_panel",
     settingKey: "ai_assistant_panel",
-    label: "Assistente sulla conversazione",
+    label: "Assistente",
     description:
-      "Quando fai una domanda nel pannello dell'assistente, la conversazione aperta e la tua domanda vengono mandate al modello.",
+      "Quando fai una domanda nel pannello dell'assistente, vengono mandati al modello la domanda, la conversazione aperta, il tuo nome e i tuoi indirizzi e, quando la risposta va cercata nella posta, il testo delle email trovate.",
     defaultOn: true,
     tier: "interactive",
     group: "lettura",
@@ -76,7 +77,7 @@ export const AI_FEATURES: readonly AiFeature[] = [
   {
     id: "smart_replies",
     settingKey: "ai_smart_replies",
-    label: "Risposte rapide suggerite",
+    label: "Risposte rapide",
     description:
       "Quando apri una conversazione, il suo testo viene mandato al modello per proporti fino a tre risposte brevi.",
     defaultOn: true,
@@ -86,9 +87,9 @@ export const AI_FEATURES: readonly AiFeature[] = [
   {
     id: "inline_writing",
     settingKey: "ai_inline_writing",
-    label: "Aiuto alla scrittura",
+    label: "Scrivi con l'AI",
     description:
-      "Quando lo chiedi mentre scrivi, le tue istruzioni, il testo della bozza e, se stai rispondendo, la conversazione vengono mandati al modello.",
+      "Quando lo chiedi mentre scrivi, vengono mandati al modello le tue istruzioni, il testo che stai scrivendo, oggetto e destinatari, il tuo nome e indirizzo e, se stai rispondendo, la conversazione.",
     defaultOn: true,
     tier: "interactive",
     group: "scrittura",
@@ -126,7 +127,7 @@ export const AI_FEATURES: readonly AiFeature[] = [
   {
     id: "priority_inbox",
     settingKey: "ai_priority_inbox",
-    label: "Priorità della posta in arrivo",
+    label: "Prioritarie in cima alla posta in arrivo",
     description:
       "Per le email arrivate da poco, mittente, oggetto e testo vengono mandati al modello per capire quali aspettano una tua risposta.",
     defaultOn: true,
@@ -156,9 +157,9 @@ export const AI_FEATURES: readonly AiFeature[] = [
   {
     id: "nl_search",
     settingKey: "ai_nl_search",
-    label: "Ricerca con parole tue",
+    label: "Cerca a parole tue",
     description:
-      "Quando cerchi scrivendo una frase, o fai una domanda sulla tua posta, la frase viene mandata al modello per trasformarla in una ricerca.",
+      "Quando cerchi scrivendo una frase, o fai una domanda sulla tua posta, la frase viene mandata al modello, con i tuoi indirizzi e i nomi delle tue etichette, per trasformarla in una ricerca.",
     defaultOn: true,
     tier: "interactive",
     group: "ricerca",

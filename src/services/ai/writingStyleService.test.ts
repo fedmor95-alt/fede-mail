@@ -263,6 +263,19 @@ describe("writingStyleService", () => {
       expect(callsFor("auto_draft")[0]?.req.signal).toBe(controller.signal);
       expect(results.size).toBe(0);
     });
+
+    it.each([
+      ["ai_auto_draft_enabled", "La funzione «Bozza di risposta già pronta» è spenta nelle impostazioni."],
+      ["ai_enabled", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni."],
+    ])("asks no model when %s is off", async (setting, message) => {
+      settings.set(setting, "false");
+
+      await expect(generateAutoDraft("t1", "acc1", incoming, "reply")).rejects.toMatchObject({
+        code: "NOT_CONFIGURED",
+        message,
+      });
+      expect(runAi).not.toHaveBeenCalled();
+    });
   });
 
   describe("regenerateAutoDraft", () => {
@@ -272,6 +285,19 @@ describe("writingStyleService", () => {
 
       expect(await regenerateAutoDraft("t1", "acc1", incoming, "reply")).toBe("<p>Seconda versione</p>");
       expect(callsFor("auto_draft")).toHaveLength(2);
+    });
+
+    // "Rigenera" in a reply box that was open when the switch was turned off.
+    it("keeps the saved draft and asks no model when the switch is off", async () => {
+      const first = await generateAutoDraft("t1", "acc1", incoming, "reply");
+      settings.set("ai_auto_draft_enabled", "false");
+      answer("<p>Seconda versione</p>");
+
+      await expect(regenerateAutoDraft("t1", "acc1", incoming, "reply")).rejects.toMatchObject({
+        code: "NOT_CONFIGURED",
+      });
+      expect(callsFor("auto_draft")).toHaveLength(1);
+      expect(results.get("acc1|t1|auto_draft|reply")?.content).toBe(first);
     });
   });
 
