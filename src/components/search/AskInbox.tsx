@@ -76,7 +76,7 @@ export function AskInbox({ isOpen, onClose }: AskInboxProps) {
         {/* Header */}
         <div className="flex items-center gap-2 px-4 py-3 border-b border-border-primary bg-bg-secondary">
           <Sparkles size={16} className="text-accent" />
-          <span className="text-sm font-medium text-text-primary flex-1">Chiedi alla mia posta</span>
+          <span className="text-sm font-medium text-text-primary flex-1">Chiedi all'AI sulla tua posta</span>
           <button
             onClick={onClose}
             className="text-text-tertiary hover:text-text-primary transition-colors"

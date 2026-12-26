@@ -33,7 +33,7 @@ export function AiFeatureToggles() {
     <div className="space-y-4">
       <ToggleRow
         label="Funzioni AI"
-        description="Interruttore generale: da spento, l'app non manda niente a nessun modello."
+        description="Interruttore generale: da spento, l'app non manda niente a nessun modello. «Chiedi all'AI sulla tua posta» e «Crea attività dall'email (AI)» dipendono solo da questo interruttore."
         checked={states.master}
         onToggle={() => void setAiMasterEnabled(!states.master)}
       />
