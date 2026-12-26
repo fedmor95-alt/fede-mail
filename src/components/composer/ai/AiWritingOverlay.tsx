@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Editor } from "@tiptap/core";
+import { posToDOMRect, type Editor } from "@tiptap/core";
 import { BubbleMenuPlugin } from "@tiptap/extension-bubble-menu";
 import { PluginKey } from "@tiptap/pm/state";
 import { AiMark } from "@/components/ui/AiMark";
@@ -63,9 +63,10 @@ export function AiWritingOverlay({ ai, editor }: AiWritingOverlayProps) {
 function AiSelectionBar({ ai, editor }: { ai: AiWriting; editor: Editor }) {
   const [element] = useState(() => {
     const created = document.createElement("div");
-    created.className = "z-30";
+    // Above the composer and the notices.
+    created.className = "z-[60]";
     // Out of the flow from the start: it is measured before it is first placed.
-    created.style.position = "absolute";
+    created.style.position = "fixed";
     created.style.width = "max-content";
     created.style.visibility = "hidden";
     return created;
@@ -76,6 +77,19 @@ function AiSelectionBar({ ai, editor }: { ai: AiWriting; editor: Editor }) {
 
   useEffect(() => {
     if (editor.isDestroyed) return;
+    // On top of the page, not inside the text: there the scrolling area would
+    // cut it, and with the first line selected the only place left would be
+    // over the line below. It holds nothing but the bar, because the plugin
+    // hides the bar when the focus goes anywhere outside its parent.
+    const layer = document.createElement("div");
+    document.body.appendChild(layer);
+    // Being outside, it has to be moved whenever anything scrolls under it.
+    const onScroll = () => {
+      if (element.isConnected && !editor.isDestroyed) {
+        editor.view.dispatch(editor.state.tr.setMeta(selectionBarKey, "updatePosition"));
+      }
+    };
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     editor.registerPlugin(
       BubbleMenuPlugin({
         pluginKey: selectionBarKey,
@@ -85,11 +99,18 @@ function AiSelectionBar({ ai, editor }: { ai: AiWriting; editor: Editor }) {
         shouldShow: ({ view }) =>
           // While the user types in "Come vuoi cambiarlo?" the focus is in the bar, not in the editor.
           (view.hasFocus() || element.contains(document.activeElement)) && isRewritableSelection(editor),
+        appendTo: layer,
+        getReferencedVirtualElement: () => {
+          const { from, to } = editor.state.selection;
+          const rect = posToDOMRect(editor.view, from, to);
+          // With the text as its context the bar can tell when the selection has scrolled out of sight.
+          return { getBoundingClientRect: () => rect, getClientRects: () => [rect], contextElement: editor.view.dom };
+        },
         options: {
+          strategy: "fixed",
           placement: "top-start",
           offset: 8,
-          // The reply box scrolls inside the editor itself.
-          scrollTarget: editor.view.dom,
+          hide: true,
           onHide: () => {
             if (askingRef.current) setAsking(false);
           },
@@ -98,7 +119,8 @@ function AiSelectionBar({ ai, editor }: { ai: AiWriting; editor: Editor }) {
     );
     return () => {
       if (!editor.isDestroyed) editor.unregisterPlugin(selectionBarKey);
-      element.remove();
+      document.removeEventListener("scroll", onScroll, { capture: true });
+      layer.remove();
     };
   }, [editor, element]);
 

@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAiRange } from "./aiWritingExtension";
 import { AiWritingOverlay, isRewritableSelection } from "./AiWritingOverlay";
 import type { AiWritingState } from "./engine";
@@ -46,10 +46,42 @@ function selectFocused(first: string, last?: string) {
   });
 }
 
+/**
+ * jsdom lays nothing out, so a small layout is made up here: a window of
+ * 1000 x 800, the text in a scrolling area that starts at 95 (the toolbar is
+ * above it), the selected words on its first line, the bar 300 x 36.
+ */
+const SCROLL_TOP = 95;
+const LINE = { left: 50, top: 100, width: 200, height: 18 };
+const BAR = { width: 300, height: 36 };
+
+function rectOf(element: Element): DOMRect {
+  if (element instanceof HTMLElement && element.style.width === "max-content") return new DOMRect(0, 0, BAR.width, BAR.height);
+  if (element.querySelector(":scope > .ProseMirror")) return new DOMRect(0, SCROLL_TOP, 600, 300);
+  return new DOMRect(0, 0, 1000, 800);
+}
+
 beforeAll(() => {
-  // jsdom lays nothing out: the floating bar is placed at the origin.
-  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
-  Range.prototype.getBoundingClientRect = () => new DOMRect();
+  const line = () => new DOMRect(LINE.left, LINE.top, LINE.width, LINE.height);
+  Range.prototype.getClientRects = () => [line()] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = line;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return rectOf(this);
+  });
+  for (const [name, side] of [
+    ["clientWidth", "width"],
+    ["clientHeight", "height"],
+    ["offsetWidth", "width"],
+    ["offsetHeight", "height"],
+  ] as const) {
+    vi.spyOn(HTMLElement.prototype, name, "get").mockImplementation(function (this: HTMLElement) {
+      return rectOf(this)[side];
+    });
+  }
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
 });
 
 beforeEach(() => {
@@ -124,11 +156,48 @@ describe("the bar on the selection", () => {
     const shown = await screen.findByTestId("ai-selection-bar");
     const labels = Array.from(shown.querySelectorAll("button")).map((button) => button.textContent?.trim());
     expect(labels).toEqual(["Migliora", "Accorcia", "Più formale", "Più cordiale", "Correggi", "Traduci", "Chiedi…"]);
-    // It lives next to the editor, so that it scrolls with the text.
-    expect(editor.view.dom.parentElement?.contains(shown)).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Più formale" }));
     expect(ai.run).toHaveBeenCalledWith({ kind: "rewrite", action: "formal", scope: "selection" });
+  });
+
+  // Inside the scrolling text it had no room above the first line and covered the one below.
+  it("floats over the page, where the scrolling text cannot cut it, and leaves nothing behind", async () => {
+    editor = createTestEditor("<p>Va bene lunedì alle dieci in ufficio.</p>");
+    editor.view.dom.parentElement!.style.overflowY = "auto";
+    const { unmount } = render(<AiWritingOverlay ai={fakeAi()} editor={editor} />);
+    const before = document.body.childElementCount;
+    selectFocused("Va bene lunedì alle dieci");
+    const shown = await screen.findByTestId("ai-selection-bar");
+
+    expect(editor.view.dom.parentElement?.contains(shown)).toBe(false);
+    const placed = shown.parentElement!;
+    expect(placed.style.position).toBe("fixed");
+    // Above the selected line, over the toolbar: the next line stays readable.
+    await waitFor(() => expect(placed.style.top).toBe(`${LINE.top - BAR.height - 8}px`));
+    // Alone in its layer: the focus moving to any other field must hide it.
+    expect(placed.parentElement?.childElementCount).toBe(1);
+    expect(placed.parentElement?.parentElement).toBe(document.body);
+
+    unmount();
+    expect(document.body.childElementCount).toBeLessThan(before);
+    expect(screen.queryByTestId("ai-selection-bar")).toBeNull();
+  });
+
+  it("goes away when another field takes the focus", async () => {
+    editor = createTestEditor("<p>Va bene lunedì alle dieci in ufficio.</p>");
+    render(
+      <>
+        <input aria-label="Oggetto" />
+        <AiWritingOverlay ai={fakeAi()} editor={editor} />
+      </>,
+    );
+    selectFocused("Va bene lunedì alle dieci");
+    await screen.findByTestId("ai-selection-bar");
+
+    act(() => screen.getByLabelText("Oggetto").focus());
+
+    await waitFor(() => expect(screen.queryByTestId("ai-selection-bar")).toBeNull());
   });
 
   it("stays away from a short selection and from the quoted message", async () => {
