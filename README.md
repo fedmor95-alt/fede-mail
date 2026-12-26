@@ -108,7 +108,7 @@ L'aggiornamento automatico sostituisce il `.app` installato con quello nuovo, sc
 
 ## Sviluppo
 
-Servono Node 20+, Rust stable e i [prerequisiti di Tauri](https://tauri.app/start/prerequisites/).
+Servono Node 22.13+, Rust stable e i [prerequisiti di Tauri](https://tauri.app/start/prerequisites/).
 
 ```bash
 npm ci

@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Velo! This guide will help you ge
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) v18+
+- [Node.js](https://nodejs.org/) v22.13+
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/)
 

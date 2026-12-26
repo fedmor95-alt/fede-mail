@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.13+)
 - [Rust](https://www.rust-lang.org/tools/install) (latest stable)
 - Tauri v2 system dependencies ([see Tauri docs](https://v2.tauri.app/start/prerequisites/))
 
