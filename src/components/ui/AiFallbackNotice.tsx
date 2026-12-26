@@ -4,7 +4,12 @@ import { ChatGptPlanNotice } from "./ChatGptPlanNotice";
 
 const VISIBLE_MS = 7000;
 
-/** Says, briefly, that a different model answered because the first was unavailable. */
+/**
+ * Says, briefly, that a different model answered because the first was
+ * unavailable. A line of its own at the foot of the window, which makes room
+ * for it: floating over the page it would cover the buttons of whatever is
+ * there (the reply box, usually). Its parent is the window's column.
+ */
 function FallbackNotice() {
   const notice = useAiStatusStore((s) => s.notice);
   const dismiss = useAiStatusStore((s) => s.dismissNotice);
@@ -23,7 +28,7 @@ function FallbackNotice() {
       role="status"
       onClick={dismiss}
       title="Chiudi"
-      className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] truncate glass-panel rounded-full px-3 py-1 text-xs text-text-secondary shadow-md"
+      className="relative z-50 mt-auto shrink-0 w-full h-4 leading-[0.9375rem] truncate px-3 text-center text-[0.6875rem] text-text-secondary bg-bg-secondary border-t border-border-secondary"
     >
       <span className="text-accent mr-1.5" aria-hidden="true">✦</span>
       {fallbackNoticeText(notice)}

@@ -64,6 +64,14 @@ describe("a thread in its own window", () => {
     expect(useUIStore.getState().assistantPanelVisible).toBe(false);
   });
 
+  // At full height the conversation would push the AI notice below the window's edge.
+  it("lets the conversation give way to the notice at the foot of the window", async () => {
+    render(<ThreadWindow />);
+    const conversation = await screen.findByTestId("thread-view");
+    expect(conversation.parentElement).toHaveClass("flex-1", "min-h-0");
+    expect(conversation.parentElement?.parentElement).toHaveClass("flex", "flex-col", "h-screen");
+  });
+
   it("has the message menu, with «Traduci messaggio»", async () => {
     const heard: unknown[] = [];
     const listener = (event: Event) => heard.push((event as CustomEvent).detail);

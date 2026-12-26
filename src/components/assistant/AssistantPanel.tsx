@@ -238,9 +238,9 @@ function TurnView({
             )}
           </div>
         )}
-        {turn.status === "done" && turn.fellBack && turn.servedBy && (
+        {turn.status === "done" && turn.fallbackNote && (
           <div className="mt-1 text-[0.6875rem] text-text-tertiary">
-            Ha risposto {turn.servedBy.label}: il primo modello non era disponibile.
+            {turn.fallbackNote}
           </div>
         )}
       </div>

@@ -270,6 +270,8 @@ interface TranslateSlotsOptions {
   known?: (string | null)[];
   /** Asked before each request: false stops there, as if the caller had aborted. */
   shouldContinue?: () => boolean;
+  /** Not asked for by the user: each request counts in the day's automatic jobs. */
+  automatic?: boolean;
 }
 
 interface TranslateSlotsResult {
@@ -311,7 +313,7 @@ async function translateSlots(
   options: TranslateSlotsOptions = {},
 ): Promise<TranslateSlotsResult> {
   const feature = options.feature ?? READING_FEATURE;
-  const task: AiTask = { feature, tier: "interactive" };
+  const task: AiTask = { feature, tier: "interactive", ...(options.automatic ? { automatic: true } : {}) };
   const system = piecesPrompt(promptLanguage(targetLang), options);
   const pieces = sendablePieces(slots);
   pieces.forEach((piece, index) => {
@@ -739,8 +741,11 @@ export interface TranslateHtmlOptions {
 
 /**
  * Translates the text of an HTML message, leaving its structure, links and
- * images alone. Web addresses, e-mail addresses, numbers and (when they can
- * be told apart) quoted older messages are not sent. A part the model could
+ * images alone. Not sent: where the links lead (only their words are text),
+ * quoted older messages when they can be told apart, and a piece of text
+ * that is nothing but one web address, one e-mail address or figures. An
+ * address or a number INSIDE a sentence goes with the sentence, and the
+ * model is told to leave it as it is. A part the model could
  * not translate stays in the original language; when no part at all could be
  * translated, or the work was cut short, the call fails. The result is
  * sanitized.
@@ -794,8 +799,11 @@ export interface TranslateMessageOptions {
    * The translation was not asked for by the user (a language translated
    * "always"). A message the models could not translate at all the last
    * time is then not sent to them again: the call fails at once, as it did.
+   * Its requests count in the day's automatic jobs, and stop at their limit.
    */
   automatic?: boolean;
+  /** Waited for once before the first request; not called when the saved translation is enough. */
+  beforeAsking?: () => Promise<void>;
 }
 
 export interface MessageTranslation {
@@ -936,7 +944,9 @@ export async function translateMessage(
   const known = saved?.progress?.mark === mark ? saved.progress.pieces : undefined;
   const knownCount = known?.filter(Boolean).length ?? 0;
 
+  if (knownCount < sources.length) await opts.beforeAsking?.();
   const outcome = await translateSlots(slots, targetLang, {
+    automatic: opts.automatic,
     signal: opts.signal,
     onProgress: opts.onProgress,
     shouldContinue: opts.shouldContinue,

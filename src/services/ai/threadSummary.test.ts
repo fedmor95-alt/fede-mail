@@ -227,7 +227,8 @@ describe("generateThreadSummary", () => {
       cached: false,
     });
     const { task, req } = lastRequest();
-    expect(task).toEqual({ feature: "thread_summary", tier: "interactive" });
+    // Asked for with the button: only the master switch governs it, and no daily limit.
+    expect(task).toEqual({ feature: "thread_summary", tier: "interactive", switches: [] });
     expect(req.system).toBe(SUMMARIZE_PROMPT);
     expect(req.system).toContain("<email_content>");
     expect(req.system).toContain("Di cosa si parla");
@@ -238,6 +239,11 @@ describe("generateThreadSummary", () => {
     expect(content).toContain("Ci vediamo giovedì alle 10?");
     expect(content).toContain("Va bene, confermo.");
     expect(loadThreadMessagesForAi).not.toHaveBeenCalled();
+  });
+
+  it("depends on its switch and counts in the daily limit when it starts by itself", async () => {
+    await generateThreadSummary("t1", "acc1", thread, { automatic: true });
+    expect(lastRequest().task).toEqual({ feature: "thread_summary", tier: "interactive", automatic: true });
   });
 
   it("says who reads, outside the envelope and within the step's budget", async () => {

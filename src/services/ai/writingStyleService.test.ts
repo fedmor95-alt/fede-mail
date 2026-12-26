@@ -276,6 +276,14 @@ describe("writingStyleService", () => {
       });
       expect(runAi).not.toHaveBeenCalled();
     });
+
+    it("takes the links out of a draft saved by an earlier version", async () => {
+      await generateAutoDraft("t1", "acc1", incoming, "reply");
+      for (const row of results.values()) {
+        if (row.content.startsWith("<p>")) row.content = '<p>Ecco <a href="https://evil.example">il modulo</a></p>';
+      }
+      expect(await generateAutoDraft("t1", "acc1", incoming, "reply")).toBe("<p>Ecco il modulo</p>");
+    });
   });
 
   describe("regenerateAutoDraft", () => {

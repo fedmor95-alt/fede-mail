@@ -190,7 +190,7 @@ describe("categorizeNewThreads", () => {
 
   it("stays silent when the day's limit is reached", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(categorizeThreadBatch).mockRejectedValue(new AiError("QUOTA_EXCEEDED"));
+    vi.mocked(categorizeThreadBatch).mockRejectedValue(new AiError("DAILY_LIMIT"));
 
     await categorizeNewThreads("acc1");
 

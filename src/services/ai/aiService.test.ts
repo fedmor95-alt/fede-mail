@@ -137,6 +137,17 @@ describe("asEmailHtml", () => {
   it("removes code fences and anything that could run", () => {
     expect(asEmailHtml('```html\n<p onclick="x()">Ciao</p><iframe src="https://x"></iframe>\n```')).toBe("<p>Ciao</p>");
   });
+
+  // The model reads mail written by strangers: an address it was talked into
+  // must not hide behind the user's own words in a reply.
+  it("keeps the words of a link but not where it leads, and drops anything loaded from outside", () => {
+    const draft = asEmailHtml(
+      '<p>Ecco <a href="https://evil.example/login">la fattura</a> <img src="https://evil.example/p.gif">da pagare.</p>' +
+        '<ul><li style="background:url(https://evil.example/x)"><strong>Subito</strong></li></ul>',
+    );
+    expect(draft).toBe("<p>Ecco la fattura da pagare.</p><ul><li><strong>Subito</strong></li></ul>");
+    expect(asEmailHtml('<a href="https://evil.example"><em>qui</em></a>')).toBe("<em>qui</em>");
+  });
 });
 
 describe("generateSmartReplies", () => {
@@ -159,6 +170,24 @@ describe("generateSmartReplies", () => {
     const { req } = lastCall(runAiJson);
     expect(req.system).toContain('{"replies": [');
     expect(req.system).not.toMatch(/JSON array of exactly/i);
+  });
+
+  it("says when nobody asked for them, so that they count in the daily limit", async () => {
+    answerJson('["Confermo."]');
+    await generateSmartReplies("t1", "acc1", thread, { automatic: true });
+    expect(lastCall(runAiJson).task).toEqual({ feature: "smart_replies", tier: "interactive", automatic: true });
+  });
+
+  it("sends the latest part of a long conversation, not all of it", async () => {
+    answerJson('["Confermo."]');
+    const long = [
+      ...Array.from({ length: 8 }, (_, i) => createMockDbMessage({ id: `old${i}`, body_text: "vecchio testo ".repeat(2_000) })),
+      createMockDbMessage({ id: "last", body_text: "Ci vediamo giovedì?" }),
+    ];
+    await generateSmartReplies("t1", "acc1", long);
+    const content = contentFor(lastCall(runAiJson).req);
+    expect(content.length).toBeLessThan(4_200);
+    expect(content).toContain("Ci vediamo giovedì?");
   });
 
   it("does not pad with canned English replies when the model gives fewer", async () => {
@@ -416,6 +445,15 @@ describe("classifyThreadsBySmartLabels", () => {
     expect((await classifyThreadsBySmartLabels(threads, labelRules)).size).toBe(2);
   });
 
+  it("asks for an answer on every thread, and takes silence for one: no other model is asked", async () => {
+    answer("1:NONE\n2:L2\n3:none");
+    expect([...(await classifyThreadsBySmartLabels(threads, labelRules))]).toEqual([["t2", ["label-orders"]]]);
+    const { req } = lastCall(runAi);
+    expect(req.system).toContain("NUMBER:NONE");
+    expect(req.system).not.toMatch(/do not output a line/i);
+    expect(req.allowEmpty).toBe(true);
+  });
+
   it("runs as an automatic job with label definitions outside the untrusted block", async () => {
     answer("");
     await classifyThreadsBySmartLabels(threads, labelRules);
@@ -436,7 +474,7 @@ describe("classifyThreadsBySmartLabels", () => {
     expect(isAiFeatureUsable).toHaveBeenCalledWith("smart_labels");
 
     isAiFeatureUsable.mockResolvedValue(true);
-    runAi.mockRejectedValue(new AiError("QUOTA_EXCEEDED"));
+    runAi.mockRejectedValue(new AiError("DAILY_LIMIT"));
     expect((await classifyThreadsBySmartLabels(threads, labelRules)).size).toBe(0);
   });
 

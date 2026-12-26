@@ -16,13 +16,6 @@ export const SUMMARY_KIND = "summary";
 export const SUMMARY_COLLAPSED_SETTING = "ai_summary_collapsed";
 /** How many collapsed cards are remembered; the oldest are forgotten first. */
 export const SUMMARY_COLLAPSED_MAX = 200;
-/**
- * How long a long conversation must stay open before its summary is asked
- * for by itself: moving through threads with the keyboard opens each one
- * for an instant, and none of those should cost a whole-conversation call.
- */
-export const SUMMARY_DWELL_MS = 700;
-
 /** Long enough to be worth a summary without being asked. */
 export function isLongThread(messages: DbMessage[]): boolean {
   if (messages.length >= LONG_THREAD_MESSAGES) return true;
@@ -111,6 +104,12 @@ export async function readSavedThreadSummary(
 export interface ThreadSummaryOptions extends AiCallOptions {
   /** Write a new summary even when a valid one is saved. */
   force?: boolean;
+  /**
+   * Nobody clicked: the summary's own switch must be on, and the request
+   * counts in the day's automatic jobs. Asked for with the button, it needs
+   * only the AI to be on.
+   */
+  automatic?: boolean;
   /** Who reads the summary ("Name <address>"), so "Da fare" is about them. */
   reader?: string;
 }
@@ -140,7 +139,7 @@ export async function generateThreadSummary(
   messages: DbMessage[],
   options: ThreadSummaryOptions = {},
 ): Promise<ThreadSummaryResult> {
-  const { force = false, reader, ...call } = options;
+  const { force = false, automatic = false, reader, ...call } = options;
   let thread = messages;
   if (messages.some(lacksBody)) {
     const loaded = await loadThreadMessagesForAi(accountId, threadId).catch(() => []);
@@ -157,7 +156,7 @@ export async function generateThreadSummary(
   // Outside the envelope: it comes from the user's own account, not from mail.
   const readerLine = who ? `\n\nThe reader is: ${who}` : "";
   const { text, servedBy } = await runAi(
-    { feature: "thread_summary", tier: "interactive" },
+    { feature: "thread_summary", tier: "interactive", ...(automatic ? { automatic } : { switches: [] }) },
     {
       system: SUMMARIZE_PROMPT,
       messages: (budget) => [

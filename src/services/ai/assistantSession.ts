@@ -112,7 +112,7 @@ export async function askAssistant(
       cited: result.cited,
       searchedMailbox: result.searchedMailbox,
       servedBy: result.servedBy,
-      fellBack: result.fellBack,
+      fallbackNote: result.fallbackNote,
       error: null,
     });
   } catch (err) {

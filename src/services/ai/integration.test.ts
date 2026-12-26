@@ -277,7 +277,7 @@ describe("router over real HTTP", () => {
     expect(backup.chats).toHaveLength(1);
 
     const { last, notice } = useAiStatusStore.getState();
-    expect(last).toMatchObject({ fellBack: true, firstLabel: "Principale", servedBy: { label: "Riserva" } });
+    expect(last).toMatchObject({ fellBack: true, first: { label: "Principale" }, servedBy: { label: "Riserva" } });
     expect(notice).not.toBeNull();
   });
 

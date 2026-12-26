@@ -399,6 +399,42 @@ describe("translation of a message in the reader", () => {
     expect(translateMessage.mock.calls[1]![2]).toMatchObject({ automatic: false, retry: true });
   });
 
+  it("waits before sending a message opened in passing", async () => {
+    prefs.value = { target: "it", always: ["en"], never: [] };
+    show();
+    await waitFor(() => expect(translateMessage).toHaveBeenCalled());
+    const options = translateMessage.mock.calls[0]![2] as TranslateMessageOptions;
+
+    vi.useFakeTimers();
+    try {
+      let over = false;
+      void options.beforeAsking!().then(() => {
+        over = true;
+      });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(over).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(over).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("goes back to the offer, with no error, when a translation nobody asked for meets the daily limit", async () => {
+    prefs.value = { target: "it", always: ["en"], never: [] };
+    translateMessage.mockRejectedValueOnce(new AiError("DAILY_LIMIT"));
+    show();
+
+    const button = await offerButton();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(translateMessage).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(button);
+    expect(await screen.findByText("Tradotto dall'inglese")).toBeInTheDocument();
+    expect(translateMessage.mock.calls[1]![2]).toMatchObject({ automatic: false });
+    expect(translateMessage.mock.calls[1]![2].beforeAsking).toBeUndefined();
+  });
+
   it("does not start again by itself after the user cancelled", async () => {
     prefs.value = { target: "it", always: ["en"], never: [] };
     translateMessage.mockImplementation(() => new Promise(() => {}));

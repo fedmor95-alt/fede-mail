@@ -799,7 +799,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Linea di fallback",
         summary: "A chi tocca rispondere quando chiedi qualcosa all'AI, e chi subentra se non risponde.",
         description:
-          "La linea di fallback serve per quello che chiedi tu: riassunti, traduzioni, assistente, risposte rapide, aiuto a scrivere, ricerca a parole tue. È un elenco di passi, ognuno con un account e un modello. Si prova il primo; se non risponde si passa al successivo, e così via. Quando risponde un passo diverso dal primo, in basso compare per qualche secondo un avviso che dice chi ha risposto. Un passo che ha dato errore resta in pausa per poco (da mezzo minuto a dieci minuti, secondo l'errore) e nel frattempo viene saltato. Lo stesso account può stare in più passi con modelli diversi: se un modello è troppo occupato, l'altro continua a lavorare.",
+          "La linea di fallback serve per quello che chiedi tu e per quello che ti serve mentre leggi: riassunti, traduzioni, assistente, risposte rapide, aiuto a scrivere, ricerca a parole tue. È un elenco di passi, ognuno con un account e un modello. Si prova il primo; se non risponde si passa al successivo, e così via. Quando risponde un passo diverso dal primo, in basso compare per qualche secondo un avviso che dice chi ha risposto. Un passo che ha dato errore resta in pausa per poco (da mezzo minuto a dieci minuti, secondo l'errore) e nel frattempo viene saltato. Lo stesso account può stare in più passi con modelli diversi: se un modello è troppo occupato, l'altro continua a lavorare.",
         tips: [
           { text: "«Aggiungi passo» mette un nuovo passo in fondo; le frecce «Sposta su» e «Sposta giù» cambiano l'ordine; la X lo toglie." },
           { text: "Metti per primo il modello che preferisci e dopo quelli di riserva." },
@@ -814,10 +814,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Lavori automatici e limite al giorno",
         summary: "Quello che l'AI fa da sola mentre arriva la posta, con quali account e fino a quante volte al giorno.",
         description:
-          "Alcune funzioni lavorano da sole, senza che tu chieda niente: i riassunti nell'elenco, la sezione Prioritarie, le categorie automatiche, le etichette smart, la bozza di risposta già pronta e lo studio del tuo stile di scrittura. Questi lavori usano solo gli account che metti nella sezione «Lavori automatici» di Impostazioni > AI, che ha la sua linea di passi separata dalla linea di fallback: così puoi lasciare a un modello economico il lavoro di tutti i giorni. «Limite al giorno» dice quanti lavori automatici si possono fare al massimo ogni giorno (400 se non lo cambi); accanto vedi quanti ne sono stati fatti oggi. Raggiunto il limite i lavori automatici si fermano e riprendono il giorno dopo; quello che chiedi tu continua a funzionare.",
+          "Alcune funzioni lavorano da sole, senza che tu chieda niente: i riassunti nell'elenco, la sezione Prioritarie, le categorie automatiche, le etichette smart, la bozza di risposta già pronta e lo studio del tuo stile di scrittura. Questi lavori usano solo gli account che metti nella sezione «Lavori automatici» di Impostazioni > AI, che ha la sua linea di passi separata dalla linea di fallback: così puoi lasciare a un modello economico il lavoro di tutti i giorni. «Limite al giorno» dice quanti lavori automatici si possono fare al massimo ogni giorno (400 se non lo cambi); accanto vedi quanti ne sono stati fatti oggi. Nel limite contano anche il riassunto, le risposte rapide e la traduzione «sempre» quando partono da soli all'apertura di un messaggio: questi usano però gli account della linea di fallback. Raggiunto il limite tutto questo si ferma e riprende il giorno dopo; quello che chiedi tu con un pulsante continua a funzionare.",
         tips: [
           { text: "Senza account in «Lavori automatici» questi lavori restano fermi." },
-          { text: "Mettendo 0 nel limite i lavori automatici non partono più." },
+          { text: "Mettendo 0 nel limite l'AI non fa più niente da sola: riassunti, risposte rapide e traduzioni arrivano solo se premi il loro pulsante." },
           { text: "Un account ChatGPT entra nei lavori automatici solo se lo aggiungi tu e confermi: userà il tuo piano anche per questi lavori." },
           { text: "Ogni lavoro automatico ha anche il suo interruttore tra le Funzioni." },
         ],
@@ -844,7 +844,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Riassunto in cima alla conversazione",
         summary: "Di cosa si parla e cosa c'è da fare, senza rileggere tutti i messaggi.",
         description:
-          "Quando apri una conversazione lunga (almeno tre messaggi, oppure uno o due molto lunghi) dopo un attimo compare in cima il riquadro «Riassunto», con due parti: «Di cosa si parla» e, quando qualcuno ti chiede qualcosa, «Da fare». Nelle conversazioni brevi trovi invece il pulsante «✦ Riassumi»: il riassunto si fa solo se lo premi. Il riassunto viene salvato: riaprendo la conversazione lo ritrovi subito. Quando arrivano nuovi messaggi viene aggiornato.",
+          "Quando apri una conversazione lunga (almeno tre messaggi, oppure uno o due molto lunghi) dopo un attimo compare in cima il riquadro «Riassunto», con due parti: «Di cosa si parla» e, quando qualcuno ti chiede qualcosa, «Da fare». Nelle conversazioni brevi trovi invece il pulsante «✦ Riassumi»: il riassunto si fa solo se lo premi. Il riassunto viene salvato: riaprendo la conversazione lo ritrovi subito. Quando arrivano nuovi messaggi viene aggiornato. I riassunti che partono da soli contano nel limite al giorno dei lavori automatici: raggiunto il limite resta il pulsante.",
         tips: [
           { text: "Il pulsante con le frecce rifà il riassunto da capo («Rigenera il riassunto»)." },
           { text: "Clic sull'intestazione del riquadro per chiuderlo: per quella conversazione resta chiuso." },
@@ -859,10 +859,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Traduzione dei messaggi",
         summary: "Leggi nella tua lingua i messaggi scritti in un'altra.",
         description:
-          "Quando apri un messaggio scritto in una lingua diversa dalla tua, sopra il messaggio compare un avviso con il pulsante «Traduci in italiano» (o nella lingua che hai scelto). La traduzione prende il posto del testo, e anche l'oggetto viene tradotto; «Mostra originale» e «Mostra traduzione» passano dall'una all'altro. La lingua viene riconosciuta sul tuo computer: al modello va qualcosa solo quando traduci. Indirizzi, link e numeri non vengono mandati, e la traduzione viene salvata, così la seconda volta è immediata.",
+          "Quando apri un messaggio scritto in una lingua diversa dalla tua, sopra il messaggio compare un avviso con il pulsante «Traduci in italiano» (o nella lingua che hai scelto). La traduzione prende il posto del testo, e anche l'oggetto viene tradotto; «Mostra originale» e «Mostra traduzione» passano dall'una all'altro. La lingua viene riconosciuta sul tuo computer: al modello va qualcosa solo quando traduci. Un indirizzo, un link o un numero che sta da solo non viene mandato; quelli dentro una frase vanno al modello insieme alla frase, con la richiesta di lasciarli come sono. La traduzione viene salvata, così la seconda volta è immediata.",
         tips: [
           { text: "Dal menu dei tre puntini dell'avviso: «Traduci sempre» quella lingua, «Non tradurre mai» quella lingua, oppure «Traduci in…» per un'altra lingua." },
-          { text: "Con «Traduci sempre» i messaggi in quella lingua vengono tradotti appena li apri." },
+          { text: "Con «Traduci sempre» i messaggi in quella lingua vengono tradotti da soli, un attimo dopo che li apri; contano nel limite al giorno dei lavori automatici." },
           { text: "Si può tradurre anche dal menu del tasto destro su un messaggio: «Traduci messaggio»." },
           { text: "In Impostazioni > AI scegli in che lingua tradurre e rivedi le lingue da tradurre sempre o mai." },
         ],
@@ -921,10 +921,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Risposte rapide",
         summary: "Fino a tre risposte brevi proposte sotto la conversazione.",
         description:
-          "Quando apri una conversazione, sotto l'ultimo messaggio compare il riquadro «Risposte rapide» con fino a tre risposte brevi adatte a quel messaggio. Un clic su una risposta apre l'editor con quel testo: puoi modificarlo, e niente parte finché non premi Invia. Le proposte vengono salvate e si rifanno quando arriva un nuovo messaggio.",
+          "Quando ti fermi su una conversazione il cui ultimo messaggio è di qualcun altro, sotto compare il riquadro «Risposte rapide» con fino a tre risposte brevi adatte a quel messaggio. Un clic su una risposta apre l'editor con quel testo: puoi modificarlo, e niente parte finché non premi Invia. Le proposte vengono salvate e si rifanno quando arriva un nuovo messaggio.",
         tips: [
           { text: "Il pulsante con le frecce chiede altre proposte («Aggiorna suggerimenti»)." },
           { text: "Sono un punto di partenza: rileggi sempre prima di inviare." },
+          { text: "Contano nel limite al giorno dei lavori automatici: raggiunto il limite, le chiedi tu con «✦ Proponi risposte»." },
           { text: "L'interruttore è «Risposte rapide»." },
         ],
         relatedSettingsTab: "ai",
@@ -964,7 +965,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Cosa viene mandato al modello, e come spegnere tutto",
         summary: "Un interruttore per ogni funzione, con scritto cosa manda; uno generale per spegnerle tutte.",
         description:
-          "In Impostazioni > AI, sotto «Funzioni», ogni funzione ha un interruttore con scritto cosa viene mandato al modello e quando. Lettura: il riassunto manda il testo della conversazione, con il tuo nome e indirizzo; la traduzione manda oggetto e testo del messaggio; l'assistente manda la domanda, la conversazione aperta, il tuo nome e i tuoi indirizzi e, se serve cercare, il testo delle email trovate. Scrittura: le risposte rapide e la bozza già pronta mandano la conversazione; «Scrivi con l'AI» manda le tue istruzioni, il testo che stai scrivendo, oggetto e destinatari e, se rispondi, la conversazione; «Bozze nel tuo stile» manda, una volta per casella, alcune email che hai inviato. Posta in arrivo: riassunti nell'elenco e Prioritarie mandano mittente, oggetto e testo delle email arrivate da poco; categorie ed etichette smart mandano mittente, oggetto e anteprima delle email nuove. Ricerca: «Cerca a parole tue» manda la frase, i tuoi indirizzi e i nomi delle tue etichette. Con una funzione spenta l'app non manda niente per quella funzione, e i suoi pulsanti spariscono.",
+          "In Impostazioni > AI, sotto «Funzioni», ogni funzione ha un interruttore con scritto cosa viene mandato al modello e quando. Lettura: il riassunto manda il testo della conversazione, con il tuo nome e indirizzo; la traduzione manda oggetto e testo del messaggio; l'assistente manda la domanda, la conversazione aperta, il tuo nome e i tuoi indirizzi e, se serve cercare, il testo delle email trovate. Scrittura: le risposte rapide mandano gli ultimi messaggi della conversazione, la bozza già pronta tutta la conversazione; «Scrivi con l'AI» manda le tue istruzioni, il testo che stai scrivendo, oggetto e destinatari e, se rispondi, la conversazione; «Bozze nel tuo stile» manda, una volta per casella, alcune email che hai inviato. Posta in arrivo: riassunti nell'elenco e Prioritarie mandano mittente, oggetto e testo delle email arrivate da poco; categorie ed etichette smart mandano mittente, oggetto e anteprima delle email nuove. Ricerca: «Cerca a parole tue» manda la frase, i tuoi indirizzi e i nomi delle tue etichette. Con una funzione spenta l'app non manda niente per quella funzione, e i suoi pulsanti spariscono.",
         tips: [
           { text: "Per spegnere tutto: Impostazioni > AI > «Funzioni AI». Da spento l'app non manda niente a nessun modello." },
           { text: "«Chiedi all'AI sulla tua posta» (tasto i) e «Crea attività dall'email (AI)» (tasto t) non hanno un interruttore loro: si spengono solo con «Funzioni AI»." },

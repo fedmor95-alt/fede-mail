@@ -10,7 +10,7 @@ function fallBack() {
       tier: "interactive",
       servedBy: { accountId: "b", label: "Gemini", kind: "gemini", model: "gemini-3.8-flash" },
       fellBack: true,
-      firstLabel: "Claude",
+      first: { accountId: "a", label: "Claude", model: "claude-haiku-5-5" },
     });
   });
 }
@@ -39,6 +39,12 @@ describe("AiFallbackNotice", () => {
       vi.advanceTimersByTime(7_100);
     });
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("takes its own line instead of covering what is under it", () => {
+    render(<AiFallbackNotice />);
+    fallBack();
+    expect(screen.getByRole("status").className).not.toMatch(/\b(?:fixed|absolute)\b/);
   });
 
   it("closes on click", () => {

@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { AiProviderClient, AiRequest, ModelOption } from "../types";
 import { DEFAULT_MAX_TOKENS, REASONING_HEADROOM_TOKENS } from "../types";
 import { AiError } from "../errors";
-import { checkWith, classify } from "./shared";
+import { checkWith, classify, truncatedAnswer } from "./shared";
 
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
@@ -43,6 +43,9 @@ export function createClaudeProvider(apiKey: string, model: string): AiProviderC
         // A refusal can arrive after some text was streamed: the caller must
         // discard it (the router does, through onRestart).
         if (message.stop_reason === "refusal") throw new AiError("REFUSED");
+        if (message.stop_reason === "max_tokens" || message.stop_reason === "model_context_window_exceeded") {
+          throw truncatedAnswer();
+        }
 
         return message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
       } catch (err) {

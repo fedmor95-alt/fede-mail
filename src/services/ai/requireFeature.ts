@@ -1,5 +1,6 @@
 import { AiError } from "./errors";
-import { getAiFeature, isAiFeatureEnabled, isAiMasterEnabled, type AiFeatureId } from "./features";
+import { isAiFeatureEnabled, isAiMasterEnabled, type AiFeatureId } from "./features";
+import { AI_OFF_SENTENCE, featureOffSentence } from "./featureSwitches";
 
 /**
  * Fails, with a sentence for the user, when the feature (or all of AI) is
@@ -11,7 +12,7 @@ import { getAiFeature, isAiFeatureEnabled, isAiMasterEnabled, type AiFeatureId }
 export async function requireAiFeature(id: AiFeatureId): Promise<void> {
   if (await isAiFeatureEnabled(id)) return;
   if (!(await isAiMasterEnabled())) {
-    throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
+    throw new AiError("NOT_CONFIGURED", AI_OFF_SENTENCE);
   }
-  throw new AiError("NOT_CONFIGURED", `La funzione «${getAiFeature(id).label}» è spenta nelle impostazioni.`);
+  throw new AiError("NOT_CONFIGURED", featureOffSentence(id));
 }

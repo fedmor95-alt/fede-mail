@@ -74,13 +74,13 @@ describe("the assistant on a real line", () => {
 
     const first = await ask("Riassumi");
     expect(first.servedBy.label).toBe("B");
-    expect(first.fellBack).toBe(true);
+    expect(first.fallbackNote).toBe("Ha risposto B · b-model perché A non era disponibile");
 
     // The first account is in its cool-down: it is not even tried, and nothing fails.
     const second = await ask("Quanto costa?");
     expect(a).toHaveBeenCalledTimes(1);
     expect(second.servedBy.label).toBe("B");
-    expect(second.fellBack).toBe(true);
+    expect(second.fallbackNote).toBe(first.fallbackNote);
     // The same thing the app-wide notice is told.
     expect(useAiStatusStore.getState().last?.fellBack).toBe(true);
   });
@@ -91,7 +91,7 @@ describe("the assistant on a real line", () => {
     settings.set("ai_line", JSON.stringify(["a", "b"].map((accountId) => ({ accountId, model: `${accountId}-model` }))));
     const result = await ask("Riassumi");
     expect(result.servedBy.label).toBe("A");
-    expect(result.fellBack).toBe(false);
+    expect(result.fallbackNote).toBeNull();
   });
 
   it("stops the model that is writing, and no other step is tried", async () => {

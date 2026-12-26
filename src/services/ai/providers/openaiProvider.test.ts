@@ -95,6 +95,18 @@ describe("openaiProvider", () => {
     ).rejects.toMatchObject({ code: "REFUSED" });
   });
 
+  it("does not pass off an answer cut at the length limit as a whole one", async () => {
+    mockCreate.mockResolvedValue({ choices: [{ message: { content: "A meta" }, finish_reason: "length" }] });
+    await expect(
+      createOpenAIProvider("sk", "m").generate({ system: "", messages: [] }),
+    ).rejects.toMatchObject({ code: "BAD_RESPONSE", message: expect.stringContaining("interrotta") });
+
+    mockCreate.mockResolvedValue(chunks(delta("A meta"), { choices: [{ delta: {}, finish_reason: "length" }] }));
+    await expect(
+      createOpenAIProvider("sk", "m").generate({ system: "", messages: [], onDelta: () => {} }),
+    ).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+  });
+
   it("classifies errors by status and code", async () => {
     mockCreate.mockRejectedValue(Object.assign(new Error("quota"), { status: 429, code: "insufficient_quota" }));
     await expect(

@@ -122,6 +122,14 @@ beforeEach(() => {
   useModel(obedient);
 });
 
+describe("what is sent", () => {
+  // What the help says: alone they stay here, inside a sentence they go with it, to be left as they are.
+  it("keeps back an address on its own, and sends with its sentence one that is part of it", async () => {
+    await translateEmailHtml("<p>anna@example.com</p><p>Please write to mario@example.com by Friday.</p>", "it");
+    expect(sentTexts()).toEqual(["Please write to mario@example.com by Friday."]);
+  });
+});
+
 describe("translateEmailHtml", () => {
   it("translates the text and leaves the structure, the links and the white space alone", async () => {
     const html =
@@ -601,6 +609,36 @@ describe("translateMessage", () => {
     const result = await translateMessage(message, "it");
     expect(result.subject).toBe("«YOUR ORDER»");
     expect((await translateMessage(message, "it", { automatic: true })).fromCache).toBe(true);
+  });
+
+  it("says when nobody asked for it, and waits before the first request only when there is one to make", async () => {
+    const beforeAsking = vi.fn(async () => {
+      expect(runAiJson).not.toHaveBeenCalled();
+    });
+    await translateMessage(message, "it", { automatic: true, beforeAsking });
+    expect(beforeAsking).toHaveBeenCalledTimes(1);
+    expect(jsonCalls[0]!.task).toMatchObject({ tier: "interactive", automatic: true });
+
+    // Saved: shown at once.
+    expect((await translateMessage(message, "it", { automatic: true, beforeAsking })).fromCache).toBe(true);
+    expect(beforeAsking).toHaveBeenCalledTimes(1);
+
+    jsonCalls = [];
+    await translateMessage(message, "de");
+    expect(jsonCalls[0]!.task.automatic).toBeFalsy();
+  });
+
+  it("sends nothing when the reader moved on during the wait", async () => {
+    let here = true;
+    const reading = translateMessage(message, "it", {
+      automatic: true,
+      beforeAsking: async () => {
+        here = false;
+      },
+      shouldContinue: () => here,
+    });
+    await expect(reading).rejects.toMatchObject({ code: "ABORTED" });
+    expect(runAiJson).not.toHaveBeenCalled();
   });
 
   it("does not remember a failure that was not the models' answer", async () => {

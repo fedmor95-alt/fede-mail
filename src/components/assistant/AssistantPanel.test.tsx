@@ -36,7 +36,7 @@ function answer(over: Partial<AssistantAnswer> = {}): AssistantAnswer {
     cited: [],
     searchedMailbox: false,
     servedBy: { label: "Claude", model: "m-1" },
-    fellBack: false,
+    fallbackNote: null,
     ...over,
   };
 }
@@ -283,10 +283,10 @@ describe("an answer", () => {
   });
 
   it("says which model answered when the first one did not", async () => {
-    answerAssistant.mockResolvedValue(answer({ fellBack: true, servedBy: { label: "ChatGPT", model: "gpt" } }));
+    answerAssistant.mockResolvedValue(answer({ fallbackNote: "Ha risposto ChatGPT · gpt perché Claude non era disponibile" }));
     renderPanel();
     await ask("Riassumi");
-    expect(await screen.findByText("Ha risposto ChatGPT: il primo modello non era disponibile.")).toBeInTheDocument();
+    expect(await screen.findByText("Ha risposto ChatGPT · gpt perché Claude non era disponibile")).toBeInTheDocument();
   });
 
   it("never renders what the model wrote as markup", async () => {

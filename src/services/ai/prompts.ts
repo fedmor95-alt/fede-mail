@@ -104,14 +104,15 @@ Each line inside the tags is one thread: its number (ID), sender, subject and a 
 
 For each thread, decide which labels (if any) apply. A thread can match zero, one, or multiple labels.
 
-Respond with ONLY matching assignments in this exact format, one per line:
+Respond with ONLY one line per thread, in this exact format:
 NUMBER:LABEL_ID_1,LABEL_ID_2
+or, when no label applies:
+NUMBER:NONE
 
 Rules:
-- Only output lines for threads that match at least one label
+- Output one line for every thread, also when no label applies
 - Only use label IDs from the provided label definitions
 - Only use thread numbers from the provided threads
-- If a thread matches no labels, do not output a line for it
 - Do not include any other text, explanations, or formatting`;
 
 export const EXTRACT_TASK_PROMPT = `Extract an actionable task from the following email thread. ${THREAD_SHAPE}

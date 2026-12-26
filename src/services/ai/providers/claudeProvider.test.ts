@@ -114,6 +114,17 @@ describe("claudeProvider", () => {
     }
   });
 
+  it.each(["max_tokens", "model_context_window_exceeded"])(
+    "does not pass off an answer cut short (%s) as a whole one",
+    async (stop) => {
+      mockStream.mockReturnValue(fakeStream(["A meta"], textMessage("A meta", stop)));
+
+      await expect(
+        createClaudeProvider("k", "claude-haiku-5-5").generate({ system: "", messages: [], onDelta: () => {} }),
+      ).rejects.toMatchObject({ code: "BAD_RESPONSE", message: expect.stringContaining("interrotta") });
+    },
+  );
+
   it("throws REFUSED when the model declines, even after streaming text", async () => {
     mockStream.mockReturnValue(fakeStream(["Parte "], { stop_reason: "refusal", content: [] }));
     const deltas: string[] = [];

@@ -1,7 +1,8 @@
 import type { AiAccountKind, AiProviderClient, AiRequest, ModelOption } from "../types";
 import { DEFAULT_MAX_TOKENS, REASONING_HEADROOM_TOKENS } from "../types";
 import { AiError } from "../errors";
-import { checkWith, classify } from "./shared";
+import { normalizeBaseUrl } from "./address";
+import { checkWith, classify, truncatedAnswer } from "./shared";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -31,17 +32,6 @@ export class HttpStatusError extends Error {
     this.code = code;
     this.type = type;
   }
-}
-
-/**
- * The address the API lives at. A bare server address (`http://localhost:11434`)
- * gets `/v1`; an address that already has a path is used as typed.
- */
-export function normalizeBaseUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, "");
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-  const path = withScheme.replace(/^https?:\/\/[^/]+/i, "");
-  return path === "" ? `${withScheme}/v1` : withScheme;
 }
 
 async function tauriFetch(): Promise<FetchLike> {
@@ -81,6 +71,7 @@ interface ChatChunk {
   choices?: {
     delta?: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown };
     message?: { content?: unknown };
+    finish_reason?: unknown;
   }[];
   error?: unknown;
 }
@@ -254,12 +245,14 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
         req.onActivity?.();
 
         const filter = createThinkFilter((text) => req.onDelta?.(text));
+        let finishReason: unknown;
         const isEventStream = (res.headers.get("content-type") ?? "").includes("text/event-stream");
 
         if (streaming && isEventStream) {
           await readEventStream(res, (chunk) => {
             req.onActivity?.();
             if (chunk.error) throw streamError(chunk.error);
+            finishReason = chunk.choices?.[0]?.finish_reason ?? finishReason;
             const content = chunk.choices?.[0]?.delta?.content;
             if (typeof content === "string" && content) filter.push(content);
           });
@@ -267,10 +260,13 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
           // Not streaming, or a server that ignored `stream: true`.
           const body = (await res.json()) as ChatChunk;
           if (body.error) throw streamError(body.error);
+          finishReason = body.choices?.[0]?.finish_reason;
           const content = body.choices?.[0]?.message?.content;
           if (typeof content === "string") filter.push(content);
         }
-        return filter.finish();
+        const text = filter.finish();
+        if (finishReason === "length") throw truncatedAnswer();
+        return text;
       } catch (err) {
         throw classify(err, kind, req.signal);
       }

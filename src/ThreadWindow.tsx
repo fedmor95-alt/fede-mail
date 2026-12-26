@@ -172,7 +172,10 @@ export default function ThreadWindow() {
 
   return (
     <div className="flex flex-col h-screen bg-bg-primary text-text-primary">
-      <ThreadView thread={thread} />
+      {/* Gives way to the AI notice below, which would otherwise end up outside the window. */}
+      <div className="flex-1 min-h-0">
+        <ThreadView thread={thread} />
+      </div>
       <Composer />
       <UndoSendToast />
       <AiFallbackNotice />

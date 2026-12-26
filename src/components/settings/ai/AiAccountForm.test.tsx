@@ -87,6 +87,26 @@ describe("AiAccountForm", () => {
     );
   });
 
+  // Over plain http anyone on the way could read the key, and the mail.
+  it("does not save a key for an address that is not protected, and warns about the mail", async () => {
+    render(<AiAccountForm def={kind("openai_compatible")} account={null} onSaved={vi.fn()} onCancel={vi.fn()} />);
+    const address = screen.getByLabelText("Indirizzo");
+
+    expect(screen.queryByText(/Questo indirizzo non è protetto/)).toBeNull();
+    fireEvent.change(address, { target: { value: "http://ai.example.com:8080" } });
+    expect(screen.getByText(/Questo indirizzo non è protetto: la posta/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Chiave"), { target: { value: "chiave-finta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Aggiungi" }));
+    expect(await screen.findByText(/la chiave potrebbe essere letta da altri/)).toBeInTheDocument();
+    expect(createAiAccount).not.toHaveBeenCalled();
+
+    fireEvent.change(address, { target: { value: "https://ai.example.com" } });
+    expect(screen.queryByText(/Questo indirizzo non è protetto: la posta/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Aggiungi" }));
+    await waitFor(() => expect(createAiAccount).toHaveBeenCalledTimes(1));
+  });
+
   it("edits without ever having the saved key: an empty key field keeps it", async () => {
     const onSaved = vi.fn();
     render(<AiAccountForm def={kind("claude")} account={aiAccount()} onSaved={onSaved} onCancel={vi.fn()} />);

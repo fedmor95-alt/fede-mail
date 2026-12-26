@@ -1,6 +1,7 @@
 import { deleteSetting, getSetting, getSecureSetting, setSetting } from "@/services/db/settings";
 import { createAiAccount, legacyAiAccountId } from "@/services/db/aiAccounts";
 import { isEncrypted } from "@/utils/crypto";
+import { getAiFeature, type AiFeatureId } from "./featureSwitches";
 import { LINE_SETTING_KEYS, type AiLineStep } from "./line";
 import { BACKGROUND_MODELS, DEFAULT_MODELS, resolveModel } from "./types";
 
@@ -28,6 +29,21 @@ export function legacyLocalAddress(saved: string): string {
   return path !== "" && !/\/v1$/i.test(path) ? `${trimmed}/v1` : trimmed;
 }
 
+/** The new jobs that read incoming mail by themselves, as the old automatic categories did. */
+const READS_INCOMING_MAIL: AiFeatureId[] = ["list_summaries", "priority_inbox"];
+
+/**
+ * Who had turned the automatic categories off had said no to the only job
+ * that sent incoming mail to a model by itself: the new ones start off too.
+ */
+async function keepAutomaticReadingOff(): Promise<void> {
+  if ((await getSetting("ai_auto_categorize")) !== "false") return;
+  for (const id of READS_INCOMING_MAIL) {
+    const { settingKey } = getAiFeature(id);
+    if ((await getSetting(settingKey)) === null) await setSetting(settingKey, "false");
+  }
+}
+
 /**
  * Turns the old single-provider settings into AI accounts and the two
  * fallback lines. Runs once, after the database migrations. Never throws: a
@@ -46,9 +62,15 @@ export async function migrateLegacyAiSettings(): Promise<void> {
     if ((await getSetting(MIGRATED_FLAG)) === "true") return;
 
     const saved = await getSetting("ai_provider");
-    // "copilot" (GitHub Models) is retired: it is treated as if nothing were chosen.
-    const active: LegacyKind =
-      saved === "openai" || saved === "gemini" || saved === "ollama" ? saved : "claude";
+    // "copilot" (GitHub Models) is retired: who had chosen it had not chosen
+    // any of the others, whatever keys are still around, so the lines stay
+    // empty until they pick one. Claude is what a choice never made meant.
+    const active: LegacyKind | null =
+      saved === "copilot"
+        ? null
+        : saved === "openai" || saved === "gemini" || saved === "ollama"
+          ? saved
+          : "claude";
 
     const migrated: LegacyKind[] = [];
     let localModel = DEFAULT_MODELS.ollama;
@@ -72,7 +94,7 @@ export async function migrateLegacyAiSettings(): Promise<void> {
       migrated.push(kind);
     }
 
-    if (migrated.includes(active)) {
+    if (active && migrated.includes(active)) {
       const accountId = legacyAiAccountId(active);
       const local = active === "ollama";
       const main: AiLineStep[] = [
@@ -87,6 +109,7 @@ export async function migrateLegacyAiSettings(): Promise<void> {
       }
     }
 
+    await keepAutomaticReadingOff();
     await deleteSetting("copilot_api_key");
     await setSetting(MIGRATED_FLAG, "true");
   } catch (err) {

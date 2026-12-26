@@ -74,6 +74,21 @@ describe("geminiProvider", () => {
     });
   });
 
+  it("does not pass off an answer cut at the length limit as a whole one", async () => {
+    mockGenerate.mockResolvedValue({ text: "A meta", candidates: [{ finishReason: "MAX_TOKENS" }] });
+    await expect(createGeminiProvider("k", "m").generate({ system: "", messages: [] })).rejects.toMatchObject({
+      code: "BAD_RESPONSE",
+      message: expect.stringContaining("interrotta"),
+    });
+
+    mockGenerateStream.mockResolvedValue(
+      iterate({ text: "A meta" }, { text: undefined, candidates: [{ finishReason: "MAX_TOKENS" }] }),
+    );
+    await expect(
+      createGeminiProvider("k", "m").generate({ system: "", messages: [], onDelta: () => {} }),
+    ).rejects.toMatchObject({ code: "BAD_RESPONSE" });
+  });
+
   it("throws REFUSED when the prompt is blocked or the answer stops for safety", async () => {
     mockGenerate.mockResolvedValue({ text: undefined, promptFeedback: { blockReason: "SAFETY" } });
     await expect(

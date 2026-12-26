@@ -87,6 +87,7 @@ describe("aiErrorMessage", () => {
     "AUTH_ERROR",
     "RATE_LIMITED",
     "QUOTA_EXCEEDED",
+    "DAILY_LIMIT",
     "NETWORK_ERROR",
     "REFUSED",
     "MODEL_NOT_FOUND",

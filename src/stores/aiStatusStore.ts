@@ -15,8 +15,8 @@ export interface AiStatusReport {
   servedBy: AiServedBy;
   /** True when the first step of the line did not answer. */
   fellBack: boolean;
-  /** Label of the first step of the line. */
-  firstLabel: string | null;
+  /** The first step of the line, the one that should have answered. */
+  first: { accountId: string; label: string; model: string } | null;
 }
 
 export interface AiStatusEvent extends AiStatusReport {
@@ -51,7 +51,7 @@ export const useAiStatusStore = create<AiStatusState>((set) => ({
       set({ last: event });
       return;
     }
-    const key = `${report.firstLabel}\u0000${report.servedBy.accountId}\u0000${report.servedBy.model}`;
+    const key = `${report.first?.accountId}\u0000${report.first?.model}\u0000${report.servedBy.accountId}\u0000${report.servedBy.model}`;
     if (key === lastNoticeKey && event.at - lastNoticeAt < SAME_NOTICE_QUIET_MS) {
       set({ last: event });
       return;
@@ -64,12 +64,17 @@ export const useAiStatusStore = create<AiStatusState>((set) => ({
   dismissNotice: () => set({ notice: null }),
 }));
 
-/** The sentence shown when another step of the line answered. */
-export function fallbackNoticeText(event: AiStatusReport): string {
-  const who = `${event.servedBy.label} · ${event.servedBy.model}`;
-  return event.firstLabel
-    ? `Ha risposto ${who} perché ${event.firstLabel} non era disponibile`
-    : `Ha risposto ${who}`;
+/**
+ * The sentence that says another step of the line answered, and why. When
+ * both steps are of the same account it names the models: the account that
+ * answered cannot be the one that was not available.
+ */
+export function fallbackNoticeText(event: Pick<AiStatusReport, "servedBy" | "first">): string {
+  const { servedBy, first } = event;
+  const who = `${servedBy.label} · ${servedBy.model}`;
+  if (!first) return `Ha risposto ${who}`;
+  const missing = first.accountId === servedBy.accountId ? first.model || "il primo modello" : first.label;
+  return `Ha risposto ${who} perché ${missing} non era disponibile`;
 }
 
 export function resetAiStatusStore(): void {

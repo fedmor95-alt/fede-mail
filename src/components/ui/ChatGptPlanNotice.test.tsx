@@ -111,7 +111,7 @@ describe("where the notice is shown", () => {
         tier: "interactive",
         servedBy: { accountId: "b", label: "Gemini", kind: "gemini", model: "gemini-3.8-flash" },
         fellBack: true,
-        firstLabel: "ChatGPT",
+        first: { accountId: "c1", label: "ChatGPT", model: "gpt" },
       });
     });
 

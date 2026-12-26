@@ -43,6 +43,23 @@ describe("helpContent", () => {
     }
   });
 
+  // Addresses and numbers inside a sentence do go to the model: see translation.test.ts.
+  it("does not promise that addresses, links and numbers are never sent for translation", () => {
+    const card = getAllCards().find((c) => c.id === "ai-translation");
+    expect(card?.description).not.toMatch(/Indirizzi, link e numeri non vengono mandati/);
+    expect(card?.description).toContain("quelli dentro una frase vanno al modello");
+  });
+
+  it("says that what starts by itself on opening a message counts in the daily limit", () => {
+    const text = (id: string) => {
+      const card = getAllCards().find((c) => c.id === id);
+      return [card?.description, ...(card?.tips ?? []).map((tip) => tip.text)].join(" ");
+    };
+    for (const id of ["ai-background-jobs", "thread-summaries", "ai-translation", "smart-replies"]) {
+      expect(text(id)).toMatch(/limite/);
+    }
+  });
+
   it("no duplicate card IDs across all categories", () => {
     const allCards = getAllCards();
     const ids = allCards.map((c) => c.id);

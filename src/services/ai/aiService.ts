@@ -39,10 +39,37 @@ function background(feature: string): AiTask {
   return { feature, tier: "background" };
 }
 
+/** What a model may put in a message: the shape of the text, nothing that points or loads from elsewhere. */
+const KEPT_TAGS = new Set([
+  "P", "BR", "DIV", "SPAN", "UL", "OL", "LI", "H1", "H2", "H3", "H4", "H5", "H6",
+  "STRONG", "EM", "B", "I", "U", "S", "BLOCKQUOTE", "PRE", "CODE", "HR",
+  "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TD", "TH",
+]);
+
+/**
+ * Leaves only text and its formatting. A link is replaced by its words: its
+ * address may come from the mail the model read, and in a draft it would
+ * hide behind words that look like the user's own. Pictures and anything
+ * else that would be fetched are dropped, and so are all attributes.
+ */
+function keepTextOnly(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  for (const el of [...doc.body.querySelectorAll("*")]) {
+    if (!KEPT_TAGS.has(el.tagName)) {
+      el.replaceWith(...el.childNodes);
+      continue;
+    }
+    for (const { name } of [...el.attributes]) {
+      if (name !== "colspan" && name !== "rowspan") el.removeAttribute(name);
+    }
+  }
+  return doc.body.innerHTML;
+}
+
 /**
  * A model's answer as HTML fit for the editor: code fences removed, plain
  * text turned into paragraphs, and everything passed through the sanitizer
- * (the answer is shaped by mail written by strangers).
+ * and stripped of links (the answer is shaped by mail written by strangers).
  */
 export function asEmailHtml(answer: string): string {
   let text = answer.trim();
@@ -55,7 +82,7 @@ export function asEmailHtml(answer: string): string {
       .map((paragraph) => `<p>${escapeHtml(paragraph.trim()).replace(/\n/g, "<br>")}</p>`)
       .join("");
   }
-  return sanitizeHtml(text);
+  return keepTextOnly(sanitizeHtml(text));
 }
 
 const MAX_SMART_REPLY_CHARS = 300;
@@ -72,34 +99,49 @@ function asSmartReplies(value: unknown): string[] | null {
   return replies.length > 0 ? replies.slice(0, 3) : null;
 }
 
-/** One to three short replies to the latest message (fewer when the model gave fewer usable ones). */
+/** A short answer to the latest message needs the latest messages, not the whole conversation. */
+export const SMART_REPLY_INPUT_CHARS = 4000;
+
+/** The replies saved for the thread as it is now, or null. Asks no model. */
+export async function getSavedSmartReplies(
+  threadId: string,
+  accountId: string,
+  messages: DbMessage[],
+): Promise<string[] | null> {
+  const cached = await getAiResult(accountId, threadId, "smart_replies", "", threadFingerprint(messages));
+  if (!cached) return null;
+  try {
+    return asSmartReplies(JSON.parse(cached.content));
+  } catch {
+    return null; // unreadable: they can be generated again
+  }
+}
+
+/**
+ * One to three short replies to the latest message (fewer when the model
+ * gave fewer usable ones). `automatic` says that nobody asked for them: they
+ * then count in the day's automatic jobs.
+ */
 export async function generateSmartReplies(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
-  options: Pick<AiCallOptions, "signal"> = {},
+  options: Pick<AiCallOptions, "signal"> & { automatic?: boolean } = {},
 ): Promise<string[]> {
   const fingerprint = threadFingerprint(messages);
-  const cached = await getAiResult(accountId, threadId, "smart_replies", "", fingerprint);
-  if (cached) {
-    try {
-      const replies = asSmartReplies(JSON.parse(cached.content));
-      if (replies) return replies;
-    } catch {
-      // unreadable saved result: generate again
-    }
-  }
+  const saved = await getSavedSmartReplies(threadId, accountId, messages);
+  if (saved) return saved;
 
   await requireAiFeature("smart_replies");
   const { value: replies, servedBy } = await runAiJson(
-    interactive("smart_replies"),
+    { ...interactive("smart_replies"), ...(options.automatic ? { automatic: true } : {}) },
     {
       system: SMART_REPLY_PROMPT,
       messages: (budget) => [
         {
           role: "user",
           content: buildThreadContext(messages, {
-            maxChars: roomFor(budget, SMART_REPLY_PROMPT),
+            maxChars: Math.min(SMART_REPLY_INPUT_CHARS, roomFor(budget, SMART_REPLY_PROMPT)),
             newestFirstPriority: true,
           }),
         },
@@ -238,9 +280,11 @@ export async function classifyThreadsBySmartLabels(
         return [{ role: "user", content: `${intro}${wrapEmailContent(kept.join("\n"))}` }];
       },
       maxTokens: 100 + threads.length * 30,
+      // Most mail matches no label: a model that says so with silence has answered.
+      allowEmpty: true,
     }));
   } catch (err) {
-    if (err instanceof AiError && (err.code === "NOT_CONFIGURED" || err.code === "QUOTA_EXCEEDED")) return assignments;
+    if (err instanceof AiError && (err.code === "NOT_CONFIGURED" || err.code === "DAILY_LIMIT")) return assignments;
     throw err;
   }
 

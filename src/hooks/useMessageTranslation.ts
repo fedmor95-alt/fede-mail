@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DbMessage } from "@/services/db/messages";
 import { AiError, aiErrorMessage } from "@/services/ai/errors";
+import { AUTOMATIC_DWELL_MS } from "@/services/ai/dwell";
 import { COMMON_TRANSLATION_TARGETS } from "@/services/ai/languageNames";
 import type { DetectedLanguage } from "@/services/ai/translation";
 import {
@@ -207,6 +208,10 @@ export function useMessageTranslation(message: DbMessage, expanded: boolean): Me
               signal,
               retry: how.retry === true,
               automatic: how.automatic === true,
+              // A message only passed through is not sent: by the end of the wait the reader has moved on.
+              ...(how.automatic
+                ? { beforeAsking: () => new Promise<void>((resolve) => setTimeout(resolve, AUTOMATIC_DWELL_MS)) }
+                : {}),
               shouldContinue: () => !run.leaving,
               onProgress: (done, total) => {
                 if (!signal.aborted) update(key, { progress: { done, total } });
@@ -219,8 +224,12 @@ export function useMessageTranslation(message: DbMessage, expanded: boolean): Me
           // Whoever stopped it has already said what the message shows now.
           if (signal.aborted) return;
           const code = err instanceof AiError ? err.code : null;
-          // Stopped because nobody was looking, or because translation has been switched off meanwhile.
-          const quiet = code === "ABORTED" || (code === "NOT_CONFIGURED" && !(await refreshTranslationUsable()));
+          // Stopped because nobody was looking, because translation has been switched off meanwhile, or, for a
+          // translation nobody asked for, at the day's limit: the offer to translate says all there is to say.
+          const quiet =
+            code === "ABORTED" ||
+            (how.automatic === true && code === "DAILY_LIMIT") ||
+            (code === "NOT_CONFIGURED" && !(await refreshTranslationUsable()));
           if (signal.aborted) return;
           update(
             key,

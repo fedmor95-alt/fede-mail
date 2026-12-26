@@ -7,7 +7,7 @@ function report(overrides: Partial<AiStatusReport> = {}): AiStatusReport {
     tier: "interactive",
     servedBy: { accountId: "b", label: "Gemini", kind: "gemini", model: "gemini-3.8-flash" },
     fellBack: true,
-    firstLabel: "Claude",
+    first: { accountId: "a", label: "Claude", model: "claude-haiku-5-5" },
     ...overrides,
   };
 }
@@ -26,7 +26,7 @@ describe("aiStatusStore", () => {
 
   it("raises a notice when an interactive request fell back", () => {
     useAiStatusStore.getState().report(report());
-    expect(useAiStatusStore.getState().notice).toMatchObject({ firstLabel: "Claude" });
+    expect(useAiStatusStore.getState().notice).toMatchObject({ first: { label: "Claude" } });
   });
 
   it("stays quiet for automatic jobs", () => {
@@ -61,6 +61,13 @@ describe("aiStatusStore", () => {
   it("writes the notice in plain Italian", () => {
     expect(fallbackNoticeText(report())).toBe(
       "Ha risposto Gemini · gemini-3.8-flash perché Claude non era disponibile",
+    );
+  });
+
+  it("names the models when the same account answered with another one", () => {
+    const servedBy = { accountId: "a", label: "Ollama", kind: "ollama", model: "finto-piccolo" } as const;
+    expect(fallbackNoticeText(report({ servedBy, first: { accountId: "a", label: "Ollama", model: "finto-grande" } }))).toBe(
+      "Ha risposto Ollama · finto-piccolo perché finto-grande non era disponibile",
     );
   });
 });

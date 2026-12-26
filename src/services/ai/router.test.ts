@@ -44,6 +44,7 @@ import {
 } from "./router";
 import { AiError, aiErrorMessageForCode, type AiErrorCode } from "./errors";
 import { notifyAiConfigChanged } from "./configEvents";
+import { AI_OFF_SENTENCE, featureOffSentence, setAiFeatureEnabled, setAiMasterEnabled } from "./featureSwitches";
 import { getProviderClient } from "./providerManager";
 import { resetAiStatusStore, useAiStatusStore } from "@/stores/aiStatusStore";
 import type { AiAccount, AiAccountKind, AiRequest } from "./types";
@@ -216,7 +217,7 @@ describe("router", () => {
       await runAi(ask, hello);
 
       const { notice } = useAiStatusStore.getState();
-      expect(notice).toMatchObject({ fellBack: true, firstLabel: "A", servedBy: { label: "B", model: "b-model" } });
+      expect(notice).toMatchObject({ fellBack: true, first: { accountId: "a", label: "A", model: "a-model" }, servedBy: { label: "B", model: "b-model" } });
     });
 
     it("skips an account without a key, or without a sign-in it can use, without calling it", async () => {
@@ -1000,7 +1001,7 @@ describe("router", () => {
       await runAi(job, hello);
 
       expect(await getBackgroundBudget()).toEqual({ used: 2, cap: 2, remaining: 0 });
-      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "DAILY_LIMIT" });
       expect(a).toHaveBeenCalledTimes(2);
     });
 
@@ -1032,7 +1033,7 @@ describe("router", () => {
       await runAi(job, hello);
       resetAiRouterState();
       expect((await getBackgroundBudget()).used).toBe(1);
-      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "DAILY_LIMIT" });
 
       vi.setSystemTime(new Date(2026, 11, 24, 0, 5));
       expect((await getBackgroundBudget()).used).toBe(0);
@@ -1055,7 +1056,7 @@ describe("router", () => {
       expect((await getBackgroundBudget()).used).toBe(4);
       await runAi(job, hello);
       expect(settings.get("ai_background_usage")).toBe(`${day}:5`);
-      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "DAILY_LIMIT" });
     });
 
     it("stops at the cap reached by another window", async () => {
@@ -1067,8 +1068,189 @@ describe("router", () => {
       const [day] = (settings.get("ai_background_usage") ?? "").split(":");
       settings.set("ai_background_usage", `${day}:3`);
 
-      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+      await expect(runAi(job, hello)).rejects.toMatchObject({ code: "DAILY_LIMIT" });
       expect(a).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("switches, read again before every step", () => {
+    const summary = { feature: "thread_summary", tier: "interactive" as const };
+
+    /** The first step fails only when told to, so something can change meanwhile. */
+    function slowFailure(id: string): () => void {
+      let fail: () => void = () => {};
+      addAccount(id).mockImplementation(
+        () =>
+          new Promise<string>((_, reject) => {
+            fail = () => reject(new AiError("NETWORK_ERROR"));
+          }),
+      );
+      return () => fail();
+    }
+
+    it("does not send the mail to the next account when the feature was turned off in another window", async () => {
+      const fail = slowFailure("a");
+      const b = addAccount("b");
+      setLine("interactive", "a", "b");
+
+      const answer = runAi(summary, hello);
+      await vi.waitFor(() => expect(clients.get("a")?.generate).toHaveBeenCalled());
+      // Another window: only the saved setting changes, no notice arrives here.
+      settings.set("ai_auto_summarize", "false");
+      fail();
+
+      await expect(answer).rejects.toMatchObject({
+        code: "NOT_CONFIGURED",
+        message: featureOffSentence("thread_summary"),
+      });
+      expect(b).not.toHaveBeenCalled();
+    });
+
+    it("stops a request under way when AI is turned off, without blaming the account", async () => {
+      const a = addAccount("a");
+      a.mockImplementation((req) => {
+        req.onDelta?.("Inizio");
+        return hanging(req);
+      });
+      const b = addAccount("b");
+      setLine("interactive", "a", "b");
+      const onRestart = vi.fn();
+
+      const answer = runAi(summary, { ...hello, onDelta: vi.fn(), onRestart });
+      await vi.waitFor(() => expect(a).toHaveBeenCalled());
+      await setAiMasterEnabled(false);
+
+      await expect(answer).rejects.toMatchObject({ code: "NOT_CONFIGURED", message: AI_OFF_SENTENCE });
+      expect(a.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      expect(onRestart).toHaveBeenCalledTimes(1);
+      expect(b).not.toHaveBeenCalled();
+      settings.set("ai_enabled", "true");
+      expect((await getLineStatus("interactive"))[0]?.cooldown).toBeNull();
+    });
+
+    it("leaves alone a request of another feature", async () => {
+      let finish: () => void = () => {};
+      const a = addAccount("a");
+      a.mockImplementation(
+        () =>
+          new Promise<string>((resolve) => {
+            finish = () => resolve("fatto");
+          }),
+      );
+      setLine("interactive", "a");
+
+      const answer = runAi(summary, hello);
+      await vi.waitFor(() => expect(a).toHaveBeenCalled());
+      await setAiFeatureEnabled("smart_replies", false);
+      finish();
+
+      await expect(answer).resolves.toMatchObject({ text: "fatto" });
+    });
+
+    it("does not start a job whose switch went off while it waited its turn", async () => {
+      let finish: () => void = () => {};
+      const a = addAccount("a");
+      a.mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            finish = () => resolve("fatto");
+          }),
+      );
+      setLine("background", "a");
+
+      const before = runAi(job, hello);
+      const waiting = runAi({ feature: "auto_categorize", tier: "background" }, hello);
+      await vi.waitFor(() => expect(a).toHaveBeenCalledTimes(1));
+      settings.set("ai_auto_categorize", "false");
+      finish();
+      await before;
+
+      await expect(waiting).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+      expect(a).toHaveBeenCalledTimes(1);
+      expect((await getBackgroundBudget()).used).toBe(1);
+    });
+
+    it("does not use an account taken off the line while the first one was answering", async () => {
+      const fail = slowFailure("a");
+      const b = addAccount("b");
+      const c = addAccount("c");
+      setLine("interactive", "a", "b", "c");
+
+      const answer = runAi(ask, hello);
+      await vi.waitFor(() => expect(clients.get("a")?.generate).toHaveBeenCalled());
+      setLine("interactive", "a", "c");
+      fail();
+
+      await expect(answer).resolves.toMatchObject({ text: "answer from c", first: { label: "A" } });
+      expect(b).not.toHaveBeenCalled();
+      expect(c).toHaveBeenCalledTimes(1);
+    });
+
+    it("needs one of the switches named by the task, or only the master one when it names none", async () => {
+      addAccount("a");
+      setLine("interactive", "a");
+      settings.set("ai_list_summaries", "false");
+      settings.set("ai_auto_summarize", "false");
+      const either = { ...ask, switches: ["list_summaries", "priority_inbox"] as const };
+
+      await expect(runAi(either, hello)).resolves.toBeDefined();
+      settings.set("ai_priority_inbox", "false");
+      await expect(runAi(either, hello)).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+
+      await expect(runAi(summary, hello)).rejects.toMatchObject({ code: "NOT_CONFIGURED" });
+      await expect(runAi({ ...summary, switches: [] }, hello)).resolves.toBeDefined();
+      settings.set("ai_enabled", "false");
+      await expect(runAi({ ...summary, switches: [] }, hello)).rejects.toMatchObject({ message: AI_OFF_SENTENCE });
+    });
+  });
+
+  describe("work nobody clicked for, on the interactive line", () => {
+    const unasked = { feature: "test", tier: "interactive" as const, automatic: true };
+
+    it("counts in the daily cap and stops there, while clicks go on", async () => {
+      const a = addAccount("a");
+      setLine("interactive", "a");
+      settings.set("ai_background_daily_cap", "1");
+
+      await runAi(unasked, hello);
+      expect((await getBackgroundBudget()).used).toBe(1);
+      await expect(runAi(unasked, hello)).rejects.toMatchObject({
+        code: "DAILY_LIMIT",
+        message: aiErrorMessageForCode("DAILY_LIMIT"),
+      });
+      expect(a).toHaveBeenCalledTimes(1);
+
+      await expect(runAi(ask, hello)).resolves.toBeDefined();
+      expect((await getBackgroundBudget()).used).toBe(1);
+    });
+
+    it("does not wait behind the background jobs", async () => {
+      addAccount("slow").mockImplementation(hanging);
+      addAccount("a");
+      setLine("background", "slow");
+      setLine("interactive", "a");
+      const stop = new AbortController();
+      const background = runAi(job, { ...hello, signal: stop.signal });
+      await vi.waitFor(() => expect(clients.get("slow")?.generate).toHaveBeenCalled());
+
+      await expect(runAi(unasked, hello)).resolves.toMatchObject({ text: "answer from a" });
+      stop.abort();
+      await expect(background).rejects.toMatchObject({ code: "ABORTED" });
+    });
+  });
+
+  describe("an empty answer", () => {
+    it("is one more failure, unless the caller can use it", async () => {
+      const a = addAccount("a");
+      const b = addAccount("b");
+      a.mockResolvedValue("");
+      setLine("background", "a", "b");
+
+      await expect(runAi(job, { ...hello, allowEmpty: true })).resolves.toMatchObject({ text: "", fellBack: false });
+      expect(b).not.toHaveBeenCalled();
+
+      await expect(runAi(job, hello)).resolves.toMatchObject({ text: "answer from b" });
+      expect(a).toHaveBeenCalledTimes(2);
     });
   });
 

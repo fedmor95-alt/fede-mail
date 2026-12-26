@@ -91,7 +91,8 @@ export async function generateAutoDraft(
 ): Promise<string> {
   const fingerprint = threadFingerprint(messages);
   const cached = await getAiResult(accountId, threadId, AUTO_DRAFT_KIND, mode, fingerprint);
-  if (cached) return cached.content;
+  // Cleaned again: a draft saved by an earlier version may still hold links.
+  if (cached) return asEmailHtml(cached.content);
   await requireAiFeature("auto_draft");
 
   // The draft is still worth having when the style cannot be worked out.

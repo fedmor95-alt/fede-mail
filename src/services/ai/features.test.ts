@@ -20,6 +20,7 @@ import {
   onAiFeaturesChanged,
   setAiFeatureEnabled,
   setAiMasterEnabled,
+  switchedOffReason,
   type AiFeatureId,
 } from "./features";
 import { isAiAvailable } from "./router";
@@ -157,5 +158,20 @@ describe("AI feature registry", () => {
     expect(states.features.priority_inbox).toBe(false);
     expect(states.features.thread_summary).toBe(true);
     expect(Object.keys(states.features)).toHaveLength(AI_FEATURES.length);
+  });
+});
+
+describe("switchedOffReason", () => {
+  it("wants the master switch and at least one of the switches", async () => {
+    const both = ["list_summaries", "priority_inbox"] as const;
+    expect(await switchedOffReason(both)).toBeNull();
+    settings.set("ai_list_summaries", "false");
+    expect(await switchedOffReason(both)).toBeNull();
+    settings.set("ai_priority_inbox", "false");
+    expect(await switchedOffReason(both)).toBe("La funzione «Riassunti nell'elenco» è spenta nelle impostazioni.");
+    expect(await switchedOffReason([])).toBeNull();
+
+    settings.set("ai_enabled", "false");
+    expect(await switchedOffReason([])).toMatch(/^Le funzioni AI sono spente/);
   });
 });

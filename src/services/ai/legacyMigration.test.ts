@@ -181,8 +181,42 @@ describe("migrateLegacyAiSettings", () => {
 
     expect([...created.keys()]).toEqual(["legacy-openai"]);
     expect(settings.has("copilot_api_key")).toBe(false);
-    // With copilot selected the choice counts as never made, which means Claude: OpenAI was not it.
     expect(line("ai_line")).toBeUndefined();
+  });
+
+  it("does not start sending mail to Claude because of an old key when GitHub Models was the choice", async () => {
+    settings.set("ai_provider", "copilot");
+    settings.set("claude_api_key", "sk-ant-old");
+
+    await migrateLegacyAiSettings();
+
+    expect([...created.keys()]).toEqual(["legacy-claude"]);
+    expect(line("ai_line")).toBeUndefined();
+    expect(line("ai_background_line")).toBeUndefined();
+  });
+
+  it("keeps the new automatic reading of incoming mail off for who had turned the automatic categories off", async () => {
+    settings.set("claude_api_key", "sk-ant");
+    settings.set("ai_auto_categorize", "false");
+
+    await migrateLegacyAiSettings();
+
+    expect(settings.get("ai_list_summaries")).toBe("false");
+    expect(settings.get("ai_priority_inbox")).toBe("false");
+  });
+
+  it("leaves those switches alone when the user has set them, or never turned the categories off", async () => {
+    settings.set("ai_auto_categorize", "false");
+    settings.set("ai_list_summaries", "true");
+    await migrateLegacyAiSettings();
+    expect(settings.get("ai_list_summaries")).toBe("true");
+    expect(settings.get("ai_priority_inbox")).toBe("false");
+
+    settings.clear();
+    settings.set("ai_auto_categorize", "true");
+    await migrateLegacyAiSettings();
+    expect(settings.has("ai_list_summaries")).toBe(false);
+    expect(settings.has("ai_priority_inbox")).toBe(false);
   });
 
   it("leaves the old keys in place: each one goes when its account is deleted", async () => {

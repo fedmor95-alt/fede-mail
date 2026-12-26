@@ -59,7 +59,7 @@ describe("a chat per conversation", () => {
       searchedMailbox: false,
       error: null,
       servedBy: null,
-      fellBack: false,
+      fallbackNote: null,
     });
   });
 

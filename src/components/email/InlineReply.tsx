@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -11,7 +11,6 @@ import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
 import { getDefaultSignature } from "@/services/db/signatures";
-import { getAliasesForAccount } from "@/services/db/sendAsAliases";
 import { sanitizeHtml } from "@/utils/sanitize";
 import {
   isAutoDraftEnabled,
@@ -20,6 +19,7 @@ import {
   type AutoDraftMode,
 } from "@/services/ai/writingStyleService";
 import { AiMark } from "@/components/ui/AiMark";
+import { useOwnAddresses } from "@/hooks/useOwnAddresses";
 import { AI_WRITING_SHORTCUT_LABEL, AiWriting } from "@/components/composer/ai/aiWritingExtension";
 import { AiWritingOverlay } from "@/components/composer/ai/AiWritingOverlay";
 import { AiWritingRow } from "@/components/composer/ai/AiWritingRow";
@@ -82,24 +82,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   const editorRef = useRef(editor);
   editorRef.current = editor;
 
-  // Every address of the user's: the accounts, and the addresses they send
-  // as. A message sent from one of them is not a message received.
-  const [aliasAddresses, setAliasAddresses] = useState<string[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all(accounts.map((a) => getAliasesForAccount(a.id).catch(() => [])))
-      .then((lists) => {
-        if (!cancelled) setAliasAddresses(lists.flat().map((alias) => alias.email));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [accounts]);
-  const ownAddresses = useMemo(
-    () => [...accounts.map((a) => a.email), ...aliasAddresses],
-    [accounts, aliasAddresses],
-  );
+  const { addresses: ownAddresses } = useOwnAddresses();
   const ai = useAiWriting(editor, {
     // While the automatic draft is being prepared the editor is its own.
     enabled: !autoDraftLoading,
@@ -534,7 +517,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
           )}
           {hasAutoDraft && mode !== "forward" && (
             <>
-              <AiMark className="ml-1" />
+              <AiMark className="ml-1" label="Bozza scritta dall'AI" />
               <button
                 onClick={handleRegenerateDraft}
                 disabled={autoDraftLoading}

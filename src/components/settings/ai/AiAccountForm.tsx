@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/TextField";
 import { createAiAccount, updateAiAccount } from "@/services/db/aiAccounts";
+import { isUnprotectedAddress } from "@/services/ai/providers/address";
 import type { AiAccountFormProps, AiAccountKindDef } from "./accountKinds";
 
 interface Props extends AiAccountFormProps {
@@ -26,6 +27,10 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
   const setters = { baseUrl: setBaseUrl, secret: setSecret };
   const hasSavedSecret = !!account?.hasSecret;
 
+  const unprotected = def.fields.some((f) => f.key === "baseUrl") && isUnprotectedAddress(baseUrl);
+  /** Whether the account will have a key once saved: a typed one, or the one it already has. */
+  const willHaveSecret = secret.trim() !== "" || (hasSavedSecret && !dropSecret);
+
   const missing = (): string | null => {
     if (!label.trim()) return "Scrivi un nome per questo account.";
     for (const field of def.fields) {
@@ -33,6 +38,9 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
       // When editing, an empty key means "keep the one already saved".
       if (field.key === "secret" && hasSavedSecret) continue;
       if (!values[field.key].trim()) return `Compila il campo «${field.label}».`;
+    }
+    if (unprotected && willHaveSecret) {
+      return "Questo indirizzo non è protetto e la chiave potrebbe essere letta da altri. Usa un indirizzo che inizia con https://.";
     }
     return null;
   };
@@ -122,6 +130,12 @@ export function AiAccountForm({ def, account, onSaved, onCancel }: Props) {
                   </button>
                 ))}
               </div>
+            )}
+            {field.key === "baseUrl" && unprotected && (
+              <p className="text-xs text-warning mt-1">
+                Questo indirizzo non è protetto: la posta mandata a questo server potrebbe essere letta da altri lungo il
+                percorso. Se il server lo permette, usa un indirizzo che inizia con https://.
+              </p>
             )}
             {removable && !secret && (
               <p className="text-xs text-text-tertiary mt-1">

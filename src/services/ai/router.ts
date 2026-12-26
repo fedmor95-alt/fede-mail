@@ -1,6 +1,7 @@
 import { bumpDayCounter, getSetting, readDayCounter, setSetting } from "@/services/db/settings";
 import { useAiStatusStore, type AiServedBy } from "@/stores/aiStatusStore";
 import { onAiConfigChanged } from "./configEvents";
+import { isAiFeatureId, onAiFeaturesChanged, switchedOffReason, type AiFeatureId } from "./featureSwitches";
 import { AiError, toAiError, type AiAttempt, type AiErrorCode } from "./errors";
 import { resolveLine, type ResolvedLineStep } from "./line";
 import { textMark } from "./mark";
@@ -14,6 +15,19 @@ export interface AiTask {
   /** Which feature is asking (a feature id, or a short name for internal jobs). */
   feature: string;
   tier: AiTier;
+  /**
+   * The switches that allow the work: at least one must be on, together with
+   * the master switch. Left out, it is the feature's own switch when
+   * `feature` is one of the registry; an empty list says that only the
+   * master switch governs it.
+   */
+  switches?: readonly AiFeatureId[];
+  /**
+   * Nobody asked for it with a click: it is counted in the day's automatic
+   * jobs and stops at their limit, whichever line serves it. Jobs of the
+   * background tier always are.
+   */
+  automatic?: boolean;
 }
 
 export interface AiRunRequest extends Omit<AiRequest, "messages" | "onActivity"> {
@@ -26,6 +40,8 @@ export interface AiRunRequest extends Omit<AiRequest, "messages" | "onActivity">
   onRestart?: () => void;
   /** Overrides how long a step may stay silent before it is abandoned. */
   timeoutMs?: number;
+  /** An empty text is a good answer ("nothing to report"), not a failure to be tried elsewhere. */
+  allowEmpty?: boolean;
 }
 
 export interface AiRunResult {
@@ -38,6 +54,8 @@ export interface AiRunResult {
    * was left alone because it is in cool-down (which leaves no attempt).
    */
   fellBack: boolean;
+  /** The first step of the line, the one that should have answered. */
+  first: { accountId: string; label: string; model: string };
 }
 
 export interface AiLineStepStatus {
@@ -200,6 +218,11 @@ export function inputBudgetFor(account: AiAccount): number {
 const USAGE_KEY = "ai_background_usage";
 const CAP_KEY = "ai_background_daily_cap";
 
+/** Whether a request counts among the automatic jobs of the day. */
+function isAutomatic(task: AiTask): boolean {
+  return task.tier === "background" || task.automatic === true;
+}
+
 /**
  * This window's own jobs today. The count that matters is the shared one in
  * the settings (every window adds to it); this is the floor used when that
@@ -270,15 +293,35 @@ function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw new AiError("ABORTED");
 }
 
-async function isMasterSwitchOn(): Promise<boolean> {
-  return (await getSetting("ai_enabled")) !== "false";
+/** Fails when the switches the task depends on have been turned off, here or in another window. */
+async function requireSwitches(task: AiTask): Promise<void> {
+  const reason = await switchedOffReason(task.switches ?? (isAiFeatureId(task.feature) ? [task.feature] : []));
+  if (reason) throw new AiError("NOT_CONFIGURED", reason);
 }
+
+/** The requests being served or waiting for their turn, each with what stops it when its switch goes off. */
+const activeRuns = new Map<AbortController, AiTask>();
+
+async function stopSwitchedOffRuns(): Promise<void> {
+  for (const [gate, task] of [...activeRuns]) {
+    try {
+      await requireSwitches(task);
+    } catch (err) {
+      // Settings that cannot be read say nothing about the switch.
+      if (err instanceof AiError) gate.abort(err);
+    }
+  }
+}
+
+// What is already on its way to a model is dropped too, not only what comes next.
+onAiFeaturesChanged(() => void stopSwitchedOffRuns());
 
 async function callStep<T>(
   tier: AiTier,
   req: AiRunRequest,
   step: ResolvedLineStep,
   parse: (text: string) => T,
+  gate: AbortSignal,
 ): Promise<T> {
   const { account, model } = step;
   // A failure in the caller's own builder is the caller's to see, unless it
@@ -301,12 +344,14 @@ async function callStep<T>(
       controller.abort();
     }, silenceMs);
   };
-  const onCallerAbort = () => controller.abort();
-  req.signal?.addEventListener("abort", onCallerAbort, { once: true });
+  const onStop = () => controller.abort();
+  req.signal?.addEventListener("abort", onStop, { once: true });
+  gate.addEventListener("abort", onStop, { once: true });
 
   try {
     // The caller may have stopped while the line was being read.
     throwIfAborted(req.signal);
+    gate.throwIfAborted();
     stillAlive();
     const stopped = new Promise<never>((_, reject) => {
       controller.signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
@@ -336,6 +381,7 @@ async function callStep<T>(
   } catch (err) {
     let error: AiError;
     if (req.signal?.aborted) error = new AiError("ABORTED");
+    else if (gate.aborted) error = toAiError(gate.reason);
     else if (timedOut) error = new AiError("TIMEOUT");
     else {
       error = toAiError(err, account.kind);
@@ -347,43 +393,71 @@ async function callStep<T>(
   } finally {
     finished = true;
     clearTimeout(timer);
-    req.signal?.removeEventListener("abort", onCallerAbort);
+    req.signal?.removeEventListener("abort", onStop);
+    gate.removeEventListener("abort", onStop);
   }
 }
 
+const NO_STEPS: Record<AiTier, string | undefined> = {
+  interactive: undefined,
+  // Automatic jobs use only the accounts the user put in their own line.
+  background: "Nessun account AI è abilitato per i lavori automatici.",
+};
+
+interface LineResult<T> {
+  value: T;
+  servedBy: AiServedBy;
+  attempts: AiAttempt[];
+  fellBack: boolean;
+  first: AiRunResult["first"];
+}
+
+/**
+ * Tries the steps of the line until one answers. The switches and the line
+ * are read again before EACH step: a request can wait long for its turn, or
+ * for a slow model that then fails, and what the user has turned off or
+ * taken off the line meanwhile must not get it.
+ */
 async function runLine<T>(
   task: AiTask,
   req: AiRunRequest,
-  steps: ResolvedLineStep[],
   parse: (text: string) => T,
-): Promise<{ value: T; servedBy: AiServedBy; attempts: AiAttempt[]; fellBack: boolean }> {
-  const first = steps[0];
-  if (!first) throw new AiError("NOT_CONFIGURED");
-
-  const pending = [...steps];
-  const errors = new Map<ResolvedLineStep, AiError>();
+  gate: AbortSignal,
+): Promise<LineResult<T>> {
+  /** The step the user chose as the main one, as the line was when the request started. */
+  let first: ResolvedLineStep | undefined;
+  let firstError: AiError | undefined;
+  const tried = new Set<string>();
   const attempts: AiAttempt[] = [];
   let counted = false;
 
-  while (pending.length > 0) {
+  for (;;) {
+    const steps = await readLineSteps(task.tier);
+    throwIfAborted(req.signal);
+    await requireSwitches(task);
+    const pending = steps.filter((s) => !tried.has(modelKey(s)));
+    first ??= pending[0];
+    if (!first) throw new AiError("NOT_CONFIGURED", NO_STEPS[task.tier]);
+
     // Steps in cool-down wait while any other step can still be tried;
     // when nothing else is left they are tried anyway.
     const now = Date.now();
-    const ready = pending.findIndex((s) => !activeCooldown(s, now));
-    const step = pending.splice(ready === -1 ? 0 : ready, 1)[0];
+    const step = pending.find((s) => !activeCooldown(s, now)) ?? pending[0];
     if (!step) break;
+    tried.add(modelKey(step));
 
     let error: AiError;
     const problem = accountProblem(step.account);
     if (problem) {
       error = new AiError(problem);
     } else {
-      if (task.tier === "background" && !counted) {
+      if (isAutomatic(task) && !counted) {
+        if ((await getBackgroundBudget()).remaining <= 0) throw new AiError("DAILY_LIMIT");
         counted = true;
         await countBackgroundJob();
       }
       try {
-        const value = await callStep(task.tier, req, step, parse);
+        const value = await callStep(task.tier, req, step, parse, gate);
         resumeStep(step);
         const servedBy: AiServedBy = {
           accountId: step.account.id,
@@ -391,65 +465,46 @@ async function runLine<T>(
           kind: step.account.kind,
           model: step.model,
         };
-        const fellBack = step !== first;
-        useAiStatusStore.getState().report({
-          feature: task.feature,
-          tier: task.tier,
-          servedBy,
-          fellBack,
-          firstLabel: first.account.label,
-        });
-        return { value, servedBy, attempts, fellBack };
+        const fellBack = modelKey(step) !== modelKey(first);
+        const main = { accountId: first.account.id, label: first.account.label, model: first.model };
+        useAiStatusStore.getState().report({ feature: task.feature, tier: task.tier, servedBy, fellBack, first: main });
+        return { value, servedBy, attempts, fellBack, first: main };
       } catch (err) {
         if (!(err instanceof AiError)) throw err;
-        if (err.code === "ABORTED") throw err;
+        if (err.code === "ABORTED" || gate.aborted) throw err;
         error = err;
         pauseStep(step, error);
       }
     }
-    errors.set(step, error);
+    // The main step's reason is the one worth showing; the earliest one
+    // stands in for it when that step left the line before being tried.
+    if (!firstError || modelKey(step) === modelKey(first)) firstError = error;
     attempts.push({ accountId: step.account.id, model: step.model, error: error.code });
   }
 
-  // The first step is the one the user chose as their main model: its reason
-  // is the one worth showing.
-  const error = errors.get(first) ?? new AiError("NOT_CONFIGURED");
+  const error = firstError ?? new AiError("NOT_CONFIGURED", NO_STEPS[task.tier]);
   error.attempts = attempts;
   throw error;
 }
 
-async function run<T>(
-  task: AiTask,
-  req: AiRunRequest,
-  parse: (text: string) => T,
-): Promise<{ value: T; servedBy: AiServedBy; attempts: AiAttempt[]; fellBack: boolean }> {
+async function run<T>(task: AiTask, req: AiRunRequest, parse: (text: string) => T): Promise<LineResult<T>> {
   throwIfAborted(req.signal);
-  if (!(await isMasterSwitchOn())) {
-    throw new AiError("NOT_CONFIGURED", "Le funzioni AI sono spente. Puoi riaccenderle nelle impostazioni.");
-  }
-
-  const steps = await readLineSteps(task.tier);
-  if (task.tier === "interactive") {
-    if (steps.length === 0) throw new AiError("NOT_CONFIGURED");
-    return runLine(task, req, steps, parse);
-  }
-
-  // Automatic jobs use only the accounts the user put in their own line.
-  if (steps.length === 0) {
-    throw new AiError("NOT_CONFIGURED", "Nessun account AI è abilitato per i lavori automatici.");
-  }
-  const release = await acquireBackgroundSlot();
+  const gate = new AbortController();
+  activeRuns.set(gate, task);
   try {
-    throwIfAborted(req.signal);
-    if ((await getBackgroundBudget()).remaining <= 0) {
-      throw new AiError(
-        "QUOTA_EXCEEDED",
-        "I lavori automatici hanno raggiunto il limite di oggi. Riprendono domani.",
-      );
+    if (task.tier === "interactive") return await runLine(task, req, parse, gate.signal);
+
+    // Nothing to wait in the queue for when it could not run anyway.
+    await requireSwitches(task);
+    if ((await readLineSteps(task.tier)).length === 0) throw new AiError("NOT_CONFIGURED", NO_STEPS[task.tier]);
+    const release = await acquireBackgroundSlot();
+    try {
+      return await runLine(task, req, parse, gate.signal);
+    } finally {
+      release();
     }
-    return await runLine(task, req, steps, parse);
   } finally {
-    release();
+    activeRuns.delete(gate);
   }
 }
 
@@ -459,11 +514,11 @@ async function run<T>(
  * when none does.
  */
 export async function runAi(task: AiTask, req: AiRunRequest): Promise<AiRunResult> {
-  const { value, servedBy, attempts, fellBack } = await run(task, req, (text) => {
-    if (!text.trim()) throw new AiError("BAD_RESPONSE");
+  const { value, ...served } = await run(task, req, (text) => {
+    if (!text.trim() && !req.allowEmpty) throw new AiError("BAD_RESPONSE");
     return text;
   });
-  return { text: value, servedBy, attempts, fellBack };
+  return { text: value, ...served };
 }
 
 /**
@@ -503,7 +558,7 @@ export async function runAiJson<T>(
 /** True when the master switch is on and the tier's line has a usable step. */
 export async function isAiAvailable(tier: AiTier = "interactive"): Promise<boolean> {
   try {
-    if (!(await isMasterSwitchOn())) return false;
+    if ((await switchedOffReason([])) !== null) return false;
     return (await readLineSteps(tier)).some((step) => accountProblem(step.account) === null);
   } catch {
     return false;
@@ -592,5 +647,6 @@ export function resetAiRouterState(): void {
   seenConfig.interactive = undefined;
   seenConfig.background = undefined;
   ownUsage = null;
+  activeRuns.clear();
   backgroundTail = Promise.resolve();
 }

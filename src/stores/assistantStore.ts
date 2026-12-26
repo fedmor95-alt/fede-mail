@@ -28,8 +28,8 @@ export interface AssistantTurn {
   /** The Italian sentence to show when the answer failed. */
   error: string | null;
   servedBy: { label: string; model: string } | null;
-  /** True when the first model of the line did not answer and another one did. */
-  fellBack: boolean;
+  /** The sentence that says another model answered in place of the first one, or null. */
+  fallbackNote: string | null;
   createdAt: number;
 }
 
@@ -121,7 +121,7 @@ export const useAssistantStore = create<AssistantStoreState>((set) => ({
       searchedMailbox: false,
       error: null,
       servedBy: null,
-      fellBack: false,
+      fallbackNote: null,
       createdAt: Date.now(),
     };
     set((state) => {

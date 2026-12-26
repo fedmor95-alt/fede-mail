@@ -38,7 +38,7 @@ function answer(over: Partial<AssistantAnswer> = {}): AssistantAnswer {
     cited: [],
     searchedMailbox: false,
     servedBy: { label: "Claude", model: "m-1" },
-    fellBack: false,
+    fallbackNote: null,
     ...over,
   };
 }
@@ -145,7 +145,7 @@ describe("asking", () => {
     expect(turns()[0]).toMatchObject({ sources: [SOURCE], searchedMailbox: true });
 
     request.resolve(
-      answer({ text: "Giulia manda un preventivo [1].", sources: [SOURCE], cited: [1], searchedMailbox: true, fellBack: true }),
+      answer({ text: "Giulia manda un preventivo [1].", sources: [SOURCE], cited: [1], searchedMailbox: true, fallbackNote: "Ha risposto Claude." }),
     );
     await done;
 
@@ -157,7 +157,7 @@ describe("asking", () => {
       cited: [1],
       searchedMailbox: true,
       servedBy: { label: "Claude", model: "m-1" },
-      fellBack: true,
+      fallbackNote: "Ha risposto Claude.",
       error: null,
     });
     expect(isAssistantBusy(CHAT)).toBe(false);

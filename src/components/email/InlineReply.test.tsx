@@ -423,6 +423,9 @@ describe("InlineReply: writing with AI", () => {
 
     expect(await screen.findByRole("button", { name: "Scrivi con l'AI" })).toBeInTheDocument();
     expect(replyEditor().getHTML()).toBe("<p>Bozza automatica.</p>");
+    // Said in words: a text the user did not write must not pass for theirs.
+    expect(screen.getByText(/Bozza scritta dall'AI/)).toHaveAttribute("title", "Generato dall'AI: può contenere errori");
+    expect(screen.getByTitle("Elimina la bozza")).toBeInTheDocument();
   });
 
   it("does not take a message sent from one of the user's other addresses for the message received", async () => {

@@ -7,9 +7,9 @@ vi.mock("@tauri-apps/plugin-http", () => ({ fetch: pluginFetch }));
 import {
   createOpenAiCompatibleProvider,
   createThinkFilter,
-  normalizeBaseUrl,
   type FetchLike,
 } from "./openaiCompatibleProvider";
+import { isUnprotectedAddress, normalizeBaseUrl } from "./address";
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -47,6 +47,30 @@ describe("normalizeBaseUrl", () => {
     expect(normalizeBaseUrl("http://127.0.0.1:8080/v1/")).toBe("http://127.0.0.1:8080/v1");
     expect(normalizeBaseUrl("https://openrouter.ai/api/v1")).toBe("https://openrouter.ai/api/v1");
     expect(normalizeBaseUrl("192.168.1.20:9931")).toBe("http://192.168.1.20:9931/v1");
+  });
+
+  it.each(["localhost:11434", "nas", "nas.local:8080/llm", "10.0.0.5", "172.20.1.1:80", "[::1]:11434", "[fd00::5]:80"])(
+    "uses plain http for %s, a server of the local network typed without a scheme",
+    (typed) => {
+      expect(normalizeBaseUrl(typed)).toMatch(/^http:\/\//);
+      expect(isUnprotectedAddress(typed)).toBe(false);
+    },
+  );
+
+  it.each(["openrouter.ai/api/v1", "llm.example.com", "172.32.0.1:8080", "8.8.8.8", "10.example.com", "[2001:db8::1]:80"])(
+    "uses https for %s, a server on the internet typed without a scheme",
+    (typed) => {
+      expect(normalizeBaseUrl(typed)).toMatch(/^https:\/\//);
+      expect(isUnprotectedAddress(typed)).toBe(false);
+    },
+  );
+
+  it("tells an address that crosses the internet in clear text", () => {
+    expect(isUnprotectedAddress("http://openrouter.ai/api/v1")).toBe(true);
+    expect(isUnprotectedAddress("HTTP://llm.example.com")).toBe(true);
+    expect(isUnprotectedAddress("https://openrouter.ai/api/v1")).toBe(false);
+    expect(isUnprotectedAddress("http://192.168.1.20:11434")).toBe(false);
+    expect(isUnprotectedAddress("")).toBe(false);
   });
 });
 
@@ -193,6 +217,24 @@ describe("openaiCompatibleProvider", () => {
       code: "MODEL_NOT_FOUND",
     });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not pass off an answer cut at the length limit as a whole one", async () => {
+    const cut = { choices: [{ delta: {}, finish_reason: "length" }] };
+    await expect(
+      provider(async () => sse(event("A meta"), `data: ${JSON.stringify(cut)}\n\n`, "data: [DONE]\n\n")).generate({
+        system: "",
+        messages: [],
+        onDelta: () => {},
+      }),
+    ).rejects.toMatchObject({ code: "BAD_RESPONSE", message: expect.stringContaining("interrotta") });
+
+    await expect(
+      provider(async () => json({ choices: [{ message: { content: "A meta" }, finish_reason: "length" }] })).generate({
+        system: "",
+        messages: [],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_RESPONSE" });
   });
 
   it("lists the server's models from /v1/models", async () => {

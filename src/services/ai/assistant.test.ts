@@ -104,6 +104,7 @@ function answerWith(text: string, attempts: unknown[] = [], fellBack = attempts.
     servedBy: { accountId: "a1", label: "Claude", kind: "claude", model: "m-1" },
     attempts,
     fellBack,
+    first: { accountId: "a0", label: "Ollama", model: "m-0" },
   });
 }
 
@@ -622,7 +623,7 @@ describe("answerAssistant", () => {
       cited: [],
       searchedMailbox: false,
       servedBy: { label: "Claude", model: "m-1" },
-      fellBack: false,
+      fallbackNote: null,
     });
     expect(runAiJson).not.toHaveBeenCalled();
     expect(retrieveForQuestion).not.toHaveBeenCalled();
@@ -976,12 +977,12 @@ describe("answerAssistant", () => {
 
   it("reports when another model answered, as the router says it", async () => {
     answerWith("Risposta.", [{ accountId: "a0", model: "m-0", error: "TIMEOUT" }]);
-    expect((await ask("Riassumi")).fellBack).toBe(true);
+    expect((await ask("Riassumi")).fallbackNote).toBe("Ha risposto Claude · m-1 perché Ollama non era disponibile");
     // The first model was left alone (in cool-down): no failed attempt, but still not the one that answered.
     answerWith("Risposta.", [], true);
-    expect((await ask("Riassumi")).fellBack).toBe(true);
+    expect((await ask("Riassumi")).fallbackNote).toBe("Ha risposto Claude · m-1 perché Ollama non era disponibile");
     answerWith("Risposta.", [], false);
-    expect((await ask("Riassumi")).fellBack).toBe(false);
+    expect((await ask("Riassumi")).fallbackNote).toBeNull();
   });
 
   it("refuses, in Italian, when the assistant or all of AI is off", async () => {

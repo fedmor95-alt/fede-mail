@@ -148,7 +148,7 @@ import {
   triageKey,
   type TriageEntry,
 } from "./triage";
-import { AiError } from "./errors";
+import { AiError, type AiErrorCode } from "./errors";
 import { setAiResult } from "@/services/db/aiResults";
 import { getMessagesByIds } from "@/services/db/messages";
 import { getTriageCandidates, type MessageHead } from "@/services/db/triage";
@@ -459,7 +459,8 @@ describe("runTriage", () => {
     expect(result).toEqual({ status: "done", processed: 7, batches: 1, more: false });
     expect(runAiJson).toHaveBeenCalledTimes(1);
     const [task, req] = runAiJson.mock.calls[0] as [AiTask, AiRunRequest];
-    expect(task).toEqual({ feature: "triage", tier: "background" });
+    // Either of the two features that show the triage is enough to allow it.
+    expect(task).toEqual({ feature: "triage", tier: "background", switches: ["list_summaries", "priority_inbox"] });
     expect(req.system).toBe(TRIAGE_PROMPT);
     expect(req.system).toContain("<email_content>");
     // Numbered from 101, so that an answer numbered by the model itself is told apart.
@@ -757,7 +758,7 @@ describe("runTriage", () => {
 
   it("stops quietly when the router says the day's limit is reached", async () => {
     addThread("t1");
-    runAiJson.mockRejectedValue(new AiError("QUOTA_EXCEEDED"));
+    runAiJson.mockRejectedValue(new AiError("DAILY_LIMIT"));
 
     expect(await runTriage(NOW)).toMatchObject({ status: "no_budget", processed: 0 });
   });
@@ -779,6 +780,93 @@ describe("runTriage", () => {
     modelAnswers(() => "non è JSON");
 
     expect(await runTriage(NOW)).toMatchObject({ status: "failed", error: "BAD_RESPONSE" });
+    await runTriage(NOW);
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
+    expect(runAiJson).toHaveBeenCalledTimes(2);
+  });
+
+  /** Fails like the router does when every step of the line failed: the first one's error, with all of them listed. */
+  function lineFails(...codes: AiErrorCode[]): never {
+    const error = new AiError(codes[0] ?? "BAD_RESPONSE");
+    error.attempts = codes.map((code, i) => ({ accountId: `ai${i}`, model: "m", error: code }));
+    throw error;
+  }
+
+  it("finds the one thread a model refuses, triages the others and does not send it again", async () => {
+    for (let i = 0; i < 25; i++) addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
+    modelAnswers((ids, content) => (content.includes("Subject: Oggetto t13\n") ? lineFails("REFUSED") : normalFor(ids)));
+
+    const first = await runTriage(NOW);
+
+    expect(first).toMatchObject({ status: "done", processed: 24, more: false });
+    expect(first.batches).toBeLessThanOrEqual(12);
+    expect(saved("t13")).toBeUndefined();
+    expect(saved("t12")).toBeDefined();
+
+    runAiJson.mockClear();
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
+    expect(runAiJson).not.toHaveBeenCalled();
+  });
+
+  it("goes on with the other batches when one is refused", async () => {
+    for (let i = 0; i < 25; i++) addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
+    let calls = 0;
+    modelAnswers((ids) => (++calls === 1 ? lineFails("BAD_RESPONSE") : normalFor(ids)));
+
+    // The first batch is asked again in halves, after the others.
+    expect(await runTriage(NOW)).toMatchObject({ status: "done", processed: 25, batches: 5, more: false });
+    expect(state.results.get("acc1|t0|triage_attempts")).toBeUndefined();
+  });
+
+  it("never makes more than twelve calls in a run, however many threads are refused", async () => {
+    for (let i = 0; i < 30; i++) addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
+    // The first batch is answered; in the others one thread in three spoils its part, again and again.
+    modelAnswers((ids, content) =>
+      /Subject: Oggetto t\d[0369]\n/.test(content) ? lineFails("REFUSED") : normalFor(ids),
+    );
+
+    const run = await runTriage(NOW);
+
+    expect(run.batches).toBe(12);
+    expect(run.more).toBe(true);
+    expect(runAiJson).toHaveBeenCalledTimes(12);
+  });
+
+  it("stops paying when the first account is out of order and the second answers nonsense", async () => {
+    for (let i = 0; i < 25; i++) addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
+    modelAnswers(() => lineFails("AUTH_ERROR", "BAD_RESPONSE"));
+
+    expect(await runTriage(NOW)).toMatchObject({ status: "failed", error: "AUTH_ERROR", processed: 0, batches: 5 });
+    expect(await runTriage(NOW)).toMatchObject({ status: "failed", batches: 5 });
+    expect(await runTriage(NOW)).toMatchObject({ status: "idle", batches: 0 });
+    expect(state.results.get("acc1|t24|triage_attempts")?.content).toBe("2");
+  });
+
+  it("learns how many threads a model with a short memory can take, without blaming them", async () => {
+    for (let i = 0; i < 12; i++) addThread(`t${i}`, { last_message_at: NOW - i * 60_000 });
+    const sizes: number[] = [];
+    modelAnswers((ids) => {
+      sizes.push(ids.length);
+      return ids.length > 3 ? lineFails("CONTEXT_TOO_LONG") : normalFor(ids);
+    });
+
+    const first = await runTriage(NOW);
+    expect(first).toMatchObject({ status: "done", processed: 12, more: false });
+    expect(Math.max(...sizes.slice(3))).toBeLessThanOrEqual(3);
+    expect(state.results.get("acc1|t0|triage_attempts")).toBeUndefined();
+
+    // The next run starts from what it has learned.
+    for (let i = 0; i < 6; i++) addThread(`n${i}`, { last_message_at: NOW - i * 60_000 });
+    sizes.length = 0;
+    expect(await runTriage(NOW)).toMatchObject({ status: "done", processed: 6 });
+    expect(sizes).toEqual([3, 3]);
+  });
+
+  it("gives up on threads that not even alone fit the model", async () => {
+    addThread("t1");
+    modelAnswers(() => lineFails("CONTEXT_TOO_LONG"));
+
+    expect(await runTriage(NOW)).toMatchObject({ status: "failed", error: "CONTEXT_TOO_LONG" });
     await runTriage(NOW);
     expect(await runTriage(NOW)).toMatchObject({ status: "idle" });
     expect(runAiJson).toHaveBeenCalledTimes(2);

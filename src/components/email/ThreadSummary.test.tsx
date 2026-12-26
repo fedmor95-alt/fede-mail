@@ -12,9 +12,6 @@ vi.mock("@/services/ai/router", () => ({ isAiAvailable: vi.fn() }));
 vi.mock("@/services/ai/threadSummary", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/ai/threadSummary")>();
   return {
-    get SUMMARY_DWELL_MS() {
-      return dwell.ms;
-    },
     isLongThread: actual.isLongThread,
     parseThreadSummary: actual.parseThreadSummary,
     generateThreadSummary: vi.fn(),
@@ -23,6 +20,11 @@ vi.mock("@/services/ai/threadSummary", async (importOriginal) => {
     setSummaryCollapsed: vi.fn(),
   };
 });
+vi.mock("@/services/ai/dwell", () => ({
+  get AUTOMATIC_DWELL_MS() {
+    return dwell.ms;
+  },
+}));
 vi.mock("@/services/db/aiResults", () => ({
   threadFingerprint: (messages: { id: string }[]) => `m${messages.length}:${messages[messages.length - 1]?.id ?? ""}`,
 }));
@@ -215,6 +217,20 @@ describe("ThreadSummary", () => {
       expect(generateThreadSummary).not.toHaveBeenCalled();
       // The summary can still be asked for by hand.
       expect(screen.getByRole("button", { name: /Riassumi/ })).toBeInTheDocument();
+    });
+
+    it("tells the service that nobody asked, and falls back to the button at the daily limit", async () => {
+      dwell.ms = 0;
+      vi.mocked(generateThreadSummary).mockRejectedValueOnce(new AiError("DAILY_LIMIT"));
+      render(<ThreadSummary threadId="t1" accountId="acc1" messages={three} />);
+
+      const button = await screen.findByRole("button", { name: /Riassumi/ });
+      expect(vi.mocked(generateThreadSummary).mock.calls[0]?.[3]).toMatchObject({ automatic: true });
+      expect(screen.queryByText(/limite/)).toBeNull();
+
+      fireEvent.click(button);
+      expect(await screen.findByText("Anna propone giovedì.")).toBeInTheDocument();
+      expect(vi.mocked(generateThreadSummary).mock.calls[1]?.[3]?.automatic).toBeFalsy();
     });
 
     it("does not wait when the user asks for the summary", async () => {

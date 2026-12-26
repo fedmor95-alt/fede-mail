@@ -160,7 +160,7 @@ All business logic lives in `src/services/` as plain async functions (except `Gm
 | `gmail/` | Gmail client, token management, sync engine |
 | `imap/` | IMAP sync, folder-to-label mapping, auto-discovery, Tauri command wrappers |
 | `threading/` | JWZ threading algorithm for IMAP message grouping |
-| `ai/` | `router.ts` (`runAi`/`runAiJson`) sends every request down a fallback line of AI account + model: one line for what the user asks, one for automatic jobs with a daily cap. `features.ts` holds one switch per feature plus the master switch. Features: thread summary, translation, assistant panel, writing in the editor, list summaries and priority (triage), smart replies, Ask Inbox, categorization, smart labels, writing style and auto-drafts, task extraction. Results are kept per thread in `ai_results` |
+| `ai/` | `router.ts` (`runAi`/`runAiJson`) sends every request down a fallback line of AI account + model: one line for what the user asks, one for automatic jobs with a daily cap. `featureSwitches.ts` holds one switch per feature plus the master switch, checked again before every step. Features: thread summary, translation, assistant panel, writing in the editor, list summaries and priority (triage), smart replies, Ask Inbox, categorization, smart labels, writing style and auto-drafts, task extraction. Results are kept per thread in `ai_results` |
 | `google/` | Google Calendar API |
 | `composer/` | Draft auto-save (3s debounce) |
 | `search/` | Gmail-style query parser, SQL builder, `naturalQuery.ts` (a sentence turned into operators by a model) |

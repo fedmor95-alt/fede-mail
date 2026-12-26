@@ -1,3 +1,4 @@
+import { fallbackNoticeText } from "@/stores/aiStatusStore";
 import { getMessagesByIds, type DbMessage } from "@/services/db/messages";
 import { significantTerms } from "@/services/search/stopWords";
 import type { AiCallOptions } from "./aiService";
@@ -97,8 +98,8 @@ export interface AssistantAnswer {
   /** True when the mailbox was looked into for this answer. */
   searchedMailbox: boolean;
   servedBy: { label: string; model: string };
-  /** True when the first model of the line did not answer. */
-  fellBack: boolean;
+  /** The sentence that says another model answered in place of the first one, or null. */
+  fallbackNote: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -899,6 +900,6 @@ export async function answerAssistant(
     cited: citedSources(text, shown),
     searchedMailbox,
     servedBy: { label: result.servedBy.label, model: result.servedBy.model },
-    fellBack: result.fellBack,
+    fallbackNote: result.fellBack ? fallbackNoticeText(result) : null,
   };
 }

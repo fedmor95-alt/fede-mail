@@ -107,7 +107,7 @@ export function AiSettingsTab() {
 
       <Section title="Linea di fallback">
         <p className="text-xs text-text-tertiary">
-          Per quello che chiedi tu: riassunti, risposte, aiuto a scrivere. Si prova il primo; se non risponde si passa al successivo.
+          Per quello che chiedi tu e per quello che ti serve mentre leggi: riassunti, risposte rapide, traduzioni, aiuto a scrivere. Si prova il primo; se non risponde si passa al successivo.
         </p>
         <AiLineEditor
           tier="interactive"
@@ -180,7 +180,7 @@ function BackgroundCapRow() {
           Limite al giorno
         </label>
         <p className="text-xs text-text-tertiary mt-0.5">
-          Quanti lavori automatici al massimo ogni giorno.{used !== null ? ` Oggi: ${used}.` : ""}
+          Quante volte al massimo, ogni giorno, l'AI può lavorare senza che tu lo chieda. Contano anche i riassunti, le risposte rapide e le traduzioni che partono da soli quando apri un messaggio.{used !== null ? ` Oggi: ${used}.` : ""}
         </p>
       </div>
       <input

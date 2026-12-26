@@ -57,7 +57,7 @@ export async function categorizeNewThreads(accountId: string): Promise<void> {
     }
   } catch (err) {
     // Non-blocking. Reaching the day's limit is expected, not an error.
-    if (err instanceof AiError && err.code === "QUOTA_EXCEEDED") return;
+    if (err instanceof AiError && err.code === "DAILY_LIMIT") return;
     console.error("Auto-categorization failed:", err instanceof AiError ? err.code : err);
   }
 }

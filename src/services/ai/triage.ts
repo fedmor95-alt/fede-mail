@@ -17,6 +17,7 @@ import {
 } from "@/services/db/triage";
 import type { Thread } from "@/stores/threadStore";
 import { fitText, messageOwnText, roomFor, wrapEmailContent } from "./context";
+import { onAiConfigChanged } from "./configEvents";
 import { AiError, type AiErrorCode } from "./errors";
 import { isAiFeatureUsable } from "./features";
 import { UNTRUSTED_RULE } from "./prompts";
@@ -78,6 +79,14 @@ export interface PriorityOptions {
 
 export const TRIAGE_BATCH_SIZE = 10;
 export const TRIAGE_MAX_BATCHES = 3;
+/**
+ * The most model calls one run may make. A batch the models turn down is
+ * asked again in halves, which finds one bad thread among thirty within
+ * this number.
+ */
+export const TRIAGE_MAX_CALLS = 12;
+/** After this many failures and not one good answer the model itself is at fault, not the mail. */
+export const TRIAGE_MAX_FAILURES = 5;
 export const TRIAGE_WINDOW_DAYS = 14;
 export const PRIORITY_WINDOW_DAYS = 7;
 export const TRIAGE_SUMMARY_MAX_CHARS = 110;
@@ -288,7 +297,7 @@ export async function triageBatch(
   const intro = `Today is ${localDay(now)}.\n\n`;
   let sent = 0;
   const { value, servedBy } = await runAiJson(
-    { feature: "triage", tier: "background" },
+    { feature: "triage", tier: "background", switches: ["list_summaries", "priority_inbox"] },
     {
       system: TRIAGE_PROMPT,
       messages: (budget) => {
@@ -450,10 +459,15 @@ function attemptKey(accountId: string, threadId: string, fingerprint: string): s
  * Counts one answer that had nothing usable for the thread. The count is
  * saved with the thread and its fingerprint: at `TRIAGE_MAX_ATTEMPTS` the
  * candidate query leaves the thread out until it receives a new message.
+ * `giveUp` goes there at once. Returns the new count.
  */
-async function noteAttempt(input: Pick<TriageInput, "accountId" | "threadId" | "fingerprint" | "attempts">): Promise<void> {
+async function noteAttempt(
+  input: Pick<TriageInput, "accountId" | "threadId" | "fingerprint" | "attempts">,
+  giveUp = false,
+): Promise<number> {
   const key = attemptKey(input.accountId, input.threadId, input.fingerprint);
-  const count = Math.max(input.attempts, unsavedAttempts.get(key) ?? 0) + 1;
+  const next = Math.max(input.attempts, unsavedAttempts.get(key) ?? 0) + 1;
+  const count = giveUp ? Math.max(next, TRIAGE_MAX_ATTEMPTS) : next;
   try {
     await setAiResult(input.accountId, input.threadId, TRIAGE_ATTEMPTS_KIND, String(count), {
       fingerprint: input.fingerprint,
@@ -463,6 +477,7 @@ async function noteAttempt(input: Pick<TriageInput, "accountId" | "threadId" | "
     if (unsavedAttempts.size > 5000) unsavedAttempts.clear();
     unsavedAttempts.set(key, count);
   }
+  return count;
 }
 
 const listeners = new Set<(entries: TriageEntry[]) => void>();
@@ -518,6 +533,79 @@ export interface TriageRunResult {
 
 let running: Promise<TriageRunResult> | null = null;
 
+/**
+ * How many threads the model in use can take at once, learned when it says
+ * a batch is too long: without it every run would offer it the same batch.
+ */
+let batchSize = TRIAGE_BATCH_SIZE;
+
+// Another model may take more.
+onAiConfigChanged(() => {
+  batchSize = TRIAGE_BATCH_SIZE;
+});
+
+/**
+ * What a failed batch says. Every step of the line counts, not only the
+ * first (whose error is the one thrown): with a first account that has a
+ * wrong key and a second that answers nonsense, the mail was read and paid
+ * for all the same.
+ * `content`: a model read the threads and gave nothing usable, or refused.
+ * `size`: they were too long for it. `other`: nobody read them.
+ */
+function failureKind(err: unknown): "content" | "size" | "other" {
+  if (!(err instanceof AiError)) return "other";
+  const codes = new Set<AiErrorCode>([err.code, ...(err.attempts ?? []).map((attempt) => attempt.error)]);
+  if (codes.has("BAD_RESPONSE") || codes.has("REFUSED")) return "content";
+  return codes.has("CONTEXT_TOO_LONG") ? "size" : "other";
+}
+
+function inPieces<T>(items: T[], size: number): T[][] {
+  const pieces: T[][] = [];
+  for (let start = 0; start < items.length; start += size) pieces.push(items.slice(start, start + size));
+  return pieces;
+}
+
+/** Saves what the model said about a batch and tells the open lists. */
+async function saveAnswer(
+  inputs: TriageInput[],
+  answer: Awaited<ReturnType<typeof triageBatch>>,
+  result: TriageRunResult,
+): Promise<void> {
+  const saved: TriageEntry[] = [];
+  for (const [i, input] of inputs.entries()) {
+    if (i >= answer.sent) {
+      // Not shown to the model this time: it waits, at no cost.
+      result.more = true;
+      continue;
+    }
+    const triage = answer.results.get(i + 1);
+    if (!triage) {
+      await noteAttempt(input);
+      result.more = true;
+      continue;
+    }
+    try {
+      await setAiResult(input.accountId, input.threadId, TRIAGE_KIND, triageContent(triage), {
+        fingerprint: input.fingerprint,
+        model: answer.model,
+      });
+      saved.push({
+        ...triage,
+        accountId: input.accountId,
+        threadId: input.threadId,
+        fingerprint: input.fingerprint,
+        threadState: input.threadState,
+      });
+    } catch {
+      // The thread was deleted meanwhile, or the write failed: either way
+      // it must not be paid for again and again.
+      await noteAttempt(input);
+    }
+  }
+  result.processed += saved.length;
+  if (saved.length > 0) for (const listener of [...listeners]) listener(saved);
+}
+
 async function run(now: number): Promise<TriageRunResult> {
   const result: TriageRunResult = { status: "idle", processed: 0, batches: 0, more: false };
   if (!(await isTriageWanted())) return { ...result, status: "off" };
@@ -529,78 +617,77 @@ async function run(now: number): Promise<TriageRunResult> {
   const ownAddresses = await getOwnAddresses();
   const ownFolders = await getOwnFolders();
 
-  for (let start = 0; start < found.candidates.length; start += TRIAGE_BATCH_SIZE) {
+  const queue = inPieces(await buildInputs(found.candidates, ownAddresses, ownFolders), TRIAGE_BATCH_SIZE);
+  /** Threads a model has read without giving anything usable, until a smaller batch settles them. */
+  const unsettled = new Set<TriageInput>();
+  /** Of those, the ones that failed alone: nothing else in the batch can be to blame. */
+  const failedAlone = new Set<TriageInput>();
+  let answered = false;
+  let failures = 0;
+  let lastError: AiErrorCode | undefined;
+
+  /** Counts the run against the threads it could not settle, so they are not sent forever. */
+  const settle = async () => {
+    for (const input of unsettled) {
+      const count = await noteAttempt(input, answered && failedAlone.has(input));
+      if (count < TRIAGE_MAX_ATTEMPTS) result.more = true;
+    }
+  };
+
+  for (let inputs = queue.shift(); inputs; inputs = queue.shift()) {
+    if (inputs.length > batchSize) {
+      queue.unshift(...inPieces(inputs, batchSize));
+      continue;
+    }
     if (result.batches > 0) {
       // A batch takes a while: the switches may have been turned off meanwhile.
       if (!(await isTriageWanted())) return { ...result, status: "off" };
-      if ((await getBackgroundBudget()).remaining <= 0) {
+      const brokenModel = !answered && failures >= TRIAGE_MAX_FAILURES;
+      if (brokenModel || result.batches >= TRIAGE_MAX_CALLS || (await getBackgroundBudget()).remaining <= 0) {
         result.more = true;
         break;
       }
     }
-    const inputs = await buildInputs(
-      found.candidates.slice(start, start + TRIAGE_BATCH_SIZE),
-      ownAddresses,
-      ownFolders,
-    );
 
-    let answer: Awaited<ReturnType<typeof triageBatch>>;
     try {
       result.batches++;
-      answer = await triageBatch(inputs, now);
+      const answer = await triageBatch(inputs, now);
+      answered = true;
+      for (const input of inputs.slice(0, answer.sent)) unsettled.delete(input);
+      await saveAnswer(inputs, answer, result);
     } catch (err) {
-      result.more = true;
-      if (err instanceof AiError && err.code === "QUOTA_EXCEEDED") return { ...result, status: "no_budget" };
-      if (err instanceof AiError && err.code === "NOT_CONFIGURED") return { ...result, status: "off" };
-      // An answer nobody could use is the threads' doing as much as the
-      // model's: it counts against them, so they are not sent forever.
-      if (err instanceof AiError && err.code === "BAD_RESPONSE") await Promise.all(inputs.map(noteAttempt));
-      return { ...result, status: "failed", error: err instanceof AiError ? err.code : "NETWORK_ERROR" };
-    }
-
-    const saved: TriageEntry[] = [];
-    for (let i = 0; i < inputs.length; i++) {
-      const input = inputs[i];
-      if (!input) continue;
-      if (i >= answer.sent) {
-        // Not shown to the model this time: it waits, at no cost.
+      const code = err instanceof AiError ? err.code : "NETWORK_ERROR";
+      const kind = failureKind(err);
+      if (kind === "other") {
         result.more = true;
-        continue;
+        if (code === "NOT_CONFIGURED") return { ...result, status: "off" };
+        await settle();
+        return code === "DAILY_LIMIT" ? { ...result, status: "no_budget" } : { ...result, status: "failed", error: code };
       }
-      const triage = answer.results.get(i + 1);
-      if (!triage) {
-        await noteAttempt(input);
-        result.more = true;
-        continue;
+      failures++;
+      lastError = code;
+      const alone = inputs.length === 1;
+      if (kind === "content" || alone) {
+        for (const input of inputs) {
+          unsettled.add(input);
+          if (alone) failedAlone.add(input);
+        }
       }
-      try {
-        await setAiResult(input.accountId, input.threadId, TRIAGE_KIND, triageContent(triage), {
-          fingerprint: input.fingerprint,
-          model: answer.model,
-        });
-        saved.push({
-          ...triage,
-          accountId: input.accountId,
-          threadId: input.threadId,
-          fingerprint: input.fingerprint,
-          threadState: input.threadState,
-        });
-      } catch {
-        // The thread was deleted meanwhile, or the write failed: either way
-        // it must not be paid for again and again.
-        await noteAttempt(input);
-      }
+      const half = Math.ceil(inputs.length / 2);
+      if (kind === "size") batchSize = half;
+      // One thread can spoil the answer for all: the halves are asked again,
+      // after the batches that have not had their turn yet.
+      if (!alone) queue.push(...inPieces(inputs, half));
     }
-    result.processed += saved.length;
-    result.status = "done";
-    if (saved.length > 0) for (const listener of [...listeners]) listener(saved);
   }
-  return result;
+
+  await settle();
+  return answered ? { ...result, status: "done" } : { ...result, status: "failed", error: lastError };
 }
 
 /**
- * One triage run: up to three batches of ten threads, one model call each,
- * within the day's budget of automatic jobs. Never throws. Only one run at
+ * One triage run: up to three batches of ten threads, one model call each
+ * (more, up to `TRIAGE_MAX_CALLS`, when a batch has to be divided), within the day's budget of automatic jobs. Never throws. Only one run at
  * a time: a call made while one is going gets that run's result.
  */
 export function runTriage(now = Date.now()): Promise<TriageRunResult> {
@@ -620,6 +707,7 @@ export function runTriage(now = Date.now()): Promise<TriageRunResult> {
 /** Forgets the threads given up on and the run in progress (for tests). */
 export function resetTriageState(): void {
   unsavedAttempts.clear();
+  batchSize = TRIAGE_BATCH_SIZE;
   running = null;
 }
 

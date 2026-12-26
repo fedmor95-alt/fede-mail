@@ -2,7 +2,6 @@ import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { aiErrorMessage, AiError } from "@/services/ai/errors";
 import {
-  SUMMARY_DWELL_MS,
   generateThreadSummary,
   isLongThread,
   isSummaryCollapsed,
@@ -10,6 +9,7 @@ import {
   readSavedThreadSummary,
   setSummaryCollapsed,
 } from "@/services/ai/threadSummary";
+import { AUTOMATIC_DWELL_MS } from "@/services/ai/dwell";
 import { threadFingerprint } from "@/services/db/aiResults";
 import { isAiFeatureUsable } from "@/services/ai/features";
 import { useAiFeature } from "@/hooks/useAiFeature";
@@ -137,7 +137,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
   }, [available, hasMessages, accountId, threadId, version]);
 
   const generate = useCallback(
-    async (force: boolean) => {
+    async (force: boolean, automatic = false) => {
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
@@ -149,6 +149,7 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
         const result = await generateThreadSummary(threadId, accountId, messagesRef.current, {
           signal: controller.signal,
           force,
+          automatic,
           reader,
           onDelta: (delta) => setDraft((current) => (current ?? "") + delta),
           onRestart: () => setDraft(null),
@@ -161,6 +162,9 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
       } catch (err) {
         if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
         setDraft(null);
+        // Nobody asked for this one: at the day's limit, or once switched
+        // off, the button to ask for it is all there is to show.
+        if (automatic && err instanceof AiError && (err.code === "DAILY_LIMIT" || err.code === "NOT_CONFIGURED")) return;
         setError(aiErrorMessage(err));
       } finally {
         if (requestRef.current === controller) {
@@ -190,9 +194,9 @@ function ThreadSummaryCard({ threadId, accountId, messages }: ThreadSummaryProps
       void isAiFeatureUsable("thread_summary")
         .catch(() => false)
         .then((on) => {
-          if (on && !left) void generate(false);
+          if (on && !left) void generate(false, true);
         });
-    }, SUMMARY_DWELL_MS);
+    }, AUTOMATIC_DWELL_MS);
     return () => {
       left = true;
       clearTimeout(timer);

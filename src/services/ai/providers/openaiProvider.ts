@@ -2,7 +2,7 @@ import OpenAI from "openai";
 import type { AiProviderClient, AiRequest, ModelOption } from "../types";
 import { DEFAULT_MAX_TOKENS, REASONING_HEADROOM_TOKENS } from "../types";
 import { AiError } from "../errors";
-import { checkWith, classify } from "./shared";
+import { checkWith, classify, truncatedAnswer } from "./shared";
 
 /** Ids the account can call but that do not write text. */
 const NOT_CHAT = /embedding|whisper|tts|dall-e|image|audio|realtime|moderation|transcribe|sora|search|codex/i;
@@ -37,6 +37,7 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
           if (choice?.message?.refusal || choice?.finish_reason === "content_filter") {
             throw new AiError("REFUSED");
           }
+          if (choice?.finish_reason === "length") throw truncatedAnswer();
           return choice?.message?.content ?? "";
         }
 
@@ -46,11 +47,13 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
         );
         let text = "";
         let refused = false;
+        let truncated = false;
         for await (const chunk of stream) {
           req.onActivity?.();
           const choice = chunk.choices[0];
           if (!choice) continue;
           if (choice.delta?.refusal || choice.finish_reason === "content_filter") refused = true;
+          if (choice.finish_reason === "length") truncated = true;
           const delta = choice.delta?.content;
           if (delta) {
             text += delta;
@@ -58,6 +61,7 @@ export function createOpenAIProvider(apiKey: string, model: string): AiProviderC
           }
         }
         if (refused) throw new AiError("REFUSED");
+        if (truncated) throw truncatedAnswer();
         return text;
       } catch (err) {
         throw classify(err, "openai", req.signal);

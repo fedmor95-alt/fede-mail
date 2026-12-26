@@ -5,6 +5,8 @@ export type AiErrorCode =
   | "AUTH_ERROR"
   | "RATE_LIMITED"
   | "QUOTA_EXCEEDED"
+  /** The day's limit of automatic jobs, set in this app, is reached. */
+  | "DAILY_LIMIT"
   | "NETWORK_ERROR"
   | "REFUSED"
   | "MODEL_NOT_FOUND"
@@ -19,6 +21,7 @@ const MESSAGES: Record<AiErrorCode, string> = {
   AUTH_ERROR: "La chiave non è valida o è scaduta.",
   RATE_LIMITED: "Troppe richieste in poco tempo. Riprova tra un minuto.",
   QUOTA_EXCEEDED: "Hai raggiunto il limite di utilizzo di questo account.",
+  DAILY_LIMIT: "I lavori automatici hanno raggiunto il limite di oggi. Riprendono domani.",
   NETWORK_ERROR: "Il servizio AI non è raggiungibile. Controlla la connessione.",
   REFUSED: "Il modello ha rifiutato la richiesta.",
   MODEL_NOT_FOUND: "Il modello scelto non esiste o non è disponibile per questo account.",
