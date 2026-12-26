@@ -16,6 +16,7 @@ import { QuotedMessage } from "./ai/quotedMessage";
 import { AiWritingOverlay } from "./ai/AiWritingOverlay";
 import { AiWritingRow } from "./ai/AiWritingRow";
 import { useAiWriting } from "./ai/useAiWriting";
+import { liveEditor } from "./liveEditor";
 import { AttachmentPicker } from "./AttachmentPicker";
 import { ScheduleSendDialog } from "./ScheduleSendDialog";
 import { SignatureSelector } from "./SignatureSelector";
@@ -328,7 +329,8 @@ export function Composer() {
   const getFullHtml = useCallback(() => {
     // Text a model is still writing is never sent: the original goes back first.
     settleAi();
-    const editorHtml = editor?.getHTML() ?? "";
+    // Without a usable editor the body is the last one it reported.
+    const editorHtml = liveEditor(editor)?.getHTML() ?? useComposerStore.getState().bodyHtml;
     if (!signatureHtml) return editorHtml;
     return `${editorHtml}<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
   }, [editor, signatureHtml, settleAi]);
@@ -491,7 +493,7 @@ export function Composer() {
       if (state.fromEmail) params.set("fromEmail", state.fromEmail);
       // Encode body as base64 to safely pass HTML
       settleAi();
-      const bodyHtml = editor?.getHTML() ?? "";
+      const bodyHtml = liveEditor(editor)?.getHTML() ?? state.bodyHtml;
       if (bodyHtml) params.set("body", btoa(unescape(encodeURIComponent(bodyHtml))));
 
       const windowLabel = `compose-${Date.now()}`;

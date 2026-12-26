@@ -1353,3 +1353,68 @@ describe("a quoted message without the app's own block", () => {
     expect(editor.getHTML()).toBe(`<p>Ciao Mario</p>${flatReplyQuote()}`);
   });
 });
+
+// `useEditor` can hand out an editor that was destroyed (see liveEditor.ts),
+// and destroys the editor a moment after its component is gone: the engine
+// may be built on one, and may be asked to do something after it.
+describe("an editor that was destroyed", () => {
+  it("can be given to a new engine, which then does nothing", () => {
+    editor = createTestEditor("<p>uno due tre</p>");
+    editor.destroy();
+
+    expect(() => {
+      engine = new AiWritingEngine(editor, {
+        getContext: () => ({ mode: "new", accountId: "acc-1", thread: null }),
+        services: { rewrite: rewrite.fn } as unknown as AiWritingServices,
+      });
+    }).not.toThrow();
+
+    expect(() => {
+      engine.run({ kind: "rewrite", action: "improve", scope: "own" });
+      engine.settle();
+      engine.destroy();
+    }).not.toThrow();
+    expect(rewrite.fn).not.toHaveBeenCalled();
+    expect(engine.getState().phase).toBe("idle");
+  });
+
+  it.each(["stop", "keep", "discard", "retry", "settle"] as const)(
+    "drops the job that was writing when %s is asked of it",
+    async (method) => {
+      setup("<p>uno due tre</p>");
+      const states: string[] = [];
+      engine.subscribe(() => states.push(engine.getState().phase));
+      engine.run({ kind: "rewrite", action: "improve", scope: "own" });
+      const call = rewrite.last();
+      editor.destroy();
+
+      expect(() => engine[method]()).not.toThrow();
+
+      expect(call.options.signal?.aborted).toBe(true);
+      expect(engine.getState().phase).toBe("idle");
+      expect(states[states.length - 1]).toBe("idle");
+      // The answer that arrives afterwards is for nobody.
+      call.resolve("TESTO ARRIVATO TARDI");
+      await settled();
+      expect(engine.getState().phase).toBe("idle");
+      expect(rewrite.fn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["keep", "discard", "retry", "settle"] as const)(
+    "forgets the text waiting to be kept when %s is asked of it",
+    async (method) => {
+      setup("<p>uno due tre</p>");
+      engine.run({ kind: "rewrite", action: "improve", scope: "own" });
+      rewrite.last().resolve("UNO DUE TRE");
+      await settled();
+      expect(engine.getState().phase).toBe("review");
+      editor.destroy();
+
+      expect(() => engine[method]()).not.toThrow();
+
+      expect(engine.getState().phase).toBe("idle");
+      expect(rewrite.fn).toHaveBeenCalledTimes(1);
+    },
+  );
+});

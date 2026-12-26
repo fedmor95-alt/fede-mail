@@ -112,7 +112,7 @@ function AiSelectionBar({ ai, editor }: { ai: AiWriting; editor: Editor }) {
   const closeAsk = () => {
     setAsking(false);
     reposition();
-    editor.view.focus();
+    if (!editor.isDestroyed) editor.view.focus();
   };
 
   return createPortal(

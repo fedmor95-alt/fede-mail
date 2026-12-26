@@ -201,7 +201,7 @@ export function useAiWriting(editor: Editor | null, options: AiWritingOptions): 
   useEffect(() => {
     if (phase === "idle" || !engine || !editor) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || editor.isDestroyed) return;
       if (phase !== "working" && !isOnText(event.target, editor)) return;
       event.preventDefault();
       event.stopPropagation();

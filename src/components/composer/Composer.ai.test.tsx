@@ -670,6 +670,41 @@ describe("Composer: while a model is writing", () => {
     await waitFor(() => expect(interpolateVariables).toHaveBeenCalledTimes(1));
   });
 
+  // The template's variables are filled in after the shortcut is typed: by
+  // then the composer's editor may have been destroyed. `chain()` does
+  // nothing on a destroyed editor; this keeps it so.
+  it("drops a template that is ready after the composer has gone", async () => {
+    getTemplatesForAccount.mockResolvedValue([
+      { id: "tpl", shortcut: "/grazie", body_html: "<p>Grazie mille.</p>", subject: null },
+    ]);
+    let fill: (html: string) => void = () => {};
+    interpolateVariables.mockImplementation(() => new Promise<string>((resolve) => (fill = resolve)));
+    const view = render(<Composer />);
+    await openWith({ bodyHtml: "<p>ok</p>" });
+    const editor = composerEditor();
+    await waitFor(() => expect(getTemplatesForAccount).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      editor.commands.insertContentAt(editor.state.doc.content.size - 1, " /grazie");
+    });
+    await waitFor(() => expect(interpolateVariables).toHaveBeenCalledTimes(1));
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      view.unmount();
+      await waitFor(() => expect(editor.isDestroyed).toBe(true));
+
+      fill("<p>Grazie mille.</p>");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("does not let the message be sent, or scheduled, as it is", async () => {
     const call = await startRewrite();
     await arrive(call, "Ciao");

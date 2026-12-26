@@ -3,6 +3,7 @@ import type { Editor } from "@tiptap/core";
 import { AiMark } from "@/components/ui/AiMark";
 import { languageName } from "@/services/ai/languageNames";
 import { AiActionButtons, AiPromptInput } from "./AiActions";
+import { liveEditor } from "../liveEditor";
 import type { AiWriting } from "./useAiWriting";
 
 interface AiWritingRowProps {
@@ -20,7 +21,7 @@ export function AiWritingRow({ ai, editor }: AiWritingRowProps) {
 
   const close = () => {
     ai.closeRow();
-    editor?.commands.focus();
+    liveEditor(editor)?.commands.focus();
   };
   const replying = ai.replying;
 

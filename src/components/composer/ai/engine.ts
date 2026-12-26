@@ -220,9 +220,30 @@ export class AiWritingEngine {
     this.bar.setAttribute("data-ai-writing-bar", "");
     // Keys pressed on the bar are the AI's, not the message's.
     this.bar.setAttribute("data-ai-writing-ui", "");
+    // A destroyed editor has no storage to write in: the engine is born done.
+    if (editor.isDestroyed) {
+      this.destroyed = true;
+      return;
+    }
     editor.storage.aiWriting.bar = this.bar;
     editor.storage.aiWriting.onBlocked = this.onBlocked;
     editor.on("transaction", this.onTransaction);
+  }
+
+  /**
+   * True when nothing can be done any more: the engine was destroyed, or its
+   * editor was (a job found there is dropped: there is no document to put
+   * anything back in).
+   */
+  private gone(): boolean {
+    if (this.destroyed) return true;
+    if (!this.editor.isDestroyed) return false;
+    const job = this.job;
+    this.job = null;
+    job?.controller.abort();
+    job?.cancelPaint?.();
+    if (this.state.phase !== "idle") this.setState(IDLE);
+    return true;
   }
 
   getState = (): AiWritingState => this.state;
@@ -278,7 +299,7 @@ export class AiWritingEngine {
 
   /** Starts a job. Ignored while another one is writing. */
   run(request: AiWritingRequest): void {
-    if (this.destroyed || this.editor.isDestroyed || this.state.phase === "working") return;
+    if (this.gone() || this.state.phase === "working") return;
     // Text left to be judged counts as kept once something else is asked.
     this.job = null;
     this.clearRange();
@@ -295,6 +316,7 @@ export class AiWritingEngine {
 
   /** Stops the job that is writing and puts the original text back. */
   stop(): void {
+    if (this.gone()) return;
     const job = this.job;
     if (this.state.phase !== "working" || !job) return;
     this.endJob(job);
@@ -306,6 +328,7 @@ export class AiWritingEngine {
 
   /** Keeps the text just written (or closes the notice of a failed job). */
   keep(): void {
+    if (this.gone()) return;
     if (this.state.phase !== "review" && this.state.phase !== "error") return;
     this.job = null;
     this.clearRange();
@@ -314,6 +337,7 @@ export class AiWritingEngine {
 
   /** Throws away the text just written and puts the original back. */
   discard(): void {
+    if (this.gone()) return;
     const job = this.job;
     if (this.state.phase !== "review" || !job) {
       if (this.state.phase === "error") this.keep();
@@ -327,6 +351,7 @@ export class AiWritingEngine {
 
   /** Does the last job again, from the original text and in the same place. */
   retry(): void {
+    if (this.gone()) return;
     const request = this.state.request;
     const previous = this.job;
     if (!request || (this.state.phase !== "review" && this.state.phase !== "error")) return;
@@ -352,6 +377,7 @@ export class AiWritingEngine {
    * written counts as kept.
    */
   settle(): void {
+    if (this.gone()) return;
     if (this.state.phase === "working") this.stop();
     else if (this.state.phase !== "idle") this.keep();
     // The next message, or the same conversation opened again, is read afresh.
@@ -360,7 +386,7 @@ export class AiWritingEngine {
 
   destroy(): void {
     if (this.destroyed) return;
-    if (!this.editor.isDestroyed) this.settle();
+    this.settle();
     this.destroyed = true;
     this.job?.controller.abort();
     this.job?.cancelPaint?.();
@@ -565,7 +591,7 @@ export class AiWritingEngine {
 
   private commit(job: Job, result: JobResult): void {
     this.endJob(job, false);
-    if (this.editor.isDestroyed) return;
+    if (this.gone()) return;
     const html =
       "text" in result ? aiTextToHtml(result.text, { singleItemLists: job.listSource }) : sanitizeAiHtml(result.html);
     const written = html ? this.contentOf(job, html) : null;
@@ -603,7 +629,7 @@ export class AiWritingEngine {
   private fail(job: Job, err: unknown): void {
     const stoppedByUser = job.controller.signal.aborted;
     this.endJob(job, false);
-    if (this.editor.isDestroyed) return;
+    if (this.gone()) return;
     if (stoppedByUser) {
       this.restore(job, null);
       if (job.userEdited) this.announceUpdate();

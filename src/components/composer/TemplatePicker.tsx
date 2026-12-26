@@ -34,7 +34,7 @@ export function TemplatePicker({ editor }: TemplatePickerProps) {
   }, [isOpen]);
 
   const handleSelect = useCallback((tmpl: DbTemplate) => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
 
     // If new message and subject is empty, use template subject
     if (mode === "new" && !subject && tmpl.subject) {
