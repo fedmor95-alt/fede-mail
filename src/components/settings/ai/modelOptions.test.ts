@@ -155,7 +155,6 @@ describe("model options", () => {
   });
 
   it("lists a local server's models as they are", async () => {
-
     getProviderClient.mockResolvedValue(client(["qwen3:8b", "llama3.2"]));
     const options = await loadModelOptions(aiAccount({ id: "l", kind: "ollama", secret: null, baseUrl: "http://localhost:11434" }));
     expect(options.map((m) => m.id)).toEqual(["qwen3:8b", "llama3.2"]);

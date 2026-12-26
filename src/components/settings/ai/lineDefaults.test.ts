@@ -203,7 +203,6 @@ describe("line defaults", () => {
   });
 
   it("proposes an empty model for a local account whose default is taken, and nothing when all is used", () => {
-
     const used = [{ accountId: "o1", model: "llama3.2" }];
     expect(nextStep([ollama], used, "interactive")).toEqual({ accountId: "o1", model: "" });
     expect(nextStep([ollama], [...used, { accountId: "o1", model: "" }], "interactive")).toBeNull();

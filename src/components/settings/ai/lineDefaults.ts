@@ -110,7 +110,6 @@ export function nextStep<A extends AccountRef>(
 
   for (const account of ordered) {
     const model = freeModelFor(account, steps, tier, undefined, listedFor?.(account));
-
     if (model !== null) return { accountId: account.id, model };
   }
   return null;

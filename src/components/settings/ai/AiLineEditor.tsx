@@ -434,7 +434,6 @@ function ModelControl({
       setOptions(live);
       onListArrived();
     });
-
   };
 
   if (freeText) {
