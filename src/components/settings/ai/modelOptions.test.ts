@@ -10,6 +10,7 @@ vi.mock("@/services/db/aiAccounts", () => ({ getAiAccount: vi.fn(async (id: stri
 
 import {
   clearModelOptionsCache,
+  knownModelOptions,
   loadModelOptions,
   mergeModelOptions,
   optionsWithCurrent,
@@ -123,7 +124,38 @@ describe("model options", () => {
     expect(getProviderClient).not.toHaveBeenCalled();
   });
 
+  it("knows what a provider listed only after it has answered, and only for the account as it is", async () => {
+    getProviderClient.mockResolvedValue(client(["qwen3:8b", "llama3.2"]));
+    const account = aiAccount({ id: "l", kind: "ollama", secret: null, baseUrl: "http://localhost:11434" });
+    expect(knownModelOptions(account)).toBeNull();
+
+    await loadModelOptions(account);
+
+    expect(knownModelOptions(account)?.map((m) => m.id)).toEqual(["qwen3:8b", "llama3.2"]);
+    // The address changed: what the old server listed says nothing about the new one.
+    expect(knownModelOptions({ ...account, revision: "r2" })).toBeNull();
+    expect(getProviderClient).toHaveBeenCalledTimes(1);
+  });
+
+  it("knows no list when the provider did not answer, listed nothing, or was not asked", async () => {
+    getProviderClient.mockResolvedValueOnce(client(new Error("offline")));
+    const offline = aiAccount({ id: "off", kind: "ollama", secret: null, baseUrl: "http://localhost:11434" });
+    await loadModelOptions(offline);
+    expect(knownModelOptions(offline)).toBeNull();
+
+    getProviderClient.mockResolvedValueOnce(client([]));
+    const empty = aiAccount({ id: "empty", kind: "ollama", secret: null, baseUrl: "http://localhost:11435" });
+    await loadModelOptions(empty);
+    expect(knownModelOptions(empty)).toBeNull();
+
+    // Curated models are not the provider's answer.
+    const noKey = aiAccount({ id: "nokey", secret: null });
+    await loadModelOptions(noKey);
+    expect(knownModelOptions(noKey)).toBeNull();
+  });
+
   it("lists a local server's models as they are", async () => {
+
     getProviderClient.mockResolvedValue(client(["qwen3:8b", "llama3.2"]));
     const options = await loadModelOptions(aiAccount({ id: "l", kind: "ollama", secret: null, baseUrl: "http://localhost:11434" }));
     expect(options.map((m) => m.id)).toEqual(["qwen3:8b", "llama3.2"]);

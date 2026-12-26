@@ -164,7 +164,46 @@ describe("line defaults", () => {
     expect(freeModelFor(claude, [...full, { accountId: "a1", model: "" }], "interactive")).toBeNull();
   });
 
+  it("proposes the next model the server is known to have, not an empty one", () => {
+    const listed = models("qwen3:8b", "llama3.2:3b", "mistral");
+    const used = [{ accountId: "l1", model: "qwen3:8b" }];
+
+    expect(freeModelFor(local, used, "interactive", undefined, listed)).toBe("llama3.2:3b");
+    expect(nextStep([local], used, "interactive", () => listed)).toEqual({ accountId: "l1", model: "llama3.2:3b" });
+    // The step being changed does not count as taken.
+    expect(freeModelFor(local, used, "interactive", 0, listed)).toBe("qwen3:8b");
+    // Everything the server has is on the line: nothing to propose, not even an empty step.
+    const all = listed.map((m) => ({ accountId: "l1", model: m.id }));
+    expect(freeModelFor(local, all, "interactive", undefined, listed)).toBeNull();
+    expect(nextStep([local], all, "interactive", () => listed)).toBeNull();
+  });
+
+  it("does not propose a guessed default the server is known not to have", () => {
+    // Ollama's default is llama3.2: this server has other models.
+    const listed = models("qwen3:8b", "gemma3");
+    expect(freeModelFor(ollama, [], "interactive", undefined, listed)).toBe("qwen3:8b");
+    expect(freeModelFor(ollama, [], "interactive", undefined, models("gemma3", "llama3.2"))).toBe("llama3.2");
+  });
+
+  it("keeps the empty model only while no list is known", () => {
+    const used = [{ accountId: "l1", model: "qwen3:8b" }];
+    expect(freeModelFor(local, used, "interactive")).toBe("");
+    expect(freeModelFor(local, used, "interactive", undefined, null)).toBe("");
+    expect(freeModelFor(local, used, "interactive", undefined, [])).toBe("");
+    expect(nextStep([local], used, "interactive", () => null)).toEqual({ accountId: "l1", model: "" });
+  });
+
+  it("offers a cloud account's curated models first, then what only the provider lists", () => {
+    const listed = models("claude-haiku-5-5", "claude-new-7");
+    const curated = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"].map((model) => ({ accountId: "a1", model }));
+
+    expect(freeModelFor(claude, curated.slice(0, 1), "interactive", undefined, listed)).toBe("claude-sonnet-5-6");
+    expect(freeModelFor(claude, curated, "interactive", undefined, listed)).toBe("claude-new-7");
+    expect(freeModelFor(claude, [...curated, { accountId: "a1", model: "claude-new-7" }], "interactive", undefined, listed)).toBeNull();
+  });
+
   it("proposes an empty model for a local account whose default is taken, and nothing when all is used", () => {
+
     const used = [{ accountId: "o1", model: "llama3.2" }];
     expect(nextStep([ollama], used, "interactive")).toEqual({ accountId: "o1", model: "" });
     expect(nextStep([ollama], [...used, { accountId: "o1", model: "" }], "interactive")).toBeNull();

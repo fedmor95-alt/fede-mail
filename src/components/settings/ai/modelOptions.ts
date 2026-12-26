@@ -30,6 +30,8 @@ interface Cached {
   /** The account's revision the list was asked with (it holds no key or address). */
   revision: string;
   options: Promise<ModelOption[]>;
+  /** What the provider itself listed, once it has answered with at least one model. */
+  listed?: ModelOption[];
 }
 
 const cache = new Map<string, Cached>();
@@ -51,7 +53,9 @@ export function loadModelOptions(account: Pick<AiAccountInfo, "id" | "kind" | "r
       const full = await getAiAccount(account.id);
       if (!full || accountProblem(full)) return curated;
       const client = await getProviderClient(full, DEFAULT_MODELS[full.kind]);
-      return mergeModelOptions(curated, await client.listModels());
+      const live = (await client.listModels()).filter((model) => model.id);
+      if (live.length > 0) entry.listed = live;
+      return mergeModelOptions(curated, live);
     } catch {
       if (cache.get(account.id) === entry) cache.delete(account.id);
       return curated;
@@ -59,6 +63,15 @@ export function loadModelOptions(account: Pick<AiAccountInfo, "id" | "kind" | "r
   })();
   cache.set(account.id, entry);
   return entry.options;
+}
+
+/**
+ * The models the provider listed for the account as it is now, when it has
+ * already been asked and has answered; null otherwise. Nothing is asked here.
+ */
+export function knownModelOptions(account: Pick<AiAccountInfo, "id" | "revision">): ModelOption[] | null {
+  const cached = cache.get(account.id);
+  return cached && cached.revision === account.revision ? (cached.listed ?? null) : null;
 }
 
 export function clearModelOptionsCache(): void {

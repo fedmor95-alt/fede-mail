@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const { loadModelOptions } = vi.hoisted(() => ({ loadModelOptions: vi.fn() }));
 vi.mock("./modelOptions", async () => {
@@ -42,6 +42,12 @@ function Editor({
     />
   );
 }
+
+/**
+ * Lets the editor finish a step it is working out: before proposing a step
+ * without a model it asks the account's provider what models it has.
+ */
+const settle = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 function shownSteps(): AiLineStep[] {
   return screen.queryAllByLabelText(/^Account del passo \d+$/).map((account, i) => ({
@@ -395,11 +401,12 @@ describe("AiLineEditor", () => {
     const consent = "Userà il tuo piano ChatGPT anche per i lavori automatici.";
     const claudeStep = { accountId: "a1", model: "claude-haiku-5-5" };
 
-    it("is added only after the user says yes", () => {
+    it("is added only after the user says yes", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
 
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
 
       expect(screen.getByText(consent)).toBeInTheDocument();
       expect(onChange).not.toHaveBeenCalled();
@@ -415,11 +422,12 @@ describe("AiLineEditor", () => {
       expect(screen.getByText(consent)).toBeInTheDocument();
     });
 
-    it("is not added when the user says no", () => {
+    it("is not added when the user says no", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
 
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
       fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
 
       expect(onChange).not.toHaveBeenCalled();
@@ -427,11 +435,12 @@ describe("AiLineEditor", () => {
       expect(screen.queryByText(consent)).toBeNull();
     });
 
-    it("takes over a step only after the user says yes", () => {
+    it("takes over a step only after the user says yes", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
 
       fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+      await settle();
 
       expect(screen.getByText(consent)).toBeInTheDocument();
       expect(onChange).not.toHaveBeenCalled();
@@ -444,11 +453,12 @@ describe("AiLineEditor", () => {
       expect(shownSteps()).toEqual([{ accountId: "c1", model: "" }]);
     });
 
-    it("leaves the step alone when the user says no", () => {
+    it("leaves the step alone when the user says no", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
 
       fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+      await settle();
       fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
 
       expect(onChange).not.toHaveBeenCalled();
@@ -456,10 +466,11 @@ describe("AiLineEditor", () => {
       expect(screen.queryByText(consent)).toBeNull();
     });
 
-    it("drops the question when the line is changed some other way", () => {
+    it("drops the question when the line is changed some other way", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
       fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+      await settle();
 
       fireEvent.click(screen.getByLabelText("Togli il passo 1"));
 
@@ -467,17 +478,18 @@ describe("AiLineEditor", () => {
       expect(screen.queryByText(consent)).toBeNull();
     });
 
-    it("is proposed after the accounts that work in the background by themselves", () => {
+    it("is proposed after the accounts that work in the background by themselves", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[chatgpt, claude]} initial={[]} onChange={onChange} />);
 
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
 
       expect(onChange).toHaveBeenCalledWith([claudeStep]);
       expect(screen.queryByText(consent)).toBeNull();
     });
 
-    it("says under its step that the plan is used for automatic jobs too", () => {
+    it("says under its step that the plan is used for automatic jobs too", async () => {
       render(
         <AiLineEditor
           tier="background"
@@ -491,28 +503,31 @@ describe("AiLineEditor", () => {
       expect(screen.queryByRole("button", { name: "Va bene" })).toBeNull();
     });
 
-    it("needs no question on the line for what the user asks for", () => {
+    it("needs no question on the line for what the user asks for", async () => {
       const onChange = vi.fn();
       render(<Editor tier="interactive" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
 
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
 
       expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
       expect(screen.queryByText(consent)).toBeNull();
     });
 
-    it("is not proposed again after a no, while another account still has a model to add", () => {
+    it("is not proposed again after a no, while another account still has a model to add", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
 
       // Every account is on the line but ChatGPT: that is what "add step" proposes first.
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
       expect(screen.getByText(consent)).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
       expect(onChange).not.toHaveBeenCalled();
 
       // The next time it adds another model of the account that needs no question.
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
 
       expect(screen.queryByText(consent)).toBeNull();
       expect(onChange).toHaveBeenCalledTimes(1);
@@ -523,26 +538,30 @@ describe("AiLineEditor", () => {
       expect(added[1]!.model).not.toBe("");
     });
 
-    it("is proposed again after a no when nothing else is left to add", () => {
+    it("is proposed again after a no when nothing else is left to add", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[chatgpt]} initial={[]} onChange={onChange} />);
 
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
       fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
 
       expect(screen.getByText(consent)).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Va bene" }));
       expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
     });
 
-    it("can still be chosen for a step after a no", () => {
+    it("can still be chosen for a step after a no", async () => {
       const onChange = vi.fn();
       render(<Editor tier="background" accounts={[claude, chatgpt]} initial={[claudeStep]} onChange={onChange} />);
       fireEvent.click(screen.getByRole("button", { name: "Aggiungi passo" }));
+      await settle();
       fireEvent.click(screen.getByRole("button", { name: "Annulla" }));
 
       fireEvent.change(screen.getByLabelText("Account del passo 1"), { target: { value: "c1" } });
+      await settle();
       fireEvent.click(screen.getByRole("button", { name: "Va bene" }));
 
       expect(onChange).toHaveBeenCalledWith([{ accountId: "c1", model: "" }]);
