@@ -95,10 +95,10 @@ For non-Gmail providers (Outlook, Yahoo, iCloud, Fastmail, etc.):
 
 ## AI Setup (Optional)
 
-To enable AI features, add your API key for one or more providers in Settings:
+AI features work through AI accounts added in Settings > AI ("Aggiungi account"):
 
-- **Anthropic Claude** -- [Get API key](https://console.anthropic.com/) -- Haiku 4.5 (default), Sonnet 4, Opus 4
-- **OpenAI** -- [Get API key](https://platform.openai.com/) -- GPT-4o Mini (default), GPT-4o, GPT-4.1 series
-- **Google Gemini** -- [Get API key](https://aistudio.google.com/) -- 2.5 Flash (default), 2.5 Pro
+- **API key** -- [Anthropic Claude](https://console.anthropic.com/), [OpenAI](https://platform.openai.com/), [Google Gemini](https://aistudio.google.com/)
+- **Local models** -- Ollama (`http://localhost:11434`) or any OpenAI-compatible server (LM Studio, llama.cpp)
+- **ChatGPT plan** -- sign in with ChatGPT from the browser, no API key
 
-After adding an API key, select which model to use for each provider in Settings > AI.
+A new account is appended to the fallback line (what the user asks for) and, except ChatGPT, to the automatic-jobs line; the model of each step is chosen there. The curated model lists are in `src/services/ai/types.ts` (`PROVIDER_MODELS`). Every feature has a switch under Settings > AI > Funzioni, and "Funzioni AI" turns everything off.
