@@ -99,7 +99,7 @@ export const AI_FEATURES: readonly AiFeature[] = [
     settingKey: "ai_auto_draft_enabled",
     label: "Bozza di risposta già pronta",
     description:
-      "Quando clicchi Rispondi, la conversazione viene mandata al modello per preparare una bozza che puoi modificare.",
+      "Quando clicchi Rispondi sotto una conversazione, la conversazione viene mandata al modello per preparare una bozza che puoi modificare.",
     defaultOn: true,
     tier: "background",
     group: "scrittura",

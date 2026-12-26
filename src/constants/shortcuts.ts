@@ -78,7 +78,7 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "app.fontBigger", keys: "Ctrl+Shift++", desc: "Testo più grande" },
     { id: "app.fontSmaller", keys: "Ctrl+Shift+-", desc: "Testo più piccolo" },
     { id: "app.fontReset", keys: "Ctrl+Shift+0", desc: "Testo a dimensione normale" },
-    { id: "app.send", keys: "Ctrl+Enter", desc: "Invia email" },
+    { id: "app.send", keys: "Ctrl+Enter", desc: "Invia la risposta scritta sotto la conversazione" },
     { id: "app.askInbox", keys: "i", desc: "Chiedi all'AI sulla tua posta" },
     { id: "app.toggleAssistant", keys: ASSISTANT_SHORTCUT, desc: "Mostra/nascondi l'assistente" },
     { id: "app.help", keys: "?", alt: "F1", desc: "Mostra scorciatoie da tastiera" },
