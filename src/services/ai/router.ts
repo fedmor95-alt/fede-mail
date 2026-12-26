@@ -47,8 +47,11 @@ export interface AiLineStepStatus {
   model: string;
   /** Why the step cannot be used at all, or null. */
   problem: AiErrorCode | null;
-  /** Set while the account is being left alone after a failure; `message` is the sentence that failure came with. */
-  cooldown: { code: AiErrorCode; until: number; message?: string } | null;
+  /**
+   * Set while the step is being left alone after a failure, of its account
+   * or of this model on it; `message` is the sentence that failure came with.
+   */
+  cooldown: AiCooldown | null;
 }
 
 /** Characters of input a step is given when its account does not say otherwise. */
@@ -64,24 +67,47 @@ export const SILENCE_TIMEOUT_MS: Record<AiTier, number> = {
 export const DEFAULT_BACKGROUND_DAILY_CAP = 400;
 
 const MINUTE = 60_000;
-/** How long an account is left alone after each kind of failure. */
+/** How long a step is left alone after each kind of failure. */
 const COOLDOWN_MS: Partial<Record<AiErrorCode, number>> = {
   AUTH_ERROR: 10 * MINUTE,
   QUOTA_EXCEEDED: 10 * MINUTE,
+  MODEL_NOT_FOUND: 10 * MINUTE,
   RATE_LIMITED: MINUTE,
   NETWORK_ERROR: 30_000,
   TIMEOUT: 30_000,
 };
 
-const cooldowns = new Map<string, { code: AiErrorCode; until: number; message?: string }>();
+/**
+ * Failures that say something about one model only: the same account may be
+ * on the line again with another model, and that step is still good. Every
+ * other failure that pauses (key, quota, connection) is the account's, and
+ * pauses all its steps.
+ */
+const MODEL_FAILURES: ReadonlySet<AiErrorCode> = new Set<AiErrorCode>(["RATE_LIMITED", "TIMEOUT", "MODEL_NOT_FOUND"]);
+
+export interface AiCooldown {
+  code: AiErrorCode;
+  until: number;
+  message?: string;
+}
+
+/** Pauses by account id, and by account id + model (see modelKey). */
+const cooldowns = new Map<string, AiCooldown>();
 const cooldownListeners = new Set<() => void>();
+
+type StepRef = { account: { id: string }; model: string };
+
+/** Account ids are UUIDs or plain names: the separator cannot be part of one. */
+function modelKey(step: StepRef): string {
+  return `${step.account.id}\u0000${step.model}`;
+}
 
 function cooldownsChanged(): void {
   for (const listener of [...cooldownListeners]) listener();
 }
 
 /**
- * Called when an account is put in cool-down or taken out of it before its
+ * Called when a step is put in cool-down or taken out of it before its
  * time (not when a cool-down simply runs out: `getLineStatus` gives the
  * time each one ends).
  */
@@ -92,14 +118,37 @@ export function onAiCooldownsChanged(listener: () => void): () => void {
   };
 }
 
-function activeCooldown(accountId: string, now = Date.now()) {
-  const entry = cooldowns.get(accountId);
+function liveCooldown(key: string, now: number): AiCooldown | null {
+  const entry = cooldowns.get(key);
   if (!entry) return null;
   if (entry.until <= now) {
-    cooldowns.delete(accountId);
+    cooldowns.delete(key);
     return null;
   }
   return entry;
+}
+
+/** The pause that keeps this step out: its account's, or its own model's (the one that ends later). */
+function activeCooldown(step: StepRef, now = Date.now()): AiCooldown | null {
+  const ofAccount = liveCooldown(step.account.id, now);
+  const ofModel = liveCooldown(modelKey(step), now);
+  if (ofAccount && ofModel) return ofModel.until > ofAccount.until ? ofModel : ofAccount;
+  return ofAccount ?? ofModel;
+}
+
+function pauseStep(step: StepRef, error: AiError): void {
+  const pause = COOLDOWN_MS[error.code];
+  if (!pause) return;
+  const key = MODEL_FAILURES.has(error.code) ? modelKey(step) : step.account.id;
+  cooldowns.set(key, { code: error.code, until: Date.now() + pause, message: error.message });
+  cooldownsChanged();
+}
+
+/** An answer lifts the pause of the account and of this model on it, not of its other models. */
+function resumeStep(step: StepRef): void {
+  const hadAccount = cooldowns.delete(step.account.id);
+  const hadModel = cooldowns.delete(modelKey(step));
+  if (hadAccount || hadModel) cooldownsChanged();
 }
 
 export function clearAiCooldowns(): void {
@@ -317,10 +366,10 @@ async function runLine<T>(
   let counted = false;
 
   while (pending.length > 0) {
-    // Accounts in cool-down wait while any other step can still be tried;
+    // Steps in cool-down wait while any other step can still be tried;
     // when nothing else is left they are tried anyway.
     const now = Date.now();
-    const ready = pending.findIndex((s) => !activeCooldown(s.account.id, now));
+    const ready = pending.findIndex((s) => !activeCooldown(s, now));
     const step = pending.splice(ready === -1 ? 0 : ready, 1)[0];
     if (!step) break;
 
@@ -335,7 +384,7 @@ async function runLine<T>(
       }
       try {
         const value = await callStep(task.tier, req, step, parse);
-        if (cooldowns.delete(step.account.id)) cooldownsChanged();
+        resumeStep(step);
         const servedBy: AiServedBy = {
           accountId: step.account.id,
           label: step.account.label,
@@ -355,11 +404,7 @@ async function runLine<T>(
         if (!(err instanceof AiError)) throw err;
         if (err.code === "ABORTED") throw err;
         error = err;
-        const pause = COOLDOWN_MS[error.code];
-        if (pause) {
-          cooldowns.set(step.account.id, { code: error.code, until: Date.now() + pause, message: error.message });
-          cooldownsChanged();
-        }
+        pauseStep(step, error);
       }
     }
     errors.set(step, error);
@@ -475,7 +520,7 @@ export async function getLineStatus(tier: AiTier = "interactive"): Promise<AiLin
     kind: step.account.kind,
     model: step.model,
     problem: accountProblem(step.account),
-    cooldown: activeCooldown(step.account.id, now),
+    cooldown: activeCooldown(step, now),
   }));
 }
 

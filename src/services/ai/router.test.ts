@@ -44,6 +44,7 @@ import {
 } from "./router";
 import { AiError, aiErrorMessageForCode, type AiErrorCode } from "./errors";
 import { notifyAiConfigChanged } from "./configEvents";
+import { getProviderClient } from "./providerManager";
 import { resetAiStatusStore, useAiStatusStore } from "@/stores/aiStatusStore";
 import type { AiAccount, AiAccountKind, AiRequest } from "./types";
 
@@ -71,6 +72,19 @@ function setLine(tier: "interactive" | "background", ...ids: string[]) {
     tier === "interactive" ? "ai_line" : "ai_background_line",
     JSON.stringify(ids.map((accountId) => ({ accountId, model: `${accountId}-model` }))),
   );
+}
+
+/** A line whose steps name their model: the same account can be on it more than once. */
+function setSteps(tier: "interactive" | "background", ...steps: [accountId: string, model: string][]) {
+  settings.set(
+    tier === "interactive" ? "ai_line" : "ai_background_line",
+    JSON.stringify(steps.map(([accountId, model]) => ({ accountId, model }))),
+  );
+}
+
+/** Every call made so far, as "account/model", in order. */
+function asked(): string[] {
+  return vi.mocked(getProviderClient).mock.calls.map(([account, model]) => `${account.id}/${model}`);
 }
 
 const ask = { feature: "test", tier: "interactive" as const };
@@ -478,6 +492,7 @@ describe("router", () => {
     it.each<[AiErrorCode, number]>([
       ["AUTH_ERROR", 10 * 60_000],
       ["QUOTA_EXCEEDED", 10 * 60_000],
+      ["MODEL_NOT_FOUND", 10 * 60_000],
       ["RATE_LIMITED", 60_000],
       ["NETWORK_ERROR", 30_000],
       ["TIMEOUT", 30_000],
@@ -495,7 +510,7 @@ describe("router", () => {
       expect((await runAi(ask, hello)).servedBy.accountId).toBe("a");
     });
 
-    it.each<AiErrorCode>(["REFUSED", "BAD_RESPONSE", "MODEL_NOT_FOUND", "CONTEXT_TOO_LONG"])(
+    it.each<AiErrorCode>(["REFUSED", "BAD_RESPONSE", "CONTEXT_TOO_LONG"])(
       "does not pause an account after %s",
       async (code) => {
         const a = addAccount("a");
@@ -636,6 +651,128 @@ describe("router", () => {
       a.mockImplementationOnce(failing("RATE_LIMITED"));
       await runAi(ask, hello);
       expect(changed).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // One account on two steps with two models: a local server, or one key
+  // with a big model first and a small one behind it.
+  describe("cool-down of one model", () => {
+    it.each<AiErrorCode>(["RATE_LIMITED", "TIMEOUT", "MODEL_NOT_FOUND"])(
+      "after %s leaves that model alone and goes straight to the account's other model",
+      async (code) => {
+        const a = addAccount("a");
+        a.mockImplementationOnce(failing(code));
+        setSteps("interactive", ["a", "big"], ["a", "small"]);
+
+        const first = await runAi(ask, hello);
+        expect(first.attempts).toEqual([{ accountId: "a", model: "big", error: code }]);
+        expect(first.servedBy.model).toBe("small");
+
+        const second = await runAi(ask, hello);
+
+        // The model that failed is not paid for again at every request.
+        expect(asked()).toEqual(["a/big", "a/small", "a/small"]);
+        expect(second.servedBy.model).toBe("small");
+        expect(second.attempts).toEqual([]);
+        expect(second.fellBack).toBe(true);
+        expect(useAiStatusStore.getState().last).toMatchObject({ fellBack: true });
+
+        const [big, small] = await getLineStatus();
+        expect(big?.cooldown?.code).toBe(code);
+        expect(small?.cooldown).toBeNull();
+      },
+    );
+
+    it("tries the model again when its own pause is over", async () => {
+      vi.useFakeTimers();
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      setSteps("interactive", ["a", "big"], ["a", "small"]);
+
+      await runAi(ask, hello);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect((await runAi(ask, hello)).servedBy.model).toBe("small");
+      await vi.advanceTimersByTimeAsync(1_500);
+      const back = await runAi(ask, hello);
+
+      expect(back.servedBy.model).toBe("big");
+      expect(back.fellBack).toBe(false);
+    });
+
+    it.each<AiErrorCode>(["AUTH_ERROR", "QUOTA_EXCEEDED", "NETWORK_ERROR"])(
+      "after %s leaves every model of the account alone",
+      async (code) => {
+        const a = addAccount("a");
+        a.mockImplementationOnce(failing(code));
+        addAccount("b");
+        setSteps("interactive", ["a", "big"], ["a", "small"], ["b", "other"]);
+
+        const result = await runAi(ask, hello);
+
+        expect(asked()).toEqual(["a/big", "b/other"]);
+        expect(result.servedBy.accountId).toBe("b");
+        const [big, small, other] = await getLineStatus();
+        expect(big?.cooldown?.code).toBe(code);
+        expect(small?.cooldown?.code).toBe(code);
+        expect(other?.cooldown).toBeNull();
+      },
+    );
+
+    it("keeps one model's pause when another model of the account answers", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      setSteps("interactive", ["a", "big"], ["a", "small"]);
+
+      await runAi(ask, hello);
+      await runAi(ask, hello);
+
+      const [big, small] = await getLineStatus();
+      expect(big?.cooldown?.code).toBe("RATE_LIMITED");
+      expect(small?.cooldown).toBeNull();
+    });
+
+    it("lifts a model's pause when that model answers", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED"));
+      setSteps("interactive", ["a", "big"]);
+      await runAi(ask, hello).catch(() => {});
+      expect((await getLineStatus())[0]?.cooldown?.code).toBe("RATE_LIMITED");
+
+      // Nothing else is left, so the paused model is tried anyway.
+      await runAi(ask, hello);
+
+      expect((await getLineStatus())[0]?.cooldown).toBeNull();
+    });
+
+    it("lifts the account's pause when any of its models answers", async () => {
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("NETWORK_ERROR"));
+      setSteps("interactive", ["a", "big"], ["a", "small"]);
+
+      const result = await runAi(ask, hello);
+
+      expect(result.servedBy.model).toBe("small");
+      const [big, small] = await getLineStatus();
+      expect(big?.cooldown).toBeNull();
+      expect(small?.cooldown).toBeNull();
+    });
+
+    it("shows the pause that ends later when both the account and the model are paused", async () => {
+      vi.useFakeTimers();
+      const a = addAccount("a");
+      a.mockImplementationOnce(failing("RATE_LIMITED")); // big: 60 s, the model
+      a.mockImplementationOnce(failing("NETWORK_ERROR")); // small: 30 s, the account
+      setSteps("interactive", ["a", "big"], ["a", "small"]);
+
+      await runAi(ask, hello).catch(() => {});
+
+      const [big, small] = await getLineStatus();
+      expect(big?.cooldown?.code).toBe("RATE_LIMITED");
+      expect(small?.cooldown?.code).toBe("NETWORK_ERROR");
+      await vi.advanceTimersByTimeAsync(31_000);
+      const [bigLater, smallLater] = await getLineStatus();
+      expect(bigLater?.cooldown?.code).toBe("RATE_LIMITED");
+      expect(smallLater?.cooldown).toBeNull();
     });
   });
 
