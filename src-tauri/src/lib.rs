@@ -128,6 +128,7 @@ pub fn run() {
             oauth::oauth_post_form,
             claude_code::claude_code_status,
             claude_code::claude_code_run,
+            claude_code::claude_code_login,
             claude_code::claude_code_cancel,
             set_tray_tooltip,
             close_splashscreen,

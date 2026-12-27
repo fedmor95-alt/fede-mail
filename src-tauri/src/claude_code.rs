@@ -20,6 +20,8 @@ const MAX_RUNNING: usize = 3;
 const STATUS_TIMEOUT: Duration = Duration::from_secs(12);
 /// A hard stop, for a program that never ends whatever the page asks.
 const RUN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long the user has to finish signing in, in the browser.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// Leftovers of a run cut short (the app was closed half way).
 const STALE_FILE: Duration = Duration::from_secs(3600);
 
@@ -190,14 +192,57 @@ pub async fn claude_code_run(
     if !is_plain_name(&id) || !is_plain_name(&model) {
         return Err("invalid argument".into());
     }
+    let work = run(&app, &runs.slots, &id, &model, &system, &prompt, &on_line);
+    until_cancelled(&runs, &id, RUN_TIMEOUT, work).await
+}
+
+/// Claude Code's own sign-in: it opens the browser, waits for the user and
+/// keeps the credentials itself. Nothing it writes (the address of the
+/// sign-in) is read here. Fails with `not_installed`, `cancelled`, `timeout`
+/// or `failed`.
+#[tauri::command]
+pub async fn claude_code_login(
+    app: tauri::AppHandle,
+    runs: tauri::State<'_, ClaudeCodeRuns>,
+    id: String,
+) -> Result<(), String> {
+    if !is_plain_name(&id) {
+        return Err("invalid argument".into());
+    }
+    until_cancelled(&runs, &id, LOGIN_TIMEOUT, login(&app)).await
+}
+
+async fn login(app: &tauri::AppHandle) -> Result<(), String> {
+    let program = find_program(app).ok_or("not_installed")?;
+    let mut child = command(&program, &work_dir(app)?)
+        .args(["auth", "login", "--claudeai"])
+        // Held open: it also offers to type a code, and a closed input could end it.
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let _stdin = child.stdin.take();
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err("failed".into()) }
+}
+
+/// Runs `work` until it ends, `claude_code_cancel` is called with its id, or
+/// the time is up. Dropping it ends the program it started.
+async fn until_cancelled(
+    runs: &ClaudeCodeRuns,
+    id: &str,
+    limit: Duration,
+    work: impl std::future::Future<Output = Result<(), String>>,
+) -> Result<(), String> {
     let cancelled = Arc::new(Notify::new());
-    runs.running.lock().unwrap().insert(id.clone(), cancelled.clone());
+    runs.running.lock().unwrap().insert(id.to_owned(), cancelled.clone());
     let result = tokio::select! {
-        r = run(&app, &runs.slots, &id, &model, &system, &prompt, &on_line) => r,
+        r = work => r,
         _ = cancelled.notified() => Err("cancelled".into()),
-        _ = tokio::time::sleep(RUN_TIMEOUT) => Err("timeout".into()),
+        _ = tokio::time::sleep(limit) => Err("timeout".into()),
     };
-    runs.running.lock().unwrap().remove(&id);
+    runs.running.lock().unwrap().remove(id);
     result
 }
 
@@ -303,6 +348,25 @@ mod tests {
         assert!(!parse_status(r#"{"loggedIn":true,"authMethod":"api_key"}"#).signed_in);
         assert!(!parse_status(r#"{"loggedIn":false,"authMethod":"none"}"#).signed_in);
         assert!(!parse_status("not json").signed_in);
+    }
+
+    #[tokio::test]
+    async fn work_ends_by_itself_when_cancelled_or_when_time_is_up() {
+        let runs = ClaudeCodeRuns::default();
+        let long = Duration::from_secs(60);
+        assert_eq!(until_cancelled(&runs, "a", long, async { Ok(()) }).await, Ok(()));
+
+        let never = std::future::pending::<Result<(), String>>;
+        let cancel = async {
+            tokio::task::yield_now().await;
+            runs.running.lock().unwrap()["b"].notify_one();
+        };
+        let (result, ()) = tokio::join!(until_cancelled(&runs, "b", long, never()), cancel);
+        assert_eq!(result, Err("cancelled".into()));
+
+        let short = Duration::from_millis(1);
+        assert_eq!(until_cancelled(&runs, "c", short, never()).await, Err("timeout".into()));
+        assert!(runs.running.lock().unwrap().is_empty());
     }
 
     #[test]

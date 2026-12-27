@@ -68,6 +68,8 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
   const handleSaved = async (saved: { id: string; kind: AiAccountKind }, isNew: boolean) => {
     setEditing(null);
     setNotice(null);
+    // Checked again even if nothing here changed: a sign-in may be kept elsewhere (Claude Code).
+    setChecks(({ [saved.id]: _, ...rest }) => rest);
     if (isNew) {
       try {
         const account = await getAiAccountInfo(saved.id);
@@ -172,7 +174,7 @@ export function AiAccountsSection({ accounts, onChanged }: Props) {
                 </div>
                 {RowExtra && (
                   <div className="mt-1.5 ml-4">
-                    <RowExtra account={account} onEdit={() => startEdit(account)} />
+                    <RowExtra account={account} failed={failed !== null} onEdit={() => startEdit(account)} />
                   </div>
                 )}
                 {failed && <p className="text-xs text-danger mt-1.5">{failed}</p>}

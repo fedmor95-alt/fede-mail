@@ -1,20 +1,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { claudeCodeFailure, readClaudeCodeStatus, CLAUDE_CODE_FAILED, NOT_INSTALLED, NOT_SIGNED_IN } from "../claudeCode";
 import { AiError } from "../errors";
 import type { AiMessage, AiProviderClient, AiRequest } from "../types";
 import { checkWith, truncatedAnswer } from "./shared";
 
-const NOT_INSTALLED =
-  "Claude Code non è installato su questo computer. Installalo da claude.com/claude-code, accedi e riprova.";
-const NOT_SIGNED_IN =
-  "Claude Code non è collegato al tuo abbonamento. Apri un terminale, scrivi claude e accedi con il tuo account Claude.";
 const PLAN_LIMIT = "Hai raggiunto il limite del tuo abbonamento Claude. Riprende da solo quando il limite si azzera.";
-const FAILED = "Claude Code non ha completato la richiesta. Riprova.";
-
-interface ClaudeCodeStatus {
-  installed: boolean;
-  signedIn: boolean;
-  plan: string | null;
-}
 
 type Json = Record<string, unknown>;
 
@@ -53,7 +43,7 @@ function failure(name: string, status: unknown, wording: string): AiError {
   if (name === "server_error" || name === "overloaded" || (typeof status === "number" && status >= 500)) {
     return make("NETWORK_ERROR");
   }
-  return make("BAD_RESPONSE", FAILED);
+  return make("BAD_RESPONSE", CLAUDE_CODE_FAILED);
 }
 
 /** Reads the program's output, one JSON document per line. */
@@ -88,7 +78,7 @@ class Answer {
 
   text(): string {
     const { result } = this;
-    if (!result) throw new AiError("BAD_RESPONSE", FAILED);
+    if (!result) throw new AiError("BAD_RESPONSE", CLAUDE_CODE_FAILED);
     const stop = result.stop_reason ?? this.stopReason;
     if (stop === "refusal") throw new AiError("REFUSED");
     const text = typeof result.result === "string" ? result.result : "";
@@ -96,14 +86,6 @@ class Answer {
     if (stop === "max_tokens" || stop === "model_context_window_exceeded") throw truncatedAnswer();
     return text;
   }
-}
-
-function startFailure(err: unknown): AiError {
-  const reason = typeof err === "string" ? err : err instanceof Error ? err.message : "";
-  if (reason === "cancelled") return new AiError("ABORTED");
-  if (reason === "timeout") return new AiError("TIMEOUT");
-  if (reason === "not_installed") return new AiError("NOT_CONFIGURED", NOT_INSTALLED);
-  return new AiError("BAD_RESPONSE", FAILED, reason);
 }
 
 /**
@@ -125,7 +107,7 @@ export function createClaudeCodeProvider(model: string): AiProviderClient {
       try {
         await invoke("claude_code_run", { id, model, system: req.system, prompt: asOneMessage(req.messages), onLine });
       } catch (err) {
-        throw req.signal?.aborted ? new AiError("ABORTED") : startFailure(err);
+        throw req.signal?.aborted ? new AiError("ABORTED") : claudeCodeFailure(err);
       } finally {
         req.signal?.removeEventListener("abort", cancel);
       }
@@ -140,12 +122,7 @@ export function createClaudeCodeProvider(model: string): AiProviderClient {
 
     check() {
       return checkWith("claude_code", async () => {
-        let status: ClaudeCodeStatus;
-        try {
-          status = await invoke<ClaudeCodeStatus>("claude_code_status");
-        } catch (err) {
-          throw startFailure(err);
-        }
+        const status = await readClaudeCodeStatus();
         if (!status.installed) throw new AiError("NOT_CONFIGURED", NOT_INSTALLED);
         if (!status.signedIn) throw new AiError("AUTH_ERROR", NOT_SIGNED_IN);
       });

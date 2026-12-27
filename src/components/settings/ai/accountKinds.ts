@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import type { AiAccountInfo, AiAccountKind, AiTier } from "@/services/ai/types";
 import { openChatGptUsage } from "@/components/ui/ChatGptPlanNotice";
+import { ClaudeCodeConnect, ClaudeCodeRow } from "./ClaudeCodeConnect";
 import { ChatGptAccountRow, ChatGptConnect, disconnectBeforeDelete } from "./ChatGptConnect";
 
 /** One input of the standard account form. */
@@ -30,6 +31,8 @@ export interface AiAccountFormProps {
 /** What a kind's own line under an account of the list receives. */
 export interface AiAccountRowProps {
   account: AiAccountInfo;
+  /** Whether the last check said that the account does not work. */
+  failed?: boolean;
   /** Opens the kind's form for this account. */
   onEdit: () => void;
 }
@@ -142,12 +145,14 @@ registerAiAccountKind({
   kind: "claude_code",
   label: "Claude (abbonamento)",
   description:
-    "Con il tuo abbonamento Claude, senza chiave API. Serve Claude Code installato su questo computer, con l'accesso già fatto.",
+    "Con il tuo abbonamento Claude, senza chiave API. Serve Claude Code installato su questo computer; accedi dal browser.",
   fields: [],
   defaults: { label: "Claude (abbonamento)" },
   freeTextModel: false,
   // A personal plan works for automatic jobs only when the user says so, step by step.
   joinsBackgroundLine: false,
+  component: ClaudeCodeConnect,
+  rowExtra: ClaudeCodeRow,
   deleteMessage: (label) =>
     `«${label}» viene eliminato e tolto dalla linea di fallback e dai lavori automatici. L'accesso di Claude Code resta com'è.`,
   backgroundConsent: "Userà il tuo abbonamento Claude anche per i lavori automatici.",
