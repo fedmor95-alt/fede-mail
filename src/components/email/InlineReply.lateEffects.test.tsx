@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
  */
 
 const { sendEmail, autoDraft } = vi.hoisted(() => ({
-  sendEmail: vi.fn(async () => {}),
+  sendEmail: vi.fn(async () => ({ success: true })),
   autoDraft: { isAutoDraftEnabled: vi.fn(), generateAutoDraft: vi.fn(), regenerateAutoDraft: vi.fn() },
 }));
 

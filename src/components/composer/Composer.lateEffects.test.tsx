@@ -37,7 +37,7 @@ vi.mock("./AttachmentPicker", () => ({ AttachmentPicker: () => null }));
 vi.mock("./ScheduleSendDialog", () => ({ ScheduleSendDialog: () => null }));
 vi.mock("./SignatureSelector", () => ({ SignatureSelector: () => null }));
 vi.mock("@/services/emailActions", () => ({
-  sendEmail: vi.fn(),
+  sendEmail: vi.fn(async () => ({ success: true })),
   archiveThread: vi.fn(),
   deleteDraft: vi.fn(),
   createDraft,

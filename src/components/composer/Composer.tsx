@@ -28,7 +28,7 @@ import { useComposerStore } from "@/stores/composerStore";
 import { dockOf, isWrittenInConversation, useComposerDockStore } from "@/stores/composerDockStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
-import { sendEmail, archiveThread, deleteDraft as deleteDraftAction } from "@/services/emailActions";
+import { archiveThread, deleteDraft as deleteDraftAction } from "@/services/emailActions";
 import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
@@ -38,7 +38,7 @@ import { getAliasesForAccount, mapDbAlias, type SendAsAlias } from "@/services/d
 import { resolveFromAddress } from "@/utils/resolveFromAddress";
 import { startAutoSave, stopAutoSave } from "@/services/composer/draftAutoSave";
 import { openComposerWindow } from "@/services/composer/composerWindow";
-import { reopenMessage, sendWithUndo } from "@/services/composer/undoSend";
+import { reopenMessage, sendOrReopen, sendWithUndo } from "@/services/composer/undoSend";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { interpolateVariables } from "@/utils/templateVariables";
@@ -434,7 +434,7 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
 
     sendWithUndo(delay, async () => {
       try {
-        await sendEmail(activeAccountId, raw, state.threadId ?? undefined);
+        if (!(await sendOrReopen(activeAccountId, raw, state.threadId ?? undefined, reopen))) return;
 
         // Delete draft if it was saved
         if (currentDraftId) {

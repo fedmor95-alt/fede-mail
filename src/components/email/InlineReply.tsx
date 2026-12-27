@@ -7,8 +7,8 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { isReplyParked, isReplyTo } from "@/stores/composerDockStore";
 import { useUIStore } from "@/stores/uiStore";
-import { reopenMessage, sendWithUndo } from "@/services/composer/undoSend";
-import { sendEmail, archiveThread } from "@/services/emailActions";
+import { reopenMessage, sendOrReopen, sendWithUndo } from "@/services/composer/undoSend";
+import { archiveThread } from "@/services/emailActions";
 import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
@@ -274,7 +274,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
       sendWithUndo(delay, async () => {
         try {
-          await sendEmail(accountId, raw, thread.id);
+          if (!(await sendOrReopen(accountId, raw, thread.id, reopen))) return;
 
           // Send & archive: remove from inbox if enabled
           if (useUIStore.getState().sendAndArchive) {

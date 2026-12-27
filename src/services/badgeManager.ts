@@ -1,5 +1,4 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { invoke } from "@tauri-apps/api/core";
 import { getUnreadInboxCount } from "./db/threads";
 
 let lastCount = -1;
@@ -14,13 +13,6 @@ export async function updateBadgeCount(): Promise<void> {
       await getCurrentWindow().setBadgeCount(count > 0 ? count : undefined);
     } catch {
       // badge count may not be supported on all platforms
-    }
-
-    const tooltip = count > 0 ? `Velo Fedmor - ${count} da leggere` : "Velo Fedmor";
-    try {
-      await invoke("set_tray_tooltip", { tooltip });
-    } catch {
-      // tray tooltip update is best-effort
     }
   } catch (err) {
     console.error("Failed to update badge count:", err);

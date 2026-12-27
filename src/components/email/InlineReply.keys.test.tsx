@@ -9,7 +9,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
  * composer is open over the conversation, as it is after "Usa come risposta".
  */
 
-const { sendEmail } = vi.hoisted(() => ({ sendEmail: vi.fn(async () => {}) }));
+const { sendEmail } = vi.hoisted(() => ({ sendEmail: vi.fn(async () => ({ success: true })) }));
 
 vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => false }));
 vi.mock("@/services/emailActions", () => ({ sendEmail, archiveThread: vi.fn() }));

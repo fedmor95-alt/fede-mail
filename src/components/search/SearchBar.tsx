@@ -1,4 +1,10 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import {
+  addRecentSearch,
+  clearRecentSearches,
+  getRecentSearches,
+  removeRecentSearch,
+} from "@/services/search/recentSearches";
 import { runUnifiedSearch } from "@/services/search/unifiedSearch";
 import {
   interpretQueryWithOutcome,
@@ -15,7 +21,7 @@ import { useThreadStore } from "@/stores/threadStore";
 import { useSmartFolderStore } from "@/stores/smartFolderStore";
 import { InputDialog } from "@/components/ui/InputDialog";
 import { AiMark } from "@/components/ui/AiMark";
-import { Search, X, FolderPlus } from "lucide-react";
+import { Clock, Search, X, FolderPlus } from "lucide-react";
 
 /** Remembers whether "Cerca a parole tue" is on ("false" is off; on until the user turns it off). */
 const NL_SEARCH_TOGGLE_SETTING = "search_nl_enabled";
@@ -82,6 +88,38 @@ export function SearchBar() {
   const [shortFor, setShortFor] = useState<string | null>(null);
   /** The text in the box whose notes the user has closed. */
   const [closedFor, setClosedFor] = useState<string | null>(null);
+
+  // The last searches, listed under the empty box while it is in use
+  const [recent, setRecent] = useState<string[]>([]);
+  const [recentOpen, setRecentOpen] = useState(false);
+  /** The one chosen with the arrows; -1 is none. */
+  const [recentIndex, setRecentIndex] = useState(-1);
+  /** What was last remembered of the text in the box, until the box is emptied. */
+  const rememberedRef = useRef<string | null>(null);
+
+  const showRecent = useCallback((change: Promise<string[]>) => {
+    change.then(setRecent).catch((err) => console.error("Failed to use the recent searches:", err));
+  }, []);
+
+  const openRecent = () => {
+    setRecentIndex(-1);
+    setRecentOpen(true);
+    showRecent(getRecentSearches());
+  };
+
+  /** Mail is searched at every key: a text is remembered when the user stops at it. */
+  const remember = () => {
+    const text = useThreadStore.getState().searchQuery.trim();
+    const before = rememberedRef.current;
+    if (text.length < 2 || text === before) return;
+    rememberedRef.current = text;
+    const reworded = before !== null && (text.startsWith(before) || before.startsWith(text));
+    showRecent(addRecentSearch(text, reworded ? before : null));
+  };
+
+  useEffect(() => {
+    if (!searchQuery.trim()) rememberedRef.current = null;
+  }, [searchQuery]);
 
   // Ctrl+F / "/" from the keyboard shortcuts
   useEffect(() => {
@@ -253,7 +291,40 @@ export function SearchBar() {
     [startSearch],
   );
 
+  const pickRecent = (query: string) => {
+    setRecentIndex(-1);
+    handleChange(query);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+    startSearch(query, query);
+    rememberedRef.current = query;
+    showRecent(addRecentSearch(query));
+    inputRef.current?.focus();
+  };
+
+  const recentShown = recentOpen && searchQuery.trim() === "" && recent.length > 0;
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (recentShown) {
+      const chosen = recent[recentIndex];
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setRecentIndex((i) => Math.max(-1, Math.min(recent.length - 1, i + step)));
+        return;
+      }
+      if (chosen !== undefined && e.key === "Enter") {
+        e.preventDefault();
+        pickRecent(chosen);
+        return;
+      }
+      if (chosen !== undefined && e.key === "Delete") {
+        e.preventDefault();
+        setRecentIndex(-1);
+        showRecent(removeRecentSearch(chosen));
+        return;
+      }
+    }
     if (e.key === "Escape") {
       stopSearch();
       forgetInterpretation();
@@ -262,6 +333,7 @@ export function SearchBar() {
       return;
     }
     if (e.key !== "Enter") return;
+    remember();
     const value = useThreadStore.getState().searchQuery;
     const sentence = value.trim();
     if (sentence.length >= 2 && (debounceRef.current || shortFor === value) && onlyShortWords(value)) {
@@ -334,6 +406,19 @@ export function SearchBar() {
         value={searchQuery}
         onChange={(e) => handleChange(e.target.value)}
         onKeyDown={handleKeyDown}
+        onFocus={openRecent}
+        onClick={() => {
+          if (!recentOpen) openRecent();
+        }}
+        onBlur={() => {
+          setRecentOpen(false);
+          remember();
+        }}
+        autoComplete="off"
+        role="combobox"
+        aria-expanded={recentShown}
+        aria-controls="recent-searches"
+        aria-activedescendant={recentShown && recentIndex >= 0 ? `recent-search-${recentIndex}` : undefined}
         placeholder={
           nlActive
             ? "Cerca, o scrivi una frase e premi Invio"
@@ -380,6 +465,58 @@ export function SearchBar() {
               <X size={14} />
             </button>
           )}
+        </div>
+      )}
+      {recentShown && (
+        // The box keeps the focus: losing it closes the list before the click arrives.
+        <div
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute left-0 right-0 top-full mt-1 z-40 rounded-md border border-border-primary bg-bg-primary shadow-md py-1 text-sm"
+        >
+          <div className="flex items-center justify-between px-2.5 py-1 text-xs text-text-tertiary">
+            <span id="recent-searches-title">Ricerche recenti</span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => showRecent(clearRecentSearches())}
+              className="hover:text-text-primary transition-colors"
+            >
+              Cancella tutte
+            </button>
+          </div>
+          <ul id="recent-searches" role="listbox" aria-labelledby="recent-searches-title">
+            {recent.map((query, index) => (
+              <li
+                key={query}
+                role="presentation"
+                className={`group flex items-center pr-2 ${index === recentIndex ? "bg-bg-hover" : "hover:bg-bg-hover"}`}
+              >
+                <button
+                  type="button"
+                  id={`recent-search-${index}`}
+                  role="option"
+                  aria-selected={index === recentIndex}
+                  tabIndex={-1}
+                  onClick={() => pickRecent(query)}
+                  title={query}
+                  className="min-w-0 flex-1 flex items-center gap-2 px-2.5 py-1.5 text-left text-text-primary"
+                >
+                  <Clock size={13} className="shrink-0 text-text-tertiary" />
+                  <span className="truncate">{query}</span>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => showRecent(removeRecentSearch(query))}
+                  title="Togli dalle ricerche recenti"
+                  aria-label={`Togli «${query}» dalle ricerche recenti`}
+                  className="shrink-0 p-1 text-text-tertiary hover:text-text-primary transition-colors"
+                >
+                  <X size={12} />
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {statusOpen && (

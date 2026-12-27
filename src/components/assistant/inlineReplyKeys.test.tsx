@@ -9,7 +9,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 const { askAssistant, sendEmail } = vi.hoisted(() => ({
   askAssistant: vi.fn(async () => {}),
-  sendEmail: vi.fn(async () => {}),
+  sendEmail: vi.fn(async () => ({ success: true })),
 }));
 
 vi.mock("@/services/emailActions", () => ({ sendEmail, archiveThread: vi.fn() }));

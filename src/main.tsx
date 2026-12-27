@@ -21,10 +21,11 @@ const ComposerWindow = lazy(() => import("./ComposerWindow"));
 // it in App, after the migrations, so nothing touches the DB before them.
 if (isPopOutWindow()) {
   import("./services/uiZoom").then((m) => m.initUiZoom()).catch(() => {});
+  import("./services/quit").then((m) => m.listenForClosing()).catch(() => {});
 }
 
 // Ctrl+W (Cmd+W on Mac) closes the window it's pressed in, like any other
-// app. The main window then goes to the tray, as with its close button.
+// app. In the main window it quits, as with its close button.
 window.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") {
     e.preventDefault();

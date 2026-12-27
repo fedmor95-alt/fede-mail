@@ -511,7 +511,7 @@ export function SettingsPage() {
                   <Section title="Avvio">
                     <ToggleRow
                       label="Apri all'accesso"
-                      description="Avvia Velo Fedmor automaticamente quando accedi (ridotto a icona nell'area di notifica)"
+                      description="Avvia Velo Fedmor automaticamente quando accedi (ridotto a icona nella barra delle applicazioni)"
                       checked={autostartEnabled}
                       onToggle={handleAutostartToggle}
                     />

@@ -19,7 +19,7 @@ const { writing, autoDraft, sendEmail, feature, getAliasesForAccount, getDefault
     prepareWritingStyle: vi.fn(),
   },
   autoDraft: { isAutoDraftEnabled: vi.fn(), generateAutoDraft: vi.fn(), regenerateAutoDraft: vi.fn() },
-  sendEmail: vi.fn(),
+  sendEmail: vi.fn(async (..._args: unknown[]) => ({ success: true })),
 }));
 
 vi.mock("@/hooks/useAiFeature", () => ({ useAiFeature: () => feature.usable }));

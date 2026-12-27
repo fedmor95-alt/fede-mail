@@ -38,7 +38,7 @@ vi.mock("./SignatureSelector", () => ({ SignatureSelector: () => null }));
 vi.mock("./TemplatePicker", () => ({ TemplatePicker: () => null }));
 
 vi.mock("@/services/emailActions", () => ({
-  sendEmail: vi.fn(),
+  sendEmail: vi.fn(async () => ({ success: true })),
   archiveThread: vi.fn(),
   deleteDraft: vi.fn(),
   createDraft,

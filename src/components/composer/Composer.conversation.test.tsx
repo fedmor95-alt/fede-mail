@@ -8,7 +8,7 @@ vi.mock("./SignatureSelector", () => ({ SignatureSelector: () => null }));
 vi.mock("./TemplatePicker", () => ({ TemplatePicker: () => null }));
 vi.mock("./ai/AiWritingRow", () => ({ AiWritingRow: () => null }));
 vi.mock("./ai/AiWritingOverlay", () => ({ AiWritingOverlay: () => null }));
-vi.mock("@/services/emailActions", () => ({ sendEmail: vi.fn(), archiveThread: vi.fn(), deleteDraft: vi.fn() }));
+vi.mock("@/services/emailActions", () => ({ sendEmail: vi.fn(async () => ({ success: true })), archiveThread: vi.fn(), deleteDraft: vi.fn() }));
 vi.mock("@/services/db/contacts", () => ({ upsertContact: vi.fn(), searchAddressSuggestions: vi.fn(async () => []) }));
 vi.mock("@/services/db/settings", () => ({ getSetting: vi.fn(async () => null), setSetting: vi.fn(async () => {}) }));
 vi.mock("@/services/db/scheduledEmails", () => ({ insertScheduledEmail: vi.fn() }));
@@ -22,9 +22,9 @@ vi.mock("@/router/navigate", () => ({ navigateToThread: vi.fn(), getActiveLabel:
 import { navigateToThread } from "@/router/navigate";
 import { openComposerWindow } from "@/services/composer/composerWindow";
 import { openReply } from "@/services/composer/openReply";
-import { undoSend } from "@/services/composer/undoSend";
+import { finishSending, undoSend } from "@/services/composer/undoSend";
 import { getDefaultSignature } from "@/services/db/signatures";
-import { sendEmail } from "@/services/emailActions";
+import { deleteDraft, sendEmail } from "@/services/emailActions";
 import { useAccountStore } from "@/stores/accountStore";
 import { isReplyParked } from "@/stores/composerDockStore";
 import { useComposerStore } from "@/stores/composerStore";
@@ -154,6 +154,19 @@ describe("a reply, written inside its conversation", () => {
       expect(screen.getByText("Ci sono")).toBeInTheDocument();
     }
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("is open again when the server refuses it, with its draft still there", async () => {
+    vi.mocked(sendEmail).mockResolvedValueOnce({ success: false, error: "login failed" });
+    render(<App thread="t1" />);
+    act(() => useComposerStore.getState().openComposer({ ...reply, draftId: "d1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Invia" }));
+    await waitFor(() => expect(useComposerStore.getState().isOpen).toBe(false));
+
+    await act(async () => { await finishSending(); });
+
+    expect(useComposerStore.getState()).toMatchObject({ ...reply, isOpen: true, draftId: "d1", sendError: "login failed" });
+    expect(deleteDraft).not.toHaveBeenCalled();
   });
 
   it("goes back to the account and the signature it was being sent with", async () => {

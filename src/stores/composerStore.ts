@@ -34,6 +34,8 @@ export interface ComposerState {
   undoSendVisible: boolean;
   /** Opens again the message "Annulla" stops, while it still can. */
   undoSendReopen: (() => void) | null;
+  /** Why the last message could not be sent, until it is read. */
+  sendError: string | null;
   attachments: ComposerAttachment[];
   lastSavedAt: number | null;
   isSaving: boolean;
@@ -98,6 +100,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   undoSendTimer: null,
   undoSendVisible: false,
   undoSendReopen: null,
+  sendError: null,
   attachments: [],
   viewMode: "modal",
   fromEmail: null,

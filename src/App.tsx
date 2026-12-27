@@ -95,6 +95,7 @@ import { OfflineBanner } from "./components/ui/OfflineBanner";
 import { UpdateToast } from "./components/ui/UpdateToast";
 import { UndoToast } from "./components/ui/UndoToast";
 import { flushPendingUndo } from "./services/emailActions";
+import { finishAndQuit } from "./services/quit";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { formatSyncError } from "./utils/networkErrors";
 import { applyColorTheme, COLOR_THEMES } from "./constants/themes";
@@ -200,34 +201,12 @@ export default function App() {
     };
   }, []);
 
-  // Tray "Esci" or closing the window: commit any delete/archive still in its
-  // undo window, then quit
+  // Closing the window: finish what is still waiting for its
+  // undo time (messages, deletes, archives), then quit
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     import("@tauri-apps/api/event").then(({ listen }) => {
-      listen("tray-quit", async () => {
-        try {
-          await Promise.race([flushPendingUndo(), new Promise((r) => setTimeout(r, 4000))]);
-        } finally {
-          const { invoke } = await import("@tauri-apps/api/core");
-          await invoke("quit_app").catch(() => {});
-        }
-      }).then((fn) => { unlisten = fn; });
-    });
-    return () => { unlisten?.(); };
-  }, []);
-
-  // Listen for tray "Check for Mail" button
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    import("@tauri-apps/api/event").then(({ listen }) => {
-      listen("tray-check-mail", () => {
-        const accounts = useAccountStore.getState().accounts;
-        const activeIds = accounts.filter((a) => a.isActive).map((a) => a.id);
-        if (activeIds.length > 0) {
-          triggerSync(activeIds);
-        }
-      }).then((fn) => { unlisten = fn; });
+      listen("app-closing", finishAndQuit).then((fn) => { unlisten = fn; });
     });
     return () => { unlisten?.(); };
   }, []);

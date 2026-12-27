@@ -14,6 +14,7 @@ async function handleUrl(url: string): Promise<void> {
   const mainWindow = await WebviewWindow.getByLabel("main");
   if (mainWindow) {
     await mainWindow.show();
+    await mainWindow.unminimize();
     await mainWindow.setFocus();
   }
 

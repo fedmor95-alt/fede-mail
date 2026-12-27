@@ -41,7 +41,7 @@ vi.mock("./ScheduleSendDialog", () => ({ ScheduleSendDialog: () => null }));
 vi.mock("./SignatureSelector", () => ({ SignatureSelector: () => null }));
 vi.mock("./TemplatePicker", () => ({ TemplatePicker: () => null }));
 
-vi.mock("@/services/emailActions", () => ({ sendEmail: vi.fn(), archiveThread: vi.fn(), deleteDraft: vi.fn() }));
+vi.mock("@/services/emailActions", () => ({ sendEmail: vi.fn(async () => ({ success: true })), archiveThread: vi.fn(), deleteDraft: vi.fn() }));
 vi.mock("@/services/db/contacts", () => ({ upsertContact: vi.fn() }));
 vi.mock("@/services/db/settings", () => ({ getSetting: vi.fn().mockResolvedValue(null), setSetting: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/services/db/scheduledEmails", () => ({ insertScheduledEmail: vi.fn() }));

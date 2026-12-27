@@ -343,7 +343,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         tips: [
           { text: "Imposta il ritardo per annullare (5-30 secondi) in Impostazioni > Scrittura." },
           { text: "La notifica di annullamento compare in basso sullo schermo dopo l'invio." },
-          { text: "Chiudere l'app durante l'intervallo di annullamento invia comunque l'email." },
+          { text: "Se chiudi l'app durante l'intervallo, l'email parte subito e poi l'app esce." },
         ],
         relatedSettingsTab: "composing",
       },
@@ -457,6 +457,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "is:unread / is:starred / is:read — filtra per stato" },
           { text: "before:2024-06-01 / after:2024-01-01 — filtri per intervallo di date" },
           { text: "label:work — filtra per etichetta" },
+          { text: "Clicca sulla barra vuota per ritrovare le ultime ricerche; con la × ne togli una, con «Cancella tutte» le togli tutte." },
           { text: "Per cercare solo parole di una o due lettere premi Invio: mentre scrivi non partono da sole." },
           { text: "Combina liberamente: from:jane subject:report has:attachment after:2024-01-01" },
         ],
@@ -1320,16 +1321,15 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         relatedSettingsTab: "accounts",
       },
       {
-        id: "system-tray",
+        id: "closing-and-startup",
         icon: Minimize2,
-        title: "Area di notifica e avvio automatico",
-        summary: "Icona nell'area di notifica e apertura all'avvio.",
+        title: "Chiusura e avvio automatico",
+        summary: "Cosa succede quando chiudi l'app, e apertura all'avvio.",
         description:
-          "Quando chiudi la finestra dell'app, l'app esce del tutto: non resta in esecuzione nell'area di notifica e finché è chiusa non sincronizza la posta e non manda notifiche (su macOS la finestra si nasconde e l'app resta nel Dock). Mentre l'app è aperta trovi la sua icona nell'area di notifica: doppio clic per mostrare la finestra, clic destro per un menu (mostra, controlla la posta, esci). Per tenerla aperta senza la finestra davanti, riducila a icona invece di chiuderla. Attiva l'avvio automatico per aprire l'app all'accensione del computer: parte ridotta nell'area di notifica, pronta all'uso senza ingombrare la barra delle applicazioni.",
+          "Quando chiudi la finestra dell'app, l'app esce del tutto: non resta in esecuzione in background e finché è chiusa non sincronizza la posta e non manda notifiche (su macOS la finestra si nasconde e l'app resta nel Dock). Se stai inviando un messaggio, l'app esce appena l'invio è finito. Per tenerla aperta senza la finestra davanti, riducila a icona invece di chiuderla. Attiva l'avvio automatico per aprire l'app all'accensione del computer: parte ridotta a icona nella barra delle applicazioni.",
         tips: [
-          { text: "Chiudere la finestra chiude l'app: non resta nell'area di notifica." },
+          { text: "Chiudere la finestra chiude l'app: non resta in background." },
           { text: "Per continuare a ricevere posta e notifiche, riduci la finestra a icona invece di chiuderla." },
-          { text: "Clic destro sull'icona nell'area di notifica per: Mostra, Controlla posta, Esci." },
           { text: "Attiva l'avvio automatico in Impostazioni > Generale." },
           { text: "L'avvio automatico parte ridotto a icona: l'app è pronta in background." },
         ],
@@ -1341,10 +1341,10 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Scorciatoia globale di scrittura",
         summary: "Scrivi da qualsiasi punto con una scorciatoia valida in tutto il sistema.",
         description:
-          "Registra una scorciatoia da tastiera valida in tutto il sistema che apre la finestra di scrittura da qualsiasi punto del computer, anche quando l'app è ridotta nell'area di notifica o è in primo piano un'altra app. Così puoi inviare subito un'email senza cambiare finestra. La scorciatoia è personalizzabile in Impostazioni > Scorciatoie. La finestra dell'app comparirà con l'editor di scrittura aperto e pronto.",
+          "Registra una scorciatoia da tastiera valida in tutto il sistema che apre la finestra di scrittura da qualsiasi punto del computer, anche quando l'app è ridotta a icona o è in primo piano un'altra app. Così puoi inviare subito un'email senza cambiare finestra. La scorciatoia è personalizzabile in Impostazioni > Scorciatoie. La finestra dell'app comparirà con l'editor di scrittura aperto e pronto.",
         tips: [
           { text: "Imposta la scorciatoia globale di scrittura in Impostazioni > Scorciatoie." },
-          { text: "Funziona anche quando l'app è ridotta nell'area di notifica." },
+          { text: "Funziona anche quando l'app è ridotta a icona." },
           { text: "La finestra di scrittura si apre subito quando premi la scorciatoia." },
           { text: "Funziona da qualsiasi applicazione, senza bisogno di passare prima all'app." },
         ],

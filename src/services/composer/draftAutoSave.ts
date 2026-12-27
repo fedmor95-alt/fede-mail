@@ -74,6 +74,13 @@ async function saveDraft(): Promise<void> {
   await saveSnapshot(useComposerStore.getState(), currentAccountId);
 }
 
+/** Saves now what is waiting to be saved. */
+export async function flushDraft(): Promise<void> {
+  if (!debounceTimer) return;
+  clearTimeout(debounceTimer);
+  await saveDraft();
+}
+
 function scheduleSave(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(saveDraft, DEBOUNCE_MS);

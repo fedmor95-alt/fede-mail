@@ -1,10 +1,10 @@
-#[cfg(not(target_os = "linux"))]
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::{TrayIconBuilder, TrayIconId},
-};
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::MacosLauncher;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 mod claude_code;
 mod commands;
@@ -12,39 +12,139 @@ mod imap;
 mod oauth;
 mod smtp;
 
+/// Started by the system at login: the app opens minimized, out of the way.
+fn starts_minimized() -> bool {
+    std::env::args().any(|a| a == "--hidden")
+}
+
 #[tauri::command]
 fn close_splashscreen(app: tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("splashscreen") {
         let _ = w.close();
     }
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
+        if starts_minimized() {
+            // Shown too, or it would not be in the taskbar.
+            let _ = w.minimize();
+            let _ = w.show();
+        } else {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
     }
 }
 
-#[tauri::command]
-fn set_tray_tooltip(app: tauri::AppHandle, tooltip: String) -> Result<(), String> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let tray = app
-            .tray_by_id(&TrayIconId::new("main-tray"))
-            .ok_or_else(|| "Tray icon not found".to_string())?;
-        tray.set_tooltip(Some(&tooltip)).map_err(|e| e.to_string())
+/// Messages being sent, by the window they leave from: the app waits for them
+/// before it quits.
+#[derive(Default)]
+struct QuitGuard {
+    holds: Mutex<HashMap<String, usize>>,
+    quitting: AtomicBool,
+    /// Goes up when a closing is called off: what was started to end the app
+    /// before then no longer does.
+    called_off: AtomicUsize,
+}
+
+impl QuitGuard {
+    fn hold(&self, window: &str) {
+        *self.holds().entry(window.to_string()).or_default() += 1;
     }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = tooltip;
-        let _ = app;
-        log::debug!("set_tray_tooltip is not supported on Linux (KSNI tray)");
-        Ok(())
+
+    fn release(&self, window: &str) {
+        let mut holds = self.holds();
+        if let Some(count) = holds.get_mut(window) {
+            *count -= 1;
+            if *count == 0 {
+                holds.remove(window);
+            }
+        }
+    }
+
+    fn call_off(&self) {
+        self.called_off.fetch_add(1, Ordering::SeqCst);
+        self.quitting.store(false, Ordering::SeqCst);
+    }
+
+    /// The window is gone, and with it whatever it was doing.
+    fn forget(&self, window: &str) {
+        self.holds().remove(window);
+    }
+
+    fn is_held_by(&self, window: &str) -> bool {
+        self.holds().contains_key(window)
+    }
+
+    fn is_free(&self) -> bool {
+        self.holds().is_empty()
+    }
+
+    fn holds(&self) -> std::sync::MutexGuard<'_, HashMap<String, usize>> {
+        self.holds.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The longest a message being sent can keep a closed app running.
+const MAX_QUIT_WAIT: Duration = Duration::from_secs(60);
+
+/// Does `then` after `delay`, unless the closing is called off meanwhile.
+fn while_closing(
+    app: &tauri::AppHandle,
+    delay: Duration,
+    then: impl FnOnce(&tauri::AppHandle) + Send + 'static,
+) {
+    let app = app.clone();
+    let closing = app.state::<QuitGuard>().called_off.load(Ordering::SeqCst);
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        if app.state::<QuitGuard>().called_off.load(Ordering::SeqCst) == closing {
+            then(&app);
+        }
+    });
+}
+
+/// Quits now, or as soon as the messages being sent have left.
+fn request_quit(app: &tauri::AppHandle) {
+    let guard = app.state::<QuitGuard>();
+    if guard.is_free() {
+        app.exit(0);
+    } else if !guard.quitting.swap(true, Ordering::SeqCst) {
+        while_closing(app, MAX_QUIT_WAIT, |app| app.exit(0));
+    }
+}
+
+/// Nothing is being sent any more: an app that was waiting for it quits, once
+/// the windows have had a moment to finish the rest.
+fn quit_if_waiting(app: &tauri::AppHandle) {
+    let guard = app.state::<QuitGuard>();
+    if guard.quitting.load(Ordering::SeqCst) && guard.is_free() {
+        while_closing(app, Duration::from_secs(3), |app| app.exit(0));
     }
 }
 
 /// Quit after the webview has committed any pending (undoable) actions.
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
-    app.exit(0);
+    request_quit(&app);
+}
+
+#[tauri::command]
+fn hold_quit(window: tauri::WebviewWindow, guard: tauri::State<'_, QuitGuard>) {
+    guard.hold(window.label());
+}
+
+#[tauri::command]
+fn release_quit(window: tauri::WebviewWindow, guard: tauri::State<'_, QuitGuard>) {
+    guard.release(window.label());
+    quit_if_waiting(window.app_handle());
+}
+
+/// A message could not be sent: the app stays open, with the message on screen.
+#[tauri::command]
+fn keep_open(app: tauri::AppHandle, guard: tauri::State<'_, QuitGuard>) {
+    guard.call_off();
+    for window in app.webview_windows().values() {
+        let _ = window.show();
+    }
 }
 
 /// True when the app runs straight from a cargo `target` folder: a local
@@ -92,8 +192,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
-                let _ = window.set_focus();
                 let _ = window.unminimize();
+                let _ = window.set_focus();
             }
             // Forward args for deep linking
             let _ = app.emit("single-instance-args", argv);
@@ -116,8 +216,12 @@ pub fn run() {
         .manage(imap::idle::IdleWatchers::default())
         .manage(oauth::OAuthListeners::default())
         .manage(claude_code::ClaudeCodeRuns::default())
+        .manage(QuitGuard::default())
         .invoke_handler(tauri::generate_handler![
             quit_app,
+            hold_quit,
+            release_quit,
+            keep_open,
             is_local_build,
             oauth::start_oauth_server,
             oauth::oauth_exchange_token,
@@ -130,7 +234,6 @@ pub fn run() {
             claude_code::claude_code_run,
             claude_code::claude_code_login,
             claude_code::claude_code_cancel,
-            set_tray_tooltip,
             close_splashscreen,
             open_devtools,
             commands::imap_test_connection,
@@ -171,106 +274,6 @@ pub fn run() {
                 )?;
             }
 
-            #[cfg(not(target_os = "linux"))]
-            {
-                // Build system tray menu
-                let show = MenuItem::with_id(app, "show", "Mostra Velo Fedmor", true, None::<&str>)?;
-                let check_mail =
-                    MenuItem::with_id(app, "check_mail", "Controlla la posta", true, None::<&str>)?;
-                let quit = MenuItem::with_id(app, "quit", "Esci", true, None::<&str>)?;
-                let menu = Menu::with_items(app, &[&show, &check_mail, &quit])?;
-
-                let icon = app
-                    .default_window_icon()
-                    .cloned()
-                    .expect("app should have a default icon configured in tauri.conf.json bundle");
-
-                TrayIconBuilder::with_id("main-tray")
-                    .icon(icon)
-                    .tooltip("Velo Fedmor")
-                    .menu(&menu)
-                    .show_menu_on_left_click(false)
-                    .on_menu_event(|app, event| match event.id.as_ref() {
-                        "show" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                        "check_mail" => {
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.emit("tray-check-mail", ());
-                            }
-                        }
-                        "quit" => {
-                            // Let the webview flush deferred deletes first;
-                            // it calls `quit_app` when done.
-                            match app.get_webview_window("main") {
-                                Some(window) if window.emit("tray-quit", ()).is_ok() => {}
-                                _ => app.exit(0),
-                            }
-                        }
-                        _ => {}
-                    })
-                    .on_tray_icon_event(|tray, event| {
-                        if let tauri::tray::TrayIconEvent::DoubleClick { .. } = event {
-                            let app = tray.app_handle();
-                            if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
-                    })
-                    .build(app)?;
-            }
-
-            #[cfg(target_os = "linux")]
-            {
-                use tray_item::{IconSource, TrayItem};
-
-                let app_handle = app.handle().clone();
-
-                std::thread::spawn(move || {
-                    let mut tray = match TrayItem::new("Velo Fedmor", IconSource::Resource("mail-read")) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            log::warn!("Failed to create system tray: {e}");
-                            return;
-                        }
-                    };
-
-                    let app_handle_show = app_handle.clone();
-                    if let Err(e) = tray.add_menu_item("Mostra Velo Fedmor", move || {
-                        if let Some(window) = app_handle_show.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
-                    }) {
-                        log::warn!("Failed to add tray menu item 'Show Velo': {e}");
-                    }
-
-                    let app_handle_check = app_handle.clone();
-                    if let Err(e) = tray.add_menu_item("Controlla la posta", move || {
-                        if let Some(window) = app_handle_check.get_webview_window("main") {
-                            let _ = window.emit("tray-check-mail", ());
-                        }
-                    }) {
-                        log::warn!("Failed to add tray menu item 'Check for Mail': {e}");
-                    }
-
-                    let app_handle_quit = app_handle.clone();
-                    if let Err(e) = tray.add_menu_item("Esci", move || {
-                        app_handle_quit.exit(0);
-                    }) {
-                        log::warn!("Failed to add tray menu item 'Quit': {e}");
-                    }
-
-                    loop {
-                        std::thread::park();
-                    }
-                });
-            }
-
             // On Windows/Linux, remove decorations for custom titlebar.
             // macOS uses titleBarStyle: "overlay" from config instead, which
             // preserves native event routing in WKWebView.
@@ -281,12 +284,7 @@ pub fn run() {
                 }
             }
 
-            // Start hidden in tray if launched with --hidden (autostart)
-            if std::env::args().any(|a| a == "--hidden") {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
-                // Also close splash screen when starting hidden
+            if starts_minimized() {
                 if let Some(splash) = app.get_webview_window("splashscreen") {
                     let _ = splash.close();
                 }
@@ -295,8 +293,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the main window quits the app: it does not linger in the
-            // tray. macOS keeps the platform habit instead (the window hides
+            // Closing the main window quits the app: it does not stay in the
+            // background. macOS keeps the platform habit instead (the window hides
             // and the Dock icon brings it back).
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
@@ -306,21 +304,34 @@ pub fn run() {
                     #[cfg(not(target_os = "macos"))]
                     {
                         let app = window.app_handle().clone();
+                        for other in app.webview_windows().values() {
+                            let _ = other.hide();
+                        }
                         // Let the webview flush deferred deletes first; it
                         // calls `quit_app` when done.
                         match app.get_webview_window("main") {
-                            Some(webview) if webview.emit("tray-quit", ()).is_ok() => {
+                            Some(webview) if webview.emit("app-closing", ()).is_ok() => {
                                 // Safety net: quit anyway if the webview
-                                // never answers (it gives up after 4s).
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_secs(6));
-                                    app.exit(0);
-                                });
+                                // never answers. Only messages being sent
+                                // are worth waiting longer for.
+                                while_closing(&app, Duration::from_secs(10), request_quit);
                             }
                             _ => app.exit(0),
                         }
                     }
+                } else if window.state::<QuitGuard>().is_held_by(window.label())
+                    && window
+                        .emit_to(window.label(), "finish-and-close", ())
+                        .is_ok()
+                {
+                    // A message is leaving from this window: it goes out of
+                    // sight now, and closes by itself when the message has left.
+                    api.prevent_close();
+                    let _ = window.hide();
                 }
+            } else if let tauri::WindowEvent::Destroyed = event {
+                window.state::<QuitGuard>().forget(window.label());
+                quit_if_waiting(window.app_handle());
             }
         })
         .build(tauri::generate_context!())
@@ -348,6 +359,23 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_app_waits_for_every_message_being_sent() {
+        let guard = super::QuitGuard::default();
+        assert!(guard.is_free());
+        guard.hold("main");
+        guard.hold("main");
+        guard.hold("composer-1");
+        guard.release("main");
+        assert!(guard.is_held_by("main"));
+        guard.release("main");
+        assert!(!guard.is_held_by("main"));
+        assert!(!guard.is_free());
+        guard.forget("composer-1");
+        guard.release("composer-1");
+        assert!(guard.is_free());
+    }
+
     use super::is_cargo_output;
     use std::path::Path;
 

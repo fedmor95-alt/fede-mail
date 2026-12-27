@@ -1,13 +1,23 @@
+import { invoke } from "@tauri-apps/api/core";
+import { sendEmail } from "@/services/emailActions";
 import { openComposerWindow } from "./composerWindow";
 import { useComposerStore, type ComposerState } from "@/stores/composerStore";
 
+type Timer = ReturnType<typeof setTimeout>;
+/** Messages that can still be stopped, with what makes each leave. */
+const waiting = new Map<Timer, () => Promise<void>>();
+/** Messages that are leaving. */
+const leaving = new Set<Promise<void>>();
+
 /**
  * Sends a message after the time in which "Annulla" can stop it. `reopen`
- * puts the message back on screen when it is stopped.
+ * puts the message back on screen when it is stopped. Until it has left, or
+ * is stopped, the app does not quit.
  */
 export function sendWithUndo(delayMs: number, send: () => Promise<void>, reopen: () => void): void {
   const store = useComposerStore.getState;
-  const timer = setTimeout(async () => {
+  const leave = async () => {
+    waiting.delete(timer);
     // From here on it is too late to stop it. (Another message sent
     // meanwhile has its own timer, which stays.)
     if (store().undoSendTimer === timer) {
@@ -16,10 +26,52 @@ export function sendWithUndo(delayMs: number, send: () => Promise<void>, reopen:
     try {
       await send();
     } finally {
+      await invoke("release_quit").catch(() => {});
       if (!store().undoSendTimer) store().setUndoSendVisible(false);
     }
-  }, delayMs);
-  useComposerStore.setState({ undoSendTimer: timer, undoSendReopen: reopen, undoSendVisible: true });
+  };
+  const start = () => {
+    const sending = leave().catch((err) => console.error("Failed to send:", err));
+    leaving.add(sending);
+    return sending.finally(() => leaving.delete(sending));
+  };
+  const timer: Timer = setTimeout(start, delayMs);
+  waiting.set(timer, start);
+  invoke("hold_quit").catch(() => {});
+  useComposerStore.setState({ undoSendTimer: timer, undoSendReopen: reopen, undoSendVisible: true, sendError: null });
+}
+
+/**
+ * Sends a message, or queues it when there is no connection. One that cannot
+ * leave is not lost: the user is told, and `reopen` puts it back on screen.
+ */
+export async function sendOrReopen(
+  accountId: string,
+  raw: string,
+  threadId: string | undefined,
+  reopen: () => void,
+): Promise<boolean> {
+  let error: string;
+  try {
+    const result = await sendEmail(accountId, raw, threadId);
+    if (result.success) return true;
+    error = result.error ?? "";
+  } catch (err) {
+    console.error("Failed to send email:", err);
+    error = err instanceof Error ? err.message : String(err);
+  }
+  useComposerStore.setState({ sendError: error });
+  reopen();
+  return false;
+}
+
+/** The app is closing: what waits leaves now, and this ends when everything has left. */
+export async function finishSending(): Promise<void> {
+  for (const [timer, start] of [...waiting]) {
+    clearTimeout(timer);
+    void start();
+  }
+  await Promise.all(leaving);
 }
 
 /** "Annulla": the message does not leave, and is open again as it was. */
@@ -28,6 +80,8 @@ export function undoSend(): void {
   // Already leaving: there is nothing to stop.
   if (!undoSendTimer) return;
   clearTimeout(undoSendTimer);
+  waiting.delete(undoSendTimer);
+  invoke("release_quit").catch(() => {});
   // Reopened first: a window of its own closes when it has neither a message nor a sending.
   undoSendReopen?.();
   useComposerStore.setState({ undoSendTimer: null, undoSendReopen: null, undoSendVisible: false });

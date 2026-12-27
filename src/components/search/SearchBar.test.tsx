@@ -12,7 +12,7 @@ vi.mock("@/services/ai/features", () => ({
   isAiFeatureUsable: vi.fn(),
   onAiFeaturesChanged: () => () => {},
 }));
-vi.mock("@/services/db/settings", () => ({ getSetting: vi.fn(), setSetting: vi.fn() }));
+vi.mock("@/services/db/settings", () => ({ getSetting: vi.fn(), setSetting: vi.fn(), deleteSetting: vi.fn() }));
 vi.mock("@/services/db/accounts", () => ({ getAllAccounts: vi.fn() }));
 vi.mock("@/services/db/labels", () => ({ getLabelsForAccount: vi.fn() }));
 vi.mock("@/services/db/smartFolders", () => ({
@@ -83,7 +83,7 @@ function interpretationOnDemand() {
   };
 }
 
-const input = () => screen.getByRole("textbox") as HTMLInputElement;
+const input = () => screen.getByRole("combobox") as HTMLInputElement;
 const toggle = () => screen.queryByRole("button", { name: "Cerca a parole tue" });
 const type = (text: string) => fireEvent.change(input(), { target: { value: text } });
 const pressEnter = async () => {
