@@ -22,6 +22,9 @@ vi.mock("@/router/navigate", () => ({ navigateToThread: vi.fn(), getActiveLabel:
 import { navigateToThread } from "@/router/navigate";
 import { openComposerWindow } from "@/services/composer/composerWindow";
 import { openReply } from "@/services/composer/openReply";
+import { undoSend } from "@/services/composer/undoSend";
+import { getDefaultSignature } from "@/services/db/signatures";
+import { sendEmail } from "@/services/emailActions";
 import { useAccountStore } from "@/stores/accountStore";
 import { isReplyParked } from "@/stores/composerDockStore";
 import { useComposerStore } from "@/stores/composerStore";
@@ -128,17 +131,65 @@ describe("a reply, written inside its conversation", () => {
     expect(useComposerStore.getState().bodyHtml).toBe("<p>Ci sono</p>");
   });
 
-  it("can be sent again after the sending was stopped with «Annulla»", async () => {
+  it("is open again as it was when the sending is stopped, and can be sent again", async () => {
+    const file = { id: "f1", file: new File(["x"], "a.txt"), filename: "a.txt", mimeType: "text/plain", size: 1, content: "eA==" };
     render(<App thread="t1" />);
+    act(() => useComposerStore.getState().openComposer({ ...reply, bcc: ["capo@example.com"], draftId: "d1" }));
+    act(() => useComposerStore.getState().addAttachment(file));
+
     for (let i = 0; i < 2; i++) {
-      act(() => useComposerStore.getState().openComposer(reply));
       fireEvent.click(screen.getByRole("button", { name: "Invia" }));
       await waitFor(() => expect(useComposerStore.getState().isOpen).toBe(false));
-      // What "Annulla" does.
-      const { undoSendTimer, setUndoSendVisible } = useComposerStore.getState();
-      if (undoSendTimer) clearTimeout(undoSendTimer);
-      act(() => setUndoSendVisible(false));
+      act(() => undoSend());
+
+      expect(useComposerStore.getState()).toMatchObject({
+        ...reply,
+        isOpen: true,
+        bcc: ["capo@example.com"],
+        draftId: "d1",
+        attachments: [file],
+        undoSendVisible: false,
+        undoSendTimer: null,
+      });
+      expect(screen.getByText("Ci sono")).toBeInTheDocument();
     }
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the account and the signature it was being sent with", async () => {
+    const accounts = useAccountStore.getState().accounts;
+    useAccountStore.setState({
+      accounts: [...accounts, { id: "a2", email: "altro@example.com", displayName: "Altro", avatarUrl: null, isActive: false }],
+    });
+    render(<App thread="t1" />);
+    act(() => useComposerStore.getState().openComposer(reply));
+    const from = await screen.findByRole("combobox");
+    await waitFor(() => expect(from.querySelectorAll("option")).toHaveLength(2));
+    fireEvent.change(from, { target: { value: "account-a2" } });
+    await waitFor(() => expect(getDefaultSignature).toHaveBeenCalledWith("a2"));
+    await act(async () => {});
+    act(() => useComposerStore.getState().setSignatureHtml("<p>Firma scelta</p>"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Invia" }));
+    await waitFor(() => expect(useComposerStore.getState().isOpen).toBe(false));
+    await act(async () => undoSend());
+
+    expect(await screen.findByRole("combobox")).toHaveValue("account-a2");
+    expect(await screen.findByText("Firma scelta")).toBeInTheDocument();
+    expect(useComposerStore.getState().fromEmail).toBe("altro@example.com");
+  });
+
+  it("does not take the place of another message being written by then", async () => {
+    render(<App thread="t1" />);
+    act(() => useComposerStore.getState().openComposer(reply));
+    fireEvent.click(screen.getByRole("button", { name: "Invia" }));
+    await waitFor(() => expect(useComposerStore.getState().isOpen).toBe(false));
+    act(() => useComposerStore.getState().openComposer({ to: ["bruno@example.com"], subject: "Altro" }));
+
+    act(() => undoSend());
+
+    expect(useComposerStore.getState().subject).toBe("Altro");
+    expect(vi.mocked(openComposerWindow).mock.calls[0]?.[0]).toMatchObject({ subject: reply.subject, bodyHtml: reply.bodyHtml });
   });
 
   it("leaves room for a new message, which gets its own window", async () => {

@@ -38,6 +38,7 @@ import { getAliasesForAccount, mapDbAlias, type SendAsAlias } from "@/services/d
 import { resolveFromAddress } from "@/utils/resolveFromAddress";
 import { startAutoSave, stopAutoSave } from "@/services/composer/draftAutoSave";
 import { openComposerWindow } from "@/services/composer/composerWindow";
+import { reopenMessage, sendWithUndo } from "@/services/composer/undoSend";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { interpolateVariables } from "@/utils/templateVariables";
@@ -85,6 +86,13 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
   const [allAliases, setAllAliases] = useState<SendAsAlias[]>([]);
   const activeAccount = accounts.find((a) => a.id === activeAccountId);
   const sendingRef = useRef(false);
+  /** What a message opened again by "Annulla" had, and opening one would choose anew. */
+  const reopenedRef = useRef<{
+    openCount: number;
+    accountId: string;
+    signatureHtml: string;
+    signatureId: string | null;
+  } | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [aliases, setAliases] = useState<SendAsAlias[]>([]);
@@ -225,7 +233,10 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
 
   // Another message opened over the one on screen starts from its own
   // account, not from the one picked in "Da" for the message before it.
-  useEffect(() => setSendAccountId(null), [openCount]);
+  useEffect(() => {
+    const reopened = reopenedRef.current;
+    setSendAccountId(reopened?.openCount === openCount ? reopened.accountId : null);
+  }, [openCount]);
 
   // Every account's addresses for the "Da" selector (unified compose)
   useEffect(() => {
@@ -270,8 +281,10 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
       const store = useComposerStore.getState();
 
       // Signature: switching to an account without one must drop the old one
-      store.setSignatureHtml(sig?.body_html ?? "");
-      store.setSignatureId(sig?.id ?? null);
+      const reopened = reopenedRef.current;
+      const kept = reopened?.openCount === openCount && reopened.accountId === activeAccountId ? reopened : null;
+      store.setSignatureHtml(kept ? kept.signatureHtml : (sig?.body_html ?? ""));
+      store.setSignatureId(kept ? kept.signatureId : (sig?.id ?? null));
 
       // Aliases + fromEmail resolution
       const mapped = dbAliases.map(mapDbAlias);
@@ -362,6 +375,8 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
     stopAutoSave();
 
     const html = getFullHtml();
+    const live = liveEditor(editor);
+    const bodyHtml = live ? composedHtml(live) : useComposerStore.getState().bodyHtml;
     const senderEmail = state.fromEmail ?? activeAccount.email;
     const raw = buildRawEmail({
       from: senderEmail,
@@ -386,10 +401,38 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
     const delay = parseInt(delaySetting ?? "5", 10) * 1000;
     const currentDraftId = state.draftId;
 
-    // Show undo send UI
-    state.setUndoSendVisible(true);
+    const reopen = () => {
+      const before = useComposerStore.getState().openCount;
+      const otherAccount = activeAccountId !== useAccountStore.getState().activeAccountId;
+      reopenMessage(
+        {
+          mode: state.mode,
+          to: state.to,
+          cc: state.cc,
+          bcc: state.bcc,
+          subject: state.subject,
+          bodyHtml,
+          threadId: state.threadId,
+          threadAccountId: state.threadAccountId,
+          inReplyToMessageId: state.inReplyToMessageId,
+          draftId: currentDraftId,
+          fromEmail: state.fromEmail,
+          attachments: state.attachments,
+          viewMode: state.viewMode,
+        },
+        otherAccount,
+      );
+      const after = useComposerStore.getState().openCount;
+      if (after === before) return;
+      reopenedRef.current = {
+        openCount: after,
+        accountId: activeAccountId,
+        signatureHtml: state.signatureHtml,
+        signatureId: state.signatureId,
+      };
+    };
 
-    const timer = setTimeout(async () => {
+    sendWithUndo(delay, async () => {
       try {
         await sendEmail(activeAccountId, raw, state.threadId ?? undefined);
 
@@ -409,16 +452,12 @@ export function Composer({ standalone = false }: { standalone?: boolean }) {
         }
       } catch (err) {
         console.error("Failed to send email:", err);
-      } finally {
-        useComposerStore.getState().setUndoSendVisible(false);
       }
-    }, delay);
-
-    state.setUndoSendTimer(timer);
+    }, reopen);
     closeComposer();
     // The message is on its way: the next one can be sent, also after "Annulla".
     sendingRef.current = false;
-  }, [activeAccountId, activeAccount, closeComposer, getFullHtml]);
+  }, [activeAccountId, activeAccount, closeComposer, editor, getFullHtml]);
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
     if (!activeAccountId || !activeAccount) return;

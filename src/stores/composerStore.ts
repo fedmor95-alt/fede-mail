@@ -32,6 +32,8 @@ export interface ComposerState {
   draftId: string | null;
   undoSendTimer: ReturnType<typeof setTimeout> | null;
   undoSendVisible: boolean;
+  /** Opens again the message "Annulla" stops, while it still can. */
+  undoSendReopen: (() => void) | null;
   attachments: ComposerAttachment[];
   lastSavedAt: number | null;
   isSaving: boolean;
@@ -95,6 +97,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   draftId: null,
   undoSendTimer: null,
   undoSendVisible: false,
+  undoSendReopen: null,
   attachments: [],
   viewMode: "modal",
   fromEmail: null,

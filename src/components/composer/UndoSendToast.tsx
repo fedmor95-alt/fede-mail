@@ -1,21 +1,13 @@
 import { useRef } from "react";
 import { CSSTransition } from "react-transition-group";
+import { undoSend } from "@/services/composer/undoSend";
 import { useComposerStore } from "@/stores/composerStore";
 
 const UNDO_DELAY_SECONDS = 5;
 
 export function UndoSendToast() {
-  const { undoSendVisible, undoSendTimer, setUndoSendTimer, setUndoSendVisible } =
-    useComposerStore();
+  const undoSendVisible = useComposerStore((s) => s.undoSendVisible);
   const toastRef = useRef<HTMLDivElement>(null);
-
-  const handleUndo = () => {
-    if (undoSendTimer) {
-      clearTimeout(undoSendTimer);
-      setUndoSendTimer(null);
-    }
-    setUndoSendVisible(false);
-  };
 
   return (
     <CSSTransition nodeRef={toastRef} in={undoSendVisible} timeout={200} classNames="toast" unmountOnExit>
@@ -23,7 +15,7 @@ export function UndoSendToast() {
         <div className="px-4 py-2.5 flex items-center gap-3">
           <span className="text-sm">Invio email in corso...</span>
           <button
-            onClick={handleUndo}
+            onClick={undoSend}
             className="text-sm font-medium text-accent hover:text-accent-hover underline"
           >
             Annulla

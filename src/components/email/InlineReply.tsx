@@ -7,6 +7,7 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { isReplyParked, isReplyTo } from "@/stores/composerDockStore";
 import { useUIStore } from "@/stores/uiStore";
+import { reopenMessage, sendWithUndo } from "@/services/composer/undoSend";
 import { sendEmail, archiveThread } from "@/services/emailActions";
 import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
@@ -235,7 +236,8 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     try {
       // Text waiting for "Tieni" counts as kept.
       settleAi();
-      let html = editor.getHTML();
+      const written = editor.getHTML();
+      let html = written;
       if (signatureHtml) {
         html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
       }
@@ -254,10 +256,23 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       const delaySetting = await getSetting("undo_send_delay_seconds");
       const delay = parseInt(delaySetting ?? "5", 10) * 1000;
 
-      const { setUndoSendVisible, setUndoSendTimer } = useComposerStore.getState();
-      setUndoSendVisible(true);
+      // Stopped, it opens in the full reply: this box may belong to another conversation by then.
+      const reopen = () =>
+        reopenMessage({
+          mode: mode ?? "reply",
+          to,
+          cc,
+          bcc: [],
+          subject: getSubject(),
+          bodyHtml: written,
+          threadId: thread.id,
+          threadAccountId: accountId,
+          inReplyToMessageId: lastMessage?.id ?? null,
+          draftId: null,
+          fromEmail: null,
+        });
 
-      const timer = setTimeout(async () => {
+      sendWithUndo(delay, async () => {
         try {
           await sendEmail(accountId, raw, thread.id);
 
@@ -272,12 +287,8 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
           }
         } catch (err) {
           console.error("Failed to send inline reply:", err);
-        } finally {
-          setUndoSendVisible(false);
         }
-      }, delay);
-
-      setUndoSendTimer(timer);
+      }, reopen);
 
       // Reset state (the conversation may have been left while the setting was read)
       liveEditor(editorRef.current)?.commands.setContent("");

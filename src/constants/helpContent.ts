@@ -339,7 +339,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Annulla invio",
         summary: "Un breve intervallo per annullare l'invio di un'email.",
         description:
-          "Dopo aver premuto Invia, compare una notifica con un pulsante \"Annulla\". Fai clic per annullare l'invio prima che l'email venga effettivamente recapitata. Puoi impostare la durata di questo intervallo, da 5 a 30 secondi. Durante l'intervallo, l'email resta in coda in locale e non è ancora stata inviata ai server di Gmail. Una volta scaduto l'intervallo, l'email viene inviata e non può più essere richiamata.",
+          "Dopo aver premuto Invia, compare una notifica con un pulsante \"Annulla\". Fai clic per annullare l'invio prima che l'email venga effettivamente recapitata. Il messaggio si riapre com'era, allegati compresi. Puoi impostare la durata di questo intervallo, da 5 a 30 secondi. Durante l'intervallo, l'email resta in coda in locale e non è ancora stata inviata ai server di Gmail. Una volta scaduto l'intervallo, l'email viene inviata e non può più essere richiamata.",
         tips: [
           { text: "Imposta il ritardo per annullare (5-30 secondi) in Impostazioni > Scrittura." },
           { text: "La notifica di annullamento compare in basso sullo schermo dopo l'invio." },
