@@ -135,7 +135,7 @@ export async function getBundleSummary(
      FROM threads t
      JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id AND tl.label_id = 'INBOX'
      JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id AND tc.category = $2
-     WHERE t.account_id = $1`,
+     WHERE t.account_id = $1 AND IFNULL(t.is_snoozed, 0) = 0`,
     [accountId, category],
   );
   const latestRows = await db.select<{ subject: string | null; from_name: string | null }[]>(
@@ -144,7 +144,7 @@ export async function getBundleSummary(
      JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id AND tl.label_id = 'INBOX'
      JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id AND tc.category = $2
      JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-     WHERE t.account_id = $1
+     WHERE t.account_id = $1 AND IFNULL(t.is_snoozed, 0) = 0
      ORDER BY t.last_message_at DESC LIMIT 1`,
     [accountId, category],
   );
@@ -172,7 +172,7 @@ export async function getBundleSummaries(
      FROM threads t
      JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id AND tl.label_id = 'INBOX'
      JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id AND tc.category IN (${placeholders})
-     WHERE t.account_id = $1
+     WHERE t.account_id = $1 AND IFNULL(t.is_snoozed, 0) = 0
      GROUP BY tc.category`,
     [accountId, ...categories],
   );
@@ -183,7 +183,7 @@ export async function getBundleSummaries(
      JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id AND tl.label_id = 'INBOX'
      JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id AND tc.category IN (${placeholders})
      JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id
-     WHERE t.account_id = $1
+     WHERE t.account_id = $1 AND IFNULL(t.is_snoozed, 0) = 0
      GROUP BY tc.category
      HAVING t.last_message_at = MAX(t.last_message_at)`,
     [accountId, ...categories],
