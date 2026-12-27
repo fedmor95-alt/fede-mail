@@ -53,7 +53,7 @@ describe("a database of version 0.5.13 opened by this version", () => {
     const before = rows("SELECT * FROM messages");
     await runMigrations();
 
-    expect(rows("SELECT MAX(version) AS v FROM _migrations")[0]?.v).toBe(30);
+    expect(rows("SELECT MAX(version) AS v FROM _migrations")[0]?.v).toBe(31);
     expect(rows("SELECT * FROM messages")).toEqual(before);
     expect(rows("SELECT rowid FROM messages_fts WHERE messages_fts MATCH '\"preventivo\"'")).toHaveLength(1);
     expect(rows("SELECT * FROM ai_cache")).toEqual([]);

@@ -72,7 +72,7 @@ describe("AI data on a real SQLite database", () => {
   it("applies every migration, and applying them again changes nothing", async () => {
     const versions = () => raw.prepare("SELECT version FROM _migrations ORDER BY version").all() as { version: number }[];
     const applied = versions();
-    expect(applied[applied.length - 1]?.version).toBe(30);
+    expect(applied[applied.length - 1]?.version).toBe(31);
 
     await runMigrations();
 

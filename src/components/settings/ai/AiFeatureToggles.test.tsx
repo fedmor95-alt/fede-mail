@@ -23,7 +23,10 @@ describe("AiFeatureToggles", () => {
 
     expect(await screen.findByRole("switch", { name: "Funzioni AI" })).toBeChecked();
     for (const feature of AI_FEATURES) {
-      expect(screen.getByRole("switch", { name: feature.label })).toBeChecked();
+      const toggle = screen.getByRole("switch", { name: feature.label });
+      // Summaries are made on request, unless one asks for more.
+      if (feature.id === "thread_summary") expect(toggle).not.toBeChecked();
+      else expect(toggle).toBeChecked();
       expect(screen.getByText(feature.description)).toBeInTheDocument();
     }
     for (const group of ["Lettura", "Scrittura", "Posta in arrivo", "Ricerca"]) {
@@ -53,7 +56,7 @@ describe("AiFeatureToggles", () => {
     await waitFor(() => expect(settings.get("ai_enabled")).toBe("false"));
     await waitFor(() => expect(screen.getByRole("switch", { name: "Traduzione dei messaggi" })).toBeDisabled());
     expect(screen.getByRole("switch", { name: "Traduzione dei messaggi" })).not.toBeChecked();
-    expect(screen.getByRole("switch", { name: "Riassunto in cima alle conversazioni lunghe" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Riassunto automatico delle conversazioni lunghe" })).not.toBeChecked();
     expect(settings.has("ai_auto_summarize")).toBe(false);
   });
 });

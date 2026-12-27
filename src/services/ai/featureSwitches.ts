@@ -50,10 +50,10 @@ export const AI_FEATURES: readonly AiFeature[] = [
   {
     id: "thread_summary",
     settingKey: "ai_auto_summarize",
-    label: "Riassunto in cima alle conversazioni lunghe",
+    label: "Riassunto automatico delle conversazioni lunghe",
     description:
-      "Quando apri una conversazione lunga, il suo testo viene mandato al modello, con il tuo nome e indirizzo, per scriverne il riassunto. Da spento resta il pulsante «Riassumi»: il riassunto si fa solo quando lo premi.",
-    defaultOn: true,
+      "Da spento il riassunto si fa solo quando premi «Riassumi». Da acceso, quando apri una conversazione lunga il suo testo viene mandato al modello, con il tuo nome e indirizzo, per scriverne subito il riassunto.",
+    defaultOn: false,
     tier: "interactive",
     group: "lettura",
   },

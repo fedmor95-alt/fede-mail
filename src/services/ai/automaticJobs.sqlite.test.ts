@@ -166,6 +166,7 @@ describe("a draft being written in the conversation", () => {
   const thread = () => getMessagesForThread("acc1", "t1");
 
   beforeEach(async () => {
+    await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('ai_auto_summarize', 'true')");
     await inbox({ id: "m1", threadId: "t1", date: NOW - 5000, body: "Ci vediamo giovedì?", fromAddress: "anna@example.com" });
     await db.execute("INSERT INTO labels (id, account_id, name, type) VALUES ('DRAFT', 'acc1', 'DRAFT', 'system')");
   });

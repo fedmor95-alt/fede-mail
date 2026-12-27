@@ -859,6 +859,13 @@ const MIGRATIONS = [
     description: "Empty the old AI cache",
     sql: `DELETE FROM ai_cache;`,
   },
+  {
+    version: 31,
+    // Version 1 wrote 'true' for everybody, so nobody's choice is lost.
+    // Whoever wants it back has the switch in the AI settings.
+    description: "Summaries only on request",
+    sql: `UPDATE settings SET value = 'false' WHERE key = 'ai_auto_summarize';`,
+  },
 ];
 
 /**

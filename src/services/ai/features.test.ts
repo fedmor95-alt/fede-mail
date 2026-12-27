@@ -74,7 +74,7 @@ describe("AI feature registry", () => {
       expect(feature.description.trim().endsWith(".")).toBe(true);
       expect(AI_FEATURE_GROUPS.map((g) => g.id)).toContain(feature.group);
     }
-    expect(getAiFeature("thread_summary").label).toBe("Riassunto in cima alle conversazioni lunghe");
+    expect(getAiFeature("thread_summary").label).toBe("Riassunto automatico delle conversazioni lunghe");
   });
 
   it("sends automatic features to the background line and the rest to the interactive one", () => {
@@ -108,6 +108,12 @@ describe("AI feature registry", () => {
     expect(await isAiFeatureUsable("smart_labels")).toBe(false);
   });
 
+  it("makes no summary by itself until the user asks for it", async () => {
+    expect(await isAiFeatureEnabled("thread_summary")).toBe(false);
+    await setAiFeatureEnabled("thread_summary", true);
+    expect(await isAiFeatureEnabled("thread_summary")).toBe(true);
+  });
+
   it("is always off when the master switch is off", async () => {
     settings.set("ai_enabled", "false");
     settings.set("ai_auto_summarize", "true");
@@ -120,7 +126,7 @@ describe("AI feature registry", () => {
   it("is usable only with an account on the line that serves it", async () => {
     vi.mocked(isAiAvailable).mockImplementation(async (tier) => tier === "interactive");
 
-    expect(await isAiFeatureUsable("thread_summary")).toBe(true);
+    expect(await isAiFeatureUsable("smart_replies")).toBe(true);
     expect(await isAiFeatureUsable("auto_draft")).toBe(false);
     expect(isAiAvailable).toHaveBeenLastCalledWith("background");
   });
@@ -131,7 +137,7 @@ describe("AI feature registry", () => {
     expect(isAiAvailable).not.toHaveBeenCalled();
 
     vi.mocked(isAiAvailable).mockRejectedValue(new Error("db closed"));
-    expect(await isAiFeatureUsable("thread_summary")).toBe(false);
+    expect(await isAiFeatureUsable("smart_replies")).toBe(false);
   });
 
   it("saves switches and tells open views", async () => {
@@ -156,7 +162,7 @@ describe("AI feature registry", () => {
 
     expect(states.master).toBe(false);
     expect(states.features.priority_inbox).toBe(false);
-    expect(states.features.thread_summary).toBe(true);
+    expect(states.features.thread_summary).toBe(false);
     expect(Object.keys(states.features)).toHaveLength(AI_FEATURES.length);
   });
 });

@@ -1161,6 +1161,7 @@ describe("router", () => {
 
   describe("switches, read again before every step", () => {
     const summary = { feature: "thread_summary", tier: "interactive" as const };
+    beforeEach(() => settings.set("ai_auto_summarize", "true"));
 
     /** The first step fails only when told to, so something can change meanwhile. */
     function slowFailure(id: string): () => void {

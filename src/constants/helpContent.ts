@@ -327,7 +327,8 @@ export const HELP_CATEGORIES: HelpCategory[] = [
           { text: "Rispondi a tutti", shortcut: "a" },
           { text: "Inoltra", shortcut: "f" },
           { text: "Imposta la modalità di risposta predefinita (Rispondi o Rispondi a tutti) nelle Impostazioni." },
-          { text: "La risposta in linea ti permette di rispondere senza aprire l'editor completo." },
+          { text: "La risposta si scrive dentro la conversazione, subito sotto il messaggio a cui rispondi. Se passi a un'altra conversazione resta aperta: «Riprendi», in basso a destra, ti ci riporta." },
+          { text: "Per scriverla in una finestra a parte, da spostare dove vuoi, premi «Apri in una nuova finestra» in alto a destra nella risposta." },
           { text: "Invia la risposta scritta sotto la conversazione", shortcut: "Ctrl+Enter" },
         ],
         relatedSettingsTab: "composing",
@@ -845,11 +846,11 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Riassunto in cima alla conversazione",
         summary: "Di cosa si parla e cosa c'è da fare, senza rileggere tutti i messaggi.",
         description:
-          "Quando apri una conversazione lunga (almeno tre messaggi, oppure uno o due molto lunghi) dopo un attimo compare in cima il riquadro «Riassunto», con due parti: «Di cosa si parla» e, quando qualcuno ti chiede qualcosa, «Da fare». Nelle conversazioni brevi trovi invece il pulsante «✦ Riassumi»: il riassunto si fa solo se lo premi. Il riassunto viene salvato: riaprendo la conversazione lo ritrovi subito. Quando arrivano nuovi messaggi viene aggiornato. I riassunti che partono da soli contano nel limite al giorno dei lavori automatici: raggiunto il limite resta il pulsante.",
+          "In cima a ogni conversazione trovi il pulsante «✦ Riassumi»: il riassunto si fa solo quando lo premi. Compare il riquadro «Riassunto», con due parti: «Di cosa si parla» e, quando qualcuno ti chiede qualcosa, «Da fare». Il riassunto viene salvato: riaprendo la conversazione lo ritrovi subito. Se arrivano nuovi messaggi, «Aggiorna il riassunto» lo rifà.",
         tips: [
           { text: "Il pulsante con le frecce rifà il riassunto da capo («Rigenera il riassunto»)." },
           { text: "Clic sull'intestazione del riquadro per chiuderlo: per quella conversazione resta chiuso." },
-          { text: "Con l'interruttore «Riassunto in cima alle conversazioni lunghe» spento resta solo il pulsante «✦ Riassumi»." },
+          { text: "Se vuoi che parta da solo nelle conversazioni lunghe (almeno tre messaggi, oppure uno o due molto lunghi), accendi «Riassunto automatico delle conversazioni lunghe» in Impostazioni > AI. Quelli che partono da soli contano nel limite al giorno dei lavori automatici." },
           { text: "Passa il mouse sul segno «✦ AI» per vedere quale account e quale modello ha scritto il riassunto." },
         ],
         relatedSettingsTab: "ai",
@@ -971,7 +972,7 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         tips: [
           { text: "Per spegnere tutto: Impostazioni > AI > «Funzioni AI». Da spento l'app non manda niente a nessun modello." },
           { text: "«Chiedi all'AI sulla tua posta» (tasto i) e «Crea attività dall'email (AI)» (tasto t) non hanno un interruttore loro: si spengono solo con «Funzioni AI»." },
-          { text: "Con «Riassunto in cima alle conversazioni lunghe» spento resta il pulsante «✦ Riassumi»: manda la conversazione solo se lo premi." },
+          { text: "«✦ Riassumi» manda la conversazione solo quando lo premi, a meno che tu non accenda «Riassunto automatico delle conversazioni lunghe»." },
           { text: "Una finestra già aperta a parte (conversazione o editor) può mostrare ancora un pulsante dopo che hai spento la funzione: premendolo non viene mandato niente." },
           { text: "Con un modello che gira sul tuo computer (Ollama o un altro programma) il testo non esce dal computer." },
         ],
