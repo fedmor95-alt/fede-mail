@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
 import { AiFallbackNotice } from "./components/ui/AiFallbackNotice";
@@ -146,6 +146,19 @@ export default function ComposerWindow() {
   const colorTheme = useUIStore((s) => s.colorTheme);
   useEffect(() => applyColorTheme(colorTheme, theme), [colorTheme, theme]);
 
+  // Sent, scheduled or thrown away: the window has nothing left to show. It
+  // stays while "Annulla" can still stop a message, which leaves from here.
+  const composing = useComposerStore((s) => s.isOpen);
+  const sending = useComposerStore((s) => s.undoSendVisible);
+  const hadMessage = useRef(false);
+  useEffect(() => {
+    if (composing) hadMessage.current = true;
+    if (composing || sending || !hadMessage.current) return;
+    import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().close())
+      .catch((err) => console.error("Failed to close the composer window:", err));
+  }, [composing, sending]);
+
   if (loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-bg-primary text-text-secondary">
@@ -164,7 +177,7 @@ export default function ComposerWindow() {
 
   return (
     <div className="flex flex-col h-screen bg-bg-primary text-text-primary">
-      <Composer />
+      <Composer standalone />
       <UndoSendToast />
       <AiFallbackNotice />
     </div>

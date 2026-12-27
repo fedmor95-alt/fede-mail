@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { CSSTransition } from "react-transition-group";
 import { createDocument } from "@tiptap/core";
 import { EditorState } from "@tiptap/pm/state";
@@ -17,12 +18,14 @@ import { AiWritingOverlay } from "./ai/AiWritingOverlay";
 import { AiWritingRow } from "./ai/AiWritingRow";
 import { useAiWriting } from "./ai/useAiWriting";
 import { liveEditor } from "./liveEditor";
+import { ParkedReply } from "./ParkedReply";
 import { AttachmentPicker } from "./AttachmentPicker";
 import { ScheduleSendDialog } from "./ScheduleSendDialog";
 import { SignatureSelector } from "./SignatureSelector";
 import { TemplatePicker } from "./TemplatePicker";
 import { FromSelector } from "./FromSelector";
 import { useComposerStore } from "@/stores/composerStore";
+import { dockOf, isWrittenInConversation, useComposerDockStore } from "@/stores/composerDockStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
 import { sendEmail, archiveThread, deleteDraft as deleteDraftAction } from "@/services/emailActions";
@@ -34,12 +37,17 @@ import { getDefaultSignature } from "@/services/db/signatures";
 import { getAliasesForAccount, mapDbAlias, type SendAsAlias } from "@/services/db/sendAsAliases";
 import { resolveFromAddress } from "@/utils/resolveFromAddress";
 import { startAutoSave, stopAutoSave } from "@/services/composer/draftAutoSave";
+import { openComposerWindow } from "@/services/composer/composerWindow";
 import { getTemplatesForAccount, type DbTemplate } from "@/services/db/templates";
 import { readFileAsBase64 } from "@/utils/fileUtils";
 import { interpolateVariables } from "@/utils/templateVariables";
 import { sanitizeHtml } from "@/utils/sanitize";
 
-export function Composer() {
+/**
+ * `standalone`: the composer is the whole content of a window of its own,
+ * which already has a title bar and its buttons.
+ */
+export function Composer({ standalone = false }: { standalone?: boolean }) {
   // Individual selectors — only re-render when each specific value changes
   const isOpen = useComposerStore((s) => s.isOpen);
   const mode = useComposerStore((s) => s.mode);
@@ -403,12 +411,13 @@ export function Composer() {
         console.error("Failed to send email:", err);
       } finally {
         useComposerStore.getState().setUndoSendVisible(false);
-        sendingRef.current = false;
       }
     }, delay);
 
     state.setUndoSendTimer(timer);
     closeComposer();
+    // The message is on its way: the next one can be sent, also after "Annulla".
+    sendingRef.current = false;
   }, [activeAccountId, activeAccount, closeComposer, getFullHtml]);
 
   const handleSchedule = useCallback(async (scheduledAt: number) => {
@@ -485,40 +494,10 @@ export function Composer() {
 
   const handlePopOutComposer = useCallback(async () => {
     try {
-      const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-      const state = useComposerStore.getState();
-      const params = new URLSearchParams();
-      params.set("compose", "true");
-      params.set("mode", state.mode);
-      if (state.to.length > 0) params.set("to", state.to.join(","));
-      if (state.cc.length > 0) params.set("cc", state.cc.join(","));
-      if (state.bcc.length > 0) params.set("bcc", state.bcc.join(","));
-      if (state.subject) params.set("subject", state.subject);
-      if (state.threadId) params.set("threadId", state.threadId);
-      if (state.threadAccountId) params.set("threadAccountId", state.threadAccountId);
-      if (state.inReplyToMessageId) params.set("inReplyToMessageId", state.inReplyToMessageId);
-      if (state.draftId) params.set("draftId", state.draftId);
-      if (state.fromEmail) params.set("fromEmail", state.fromEmail);
-      // Encode body as base64 to safely pass HTML
       settleAi();
       const live = liveEditor(editor);
-      const bodyHtml = live ? composedHtml(live) : state.bodyHtml;
-      if (bodyHtml) params.set("body", btoa(unescape(encodeURIComponent(bodyHtml))));
-
-      const windowLabel = `compose-${Date.now()}`;
-      const existing = await WebviewWindow.getByLabel(windowLabel);
-      if (existing) {
-        await existing.setFocus();
-        return;
-      }
-
-      new WebviewWindow(windowLabel, {
-        url: `index.html?${params.toString()}`,
-        title: state.subject || "Nuovo messaggio",
-        width: 700,
-        height: 650,
-        center: true,
-      });
+      const state = useComposerStore.getState();
+      await openComposerWindow({ ...state, bodyHtml: live ? composedHtml(live) : state.bodyHtml });
 
       stopAutoSave();
       closeComposer();
@@ -528,6 +507,26 @@ export function Composer() {
   }, [editor, closeComposer, settleAi]);
 
   const isFullpage = viewMode === "fullpage";
+
+  // A reply is written inside its conversation, after the message it answers;
+  // with that conversation not on screen it waits for it to be opened again.
+  const dock = useComposerDockStore((s) => s.dock);
+  const inConversation = useComposerStore(isWrittenInConversation) && !standalone;
+  const dockElement = useComposerStore((s) => (inConversation ? dockOf(s, dock) : null))?.element ?? null;
+
+  // The reply has just been opened, or found its place again: the cursor is
+  // in it, and part of the message being answered stays in sight above.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!dockElement) return;
+    const timer = setTimeout(() => {
+      panelRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      if (useComposerStore.getState().to.length > 0) {
+        liveEditor(editor)?.commands.focus("start", { scrollIntoView: false });
+      }
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [dockElement, openCount, editor]);
 
   const modeLabel =
     mode === "reply"
@@ -544,6 +543,213 @@ export function Composer() {
       ? "Bozza salvata"
       : null;
 
+  const panel = (
+    <div
+      ref={panelRef}
+      role="group"
+      aria-label={modeLabel}
+      className={`relative bg-bg-primary flex flex-col ${
+        standalone
+          ? `flex-1 min-h-0 ${isDragging ? "border-2 border-accent" : ""}`
+          : `border rounded-lg ${isDragging ? "border-accent border-2" : "border-border-primary"} ${
+              dockElement
+                ? "mx-4 my-3 scroll-mt-28"
+                : `glass-modal pointer-events-auto slide-up-panel ${
+                    isFullpage ? "w-full h-full max-w-5xl" : "w-full max-w-2xl max-h-[80vh]"
+                  }`
+            }`
+      }`}
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+    >
+      {isDragging && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-accent/10 rounded-lg pointer-events-none">
+          <span className="text-sm font-medium text-accent">Trascina qui i file da allegare</span>
+        </div>
+      )}
+
+      {/* Header */}
+      {!standalone && (
+      <div className="flex items-center justify-between px-4 py-2.5 border-b border-border-primary bg-bg-secondary rounded-t-lg">
+        <span className="text-sm font-medium text-text-primary">
+          {modeLabel}
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setViewMode(isFullpage ? "modal" : "fullpage")}
+            className="text-text-tertiary hover:text-text-primary p-1 rounded transition-colors"
+            title={isFullpage ? "Riduci" : "Espandi"}
+          >
+            {isFullpage ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+          </button>
+          <button
+            onClick={handlePopOutComposer}
+            className="text-text-tertiary hover:text-text-primary p-1 rounded transition-colors"
+            title="Apri in una nuova finestra"
+          >
+            <ExternalLink size={14} />
+          </button>
+          <button
+            onClick={closeComposer}
+            className="text-text-tertiary hover:text-text-primary text-lg leading-none p-1"
+            title="Chiudi il messaggio"
+            aria-label="Chiudi il messaggio"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+      )}
+
+      {/* Address fields */}
+      <div className="px-3 py-2 space-y-1.5 border-b border-border-secondary">
+        <FromSelector
+          aliases={allAliases.length > 0 ? allAliases : aliases}
+          selectedEmail={fromEmail ?? activeAccount?.email ?? ""}
+          selectedAccountId={activeAccountId}
+          onChange={(alias) => {
+            if (alias.accountId !== activeAccountId) setSendAccountId(alias.accountId);
+            setFromEmail(alias.email);
+          }}
+        />
+        <AddressInput label="A" addresses={to} onChange={setTo} />
+        {showCcBcc ? (
+          <>
+            <AddressInput label="Cc" addresses={cc} onChange={setCc} />
+            <AddressInput label="Ccn" addresses={bcc} onChange={setBcc} />
+          </>
+        ) : (
+          <button
+            onClick={() => setShowCcBcc(true)}
+            className="text-xs text-accent hover:text-accent-hover ml-16"
+          >
+            Cc / Ccn
+          </button>
+        )}
+      </div>
+
+      {/* Subject */}
+      <div className="px-3 py-1.5 border-b border-border-secondary">
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-text-tertiary w-14 shrink-0">
+            Oggetto
+          </span>
+          <input
+            type="text"
+            value={subject}
+            onChange={(e) => setSubject(e.target.value)}
+            placeholder="Oggetto"
+            className="flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
+          />
+        </div>
+      </div>
+
+      {/* Editor toolbar */}
+      {/* In a conversation the text scrolls with the messages: toolbar and "Invia" stay in sight. */}
+      <div className={dockElement ? "sticky top-0 z-10 bg-bg-primary" : undefined}>
+        <EditorToolbar
+          editor={editor}
+          onToggleAiAssist={ai.available ? ai.toggleRow : undefined}
+          aiAssistOpen={ai.rowOpen}
+        />
+      </div>
+
+      {/* Writing with AI: the offer to translate the reply, and the AI row */}
+      <AiWritingRow ai={ai} editor={editor} />
+
+      {/* Editor */}
+      <div className={dockElement ? undefined : "flex-1 overflow-y-auto"}>
+        <div className="relative">
+          <EditorContent editor={editor} />
+          <AiWritingOverlay ai={ai} editor={editor} />
+        </div>
+        {signatureHtml && (
+          <div
+            className="px-4 py-2 border-t border-border-secondary text-xs text-text-tertiary"
+            dangerouslySetInnerHTML={{ __html: sanitizeHtml(signatureHtml) }}
+          />
+        )}
+      </div>
+
+      {/* Attachments */}
+      <div className="border-t border-border-secondary">
+        <AttachmentPicker />
+      </div>
+
+      {/* Footer */}
+      <div
+        className={`flex items-center justify-between flex-wrap gap-2 px-4 py-2.5 border-t border-border-primary bg-bg-secondary ${
+          standalone ? "" : "rounded-b-lg"
+        } ${dockElement ? "sticky bottom-0 z-10" : ""}`}
+      >
+        <div className="flex items-center gap-3 min-w-0 flex-wrap">
+          <div className="text-xs text-text-tertiary">
+            {fromEmail ?? activeAccount?.email ?? "Nessun account"}
+          </div>
+          {savedLabel && (
+            <span className={`text-xs text-text-tertiary italic transition-opacity duration-200 ${isSaving ? "animate-pulse" : ""}`}>
+              {savedLabel}
+            </span>
+          )}
+          <SignatureSelector />
+          <TemplatePicker editor={editor} />
+        </div>
+        <div className="flex items-center gap-2 ml-auto">
+          <Button
+            variant="secondary"
+            onClick={handleDiscard}
+          >
+            Elimina
+          </Button>
+          <div className="flex items-center">
+            <button
+              onClick={handleSend}
+              disabled={to.length === 0 || ai.busy}
+              className="px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-l-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              Invia
+            </button>
+            <button
+              onClick={() => setShowSchedule(true)}
+              disabled={to.length === 0 || ai.busy}
+              className="px-2 py-1.5 text-white bg-accent hover:bg-accent-hover border-l border-white/20 rounded-r-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              title="Programma invio"
+            >
+              <Clock size={12} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const schedule = showSchedule && (
+    <ScheduleSendDialog
+      onSchedule={handleSchedule}
+      onClose={() => setShowSchedule(false)}
+    />
+  );
+
+  if (standalone) {
+    return isOpen ? (
+      <>
+        {panel}
+        {schedule}
+      </>
+    ) : null;
+  }
+
+  if (inConversation) {
+    return (
+      <>
+        {dockElement ? createPortal(panel, dockElement) : <ParkedReply onOpenWindow={handlePopOutComposer} />}
+        {dockElement && schedule}
+      </>
+    );
+  }
+
   return (
     <CSSTransition nodeRef={overlayRef} in={isOpen} timeout={200} classNames="slide-up" unmountOnExit>
     <div ref={overlayRef} className={`fixed inset-0 z-50 flex ${isFullpage ? "items-stretch justify-center p-4" : "items-end justify-center pb-4"} pointer-events-none`}>
@@ -554,172 +760,9 @@ export function Composer() {
       />
 
       {/* Composer window */}
-      <div
-        className={`relative bg-bg-primary border rounded-lg glass-modal pointer-events-auto flex flex-col slide-up-panel ${
-          isFullpage ? "w-full h-full max-w-5xl" : "w-full max-w-2xl max-h-[80vh]"
-        } ${isDragging ? "border-accent border-2" : "border-border-primary"}`}
-        onDragEnter={handleDragEnter}
-        onDragLeave={handleDragLeave}
-        onDragOver={handleDragOver}
-        onDrop={handleDrop}
-      >
-        {isDragging && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center bg-accent/10 rounded-lg pointer-events-none">
-            <span className="text-sm font-medium text-accent">Trascina qui i file da allegare</span>
-          </div>
-        )}
+      {panel}
 
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 py-2.5 border-b border-border-primary bg-bg-secondary rounded-t-lg">
-          <span className="text-sm font-medium text-text-primary">
-            {modeLabel}
-          </span>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setViewMode(isFullpage ? "modal" : "fullpage")}
-              className="text-text-tertiary hover:text-text-primary p-1 rounded transition-colors"
-              title={isFullpage ? "Riduci" : "Espandi"}
-            >
-              {isFullpage ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            </button>
-            <button
-              onClick={handlePopOutComposer}
-              className="text-text-tertiary hover:text-text-primary p-1 rounded transition-colors"
-              title="Apri in una nuova finestra"
-            >
-              <ExternalLink size={14} />
-            </button>
-            <button
-              onClick={closeComposer}
-              className="text-text-tertiary hover:text-text-primary text-lg leading-none p-1"
-              title="Chiudi il messaggio"
-              aria-label="Chiudi il messaggio"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-
-        {/* Address fields */}
-        <div className="px-3 py-2 space-y-1.5 border-b border-border-secondary">
-          <FromSelector
-            aliases={allAliases.length > 0 ? allAliases : aliases}
-            selectedEmail={fromEmail ?? activeAccount?.email ?? ""}
-            selectedAccountId={activeAccountId}
-            onChange={(alias) => {
-              if (alias.accountId !== activeAccountId) setSendAccountId(alias.accountId);
-              setFromEmail(alias.email);
-            }}
-          />
-          <AddressInput label="A" addresses={to} onChange={setTo} />
-          {showCcBcc ? (
-            <>
-              <AddressInput label="Cc" addresses={cc} onChange={setCc} />
-              <AddressInput label="Ccn" addresses={bcc} onChange={setBcc} />
-            </>
-          ) : (
-            <button
-              onClick={() => setShowCcBcc(true)}
-              className="text-xs text-accent hover:text-accent-hover ml-16"
-            >
-              Cc / Ccn
-            </button>
-          )}
-        </div>
-
-        {/* Subject */}
-        <div className="px-3 py-1.5 border-b border-border-secondary">
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-text-tertiary w-14 shrink-0">
-              Oggetto
-            </span>
-            <input
-              type="text"
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="Oggetto"
-              className="flex-1 bg-transparent text-sm text-text-primary outline-none placeholder:text-text-tertiary"
-            />
-          </div>
-        </div>
-
-        {/* Editor toolbar */}
-        <EditorToolbar
-          editor={editor}
-          onToggleAiAssist={ai.available ? ai.toggleRow : undefined}
-          aiAssistOpen={ai.rowOpen}
-        />
-
-        {/* Writing with AI: the offer to translate the reply, and the AI row */}
-        <AiWritingRow ai={ai} editor={editor} />
-
-        {/* Editor */}
-        <div className="flex-1 overflow-y-auto">
-          <div className="relative">
-            <EditorContent editor={editor} />
-            <AiWritingOverlay ai={ai} editor={editor} />
-          </div>
-          {signatureHtml && (
-            <div
-              className="px-4 py-2 border-t border-border-secondary text-xs text-text-tertiary"
-              dangerouslySetInnerHTML={{ __html: sanitizeHtml(signatureHtml) }}
-            />
-          )}
-        </div>
-
-        {/* Attachments */}
-        <div className="border-t border-border-secondary">
-          <AttachmentPicker />
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-between px-4 py-2.5 border-t border-border-primary bg-bg-secondary rounded-b-lg">
-          <div className="flex items-center gap-3">
-            <div className="text-xs text-text-tertiary">
-              {fromEmail ?? activeAccount?.email ?? "Nessun account"}
-            </div>
-            {savedLabel && (
-              <span className={`text-xs text-text-tertiary italic transition-opacity duration-200 ${isSaving ? "animate-pulse" : ""}`}>
-                {savedLabel}
-              </span>
-            )}
-            <SignatureSelector />
-            <TemplatePicker editor={editor} />
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              onClick={handleDiscard}
-            >
-              Elimina
-            </Button>
-            <div className="flex items-center">
-              <button
-                onClick={handleSend}
-                disabled={to.length === 0 || ai.busy}
-                className="px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-l-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                Invia
-              </button>
-              <button
-                onClick={() => setShowSchedule(true)}
-                disabled={to.length === 0 || ai.busy}
-                className="px-2 py-1.5 text-white bg-accent hover:bg-accent-hover border-l border-white/20 rounded-r-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                title="Programma invio"
-              >
-                <Clock size={12} />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {showSchedule && (
-        <ScheduleSendDialog
-          onSchedule={handleSchedule}
-          onClose={() => setShowSchedule(false)}
-        />
-      )}
+      {schedule}
     </div>
     </CSSTransition>
   );

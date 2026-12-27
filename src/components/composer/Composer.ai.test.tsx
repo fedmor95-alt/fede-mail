@@ -61,7 +61,7 @@ vi.mock("@/utils/templateVariables", () => ({ interpolateVariables }));
 import { createMockDbMessage } from "@/test/mocks";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
-import { Composer } from "./Composer";
+import { ComposerInConversation } from "@/test/ComposerInConversation";
 import { positionOf, replyQuote, selectText } from "./ai/testEditor";
 
 const work = { id: "acc-work", email: "me@work.example", displayName: "Lavoro", avatarUrl: null, isActive: true };
@@ -155,7 +155,7 @@ describe("Composer: the body it opens with", () => {
   // message before: a draft handed over with openComposer({ bodyHtml }) was
   // in the store, and not on the screen.
   it("takes the new body every time it opens", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>" });
     expect(body()).toBe("<p>primo corpo</p>");
 
@@ -168,7 +168,7 @@ describe("Composer: the body it opens with", () => {
   });
 
   it("takes the new body when another message is opened over the one being written", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>" });
 
     act(() => useComposerStore.getState().openComposer({ bodyHtml: "<p>bozza dell'assistente</p>" }));
@@ -177,7 +177,7 @@ describe("Composer: the body it opens with", () => {
   });
 
   it("does not undo into the message before", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>" });
     act(() => {
       composerEditor().commands.insertContentAt(1, "scritto a mano ");
@@ -193,7 +193,7 @@ describe("Composer: the body it opens with", () => {
   });
 
   it("opens empty after a message with text", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>" });
     expect(screen.queryByRole("button", { name: /Aiutami a scrivere/ })).toBeNull();
 
@@ -209,7 +209,7 @@ describe("Composer: the body it opens with", () => {
   // "Scrivi" pressed again, the keyboard shortcut, the system-wide one: they
   // all ask for a blank message, and used to throw away the one on screen.
   it("keeps the message being written, and its undo, when a blank one is asked for over it", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>", subject: "Oggetto mio", to: ["mario@example.com"] });
     act(() => {
       composerEditor().commands.insertContentAt(1, "scritto a mano ");
@@ -234,7 +234,7 @@ describe("Composer: the body it opens with", () => {
 
   it("saves what was being written as a draft when another message takes its place", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>", subject: "Primo" });
     act(() => {
       composerEditor().commands.insertContentAt(1, "scritto a mano ");
@@ -266,7 +266,7 @@ describe("Composer: the body it opens with", () => {
 
   it("does not save an untouched message that another one takes the place of", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>primo corpo</p>", subject: "Primo" });
 
     await act(async () => {
@@ -281,7 +281,7 @@ describe("Composer: the body it opens with", () => {
 describe("Composer: the message being answered", () => {
   it("keeps the quoted message as a block of its own, and does not count opening it as a change", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Riunione", bodyHtml: replyQuote() });
 
     const { doc } = composerEditor().state;
@@ -301,7 +301,7 @@ describe("Composer: the message being answered", () => {
   });
 
   it("sends the quoted message with the line on its left, as the app builds it", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Riunione", bodyHtml: replyQuote() });
 
     act(() => {
@@ -315,7 +315,7 @@ describe("Composer: the message being answered", () => {
   });
 
   it("leaves the quoted message alone when the user has typed on its first line", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Riunione", bodyHtml: `<p>ciao mario va bene</p>${replyQuote()}` });
     act(() => {
       const editor = composerEditor();
@@ -359,7 +359,7 @@ describe("Composer: the conversation a draft is written from", () => {
   // conversation used to be written from the messages read for the first.
   it("is read again when the same conversation is answered a second time", async () => {
     loadThreadMessagesForAi.mockResolvedValueOnce(first).mockResolvedValue(second);
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith(reply);
     await draftReply();
     await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
@@ -378,7 +378,7 @@ describe("Composer: the conversation a draft is written from", () => {
 
   it("is read again at the second draft asked in the same composer", async () => {
     loadThreadMessagesForAi.mockResolvedValueOnce(first).mockResolvedValue(second);
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith(reply);
     await draftReply();
     await waitFor(() => expect(writing.draftMessage).toHaveBeenCalledTimes(1));
@@ -394,7 +394,7 @@ describe("Composer: the conversation a draft is written from", () => {
   it("is the conversation before the draft, for a reply taken up again from the drafts folder", async () => {
     const ownDraft = createMockDbMessage({ id: "m3", from_address: "me@work.example", body_text: "" });
     loadThreadMessagesForAi.mockResolvedValue([...second, ownDraft]);
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({
       mode: "new",
       threadId: "t-1",
@@ -417,7 +417,7 @@ describe("Composer: the conversation a draft is written from", () => {
   it("is none for a draft that starts a conversation: it is written as the new message it is", async () => {
     const ownDraft = createMockDbMessage({ id: "m1", from_address: "me@work.example", body_text: "" });
     loadThreadMessagesForAi.mockResolvedValue([ownDraft]);
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ mode: "new", threadId: "t-2", threadAccountId: "acc-work", subject: "Cena", bodyHtml: "", draftId: "d-3" });
     await waitFor(() => expect(loadThreadMessagesForAi).toHaveBeenCalled());
 
@@ -436,7 +436,7 @@ describe("Composer: the conversation a draft is written from", () => {
 describe("Composer: with writing with AI switched off", () => {
   it("shows nothing of it, and the editor works as it always did", async () => {
     feature.usable = false;
-    render(<Composer />);
+    render(<ComposerInConversation />);
     act(() => {
       useComposerStore.getState().openComposer({
         mode: "reply",
@@ -477,7 +477,7 @@ describe("Composer: with writing with AI switched off", () => {
 
 describe("Composer: «Aiutami a scrivere»", () => {
   it("is what the toolbar's AI button opens on an empty message", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ subject: "Preventivo", to: ["cliente@example.com"] });
 
     fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
@@ -489,7 +489,7 @@ describe("Composer: «Aiutami a scrivere»", () => {
   });
 
   it("writes a new message from the subject and the recipients, with no conversation", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ subject: "Preventivo", to: ["cliente@example.com"] });
     fireEvent.click(screen.getByRole("button", { name: /Aiutami a scrivere/ }));
 
@@ -524,7 +524,7 @@ describe("Composer: «Aiutami a scrivere»", () => {
       createMockDbMessage({ id: "m2", body_text: "Meglio martedì." }),
     ];
     loadThreadMessagesForAi.mockResolvedValue(conversation);
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({
       mode: "reply",
       threadId: "t-1",
@@ -554,7 +554,7 @@ describe("Composer: «Aiutami a scrivere»", () => {
   });
 
   it("offers the actions for the whole text, instead, once something is written", async () => {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: `<p>va bene martedi</p>${replyQuote()}`, mode: "reply", threadId: "t-1" });
 
     fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
@@ -574,7 +574,7 @@ describe("Composer: «Aiutami a scrivere»", () => {
 
 describe("Composer: while a model is writing", () => {
   async function startRewrite() {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>ciao mario ti scrivo per il preventivo</p>", to: ["mario@example.com"] });
     fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
     fireEvent.click(screen.getByRole("button", { name: "Migliora" }));
@@ -679,7 +679,7 @@ describe("Composer: while a model is writing", () => {
     ]);
     let fill: (html: string) => void = () => {};
     interpolateVariables.mockImplementation(() => new Promise<string>((resolve) => (fill = resolve)));
-    const view = render(<Composer />);
+    const view = render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>ok</p>" });
     const editor = composerEditor();
     await waitFor(() => expect(getTemplatesForAccount).toHaveBeenCalled());
@@ -719,7 +719,7 @@ describe("Composer: while a model is writing", () => {
   /** A reply with a line of the user's above the quoted message and one below it; the one above is being rewritten. */
   async function rewriteAboveTheQuote() {
     const opened = `<p>ciao mario ti scrivo per il preventivo</p>${replyQuote()}<p>a presto</p>`;
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ mode: "reply", threadId: "t-1", subject: "Re: Preventivo", bodyHtml: opened });
     fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
     fireEvent.click(screen.getByRole("button", { name: "Accorcia" }));
@@ -793,7 +793,7 @@ describe("Composer: while a model is writing", () => {
 
 describe("Composer: after a model has written", () => {
   async function rewritten() {
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>ciao mario ti scrivo per il preventivo</p>" });
     act(() => selectText(composerEditor(), "ti scrivo per il preventivo"));
     act(() => composerEditor().storage.aiWriting.onShortcut?.());
@@ -852,7 +852,7 @@ describe("Composer: after a model has written", () => {
 
   it("shows the reason, with «Riprova», when the model fails, and the text is as it was", async () => {
     const { AiError } = await import("@/services/ai/errors");
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await openWith({ bodyHtml: "<p>ciao mario ti scrivo per il preventivo</p>" });
     fireEvent.click(screen.getByRole("button", { name: "Scrivi con l'AI" }));
     fireEvent.click(screen.getByRole("button", { name: "Migliora" }));

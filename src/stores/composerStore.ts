@@ -80,7 +80,7 @@ export interface ComposerState {
   setSignatureId: (id: string | null) => void;
 }
 
-export const useComposerStore = create<ComposerState>((set) => ({
+export const useComposerStore = create<ComposerState>((set, get) => ({
   isOpen: false,
   mode: "new",
   to: [],
@@ -104,12 +104,22 @@ export const useComposerStore = create<ComposerState>((set) => ({
   signatureId: null,
   openCount: 0,
 
-  openComposer: (opts) =>
+  openComposer: (opts) => {
+    // A blank message asked for while one is being written ("Scrivi"
+    // pressed again, the global shortcut): the message on screen stays.
+    // A call that says what to open replaces it.
+    const current = get();
+    if (!opts && current.isOpen) {
+      // A reply is written inside its conversation, with the rest of the app
+      // in use: the new message gets a window of its own beside it.
+      if (current.mode !== "new" && current.viewMode === "modal") {
+        import("@/services/composer/composerWindow")
+          .then(({ openComposerWindow }) => openComposerWindow())
+          .catch((err) => console.error("Failed to open a new message window:", err));
+      }
+      return;
+    }
     set((state) => {
-      // A blank message asked for while one is being written ("Scrivi"
-      // pressed again, the global shortcut): the message on screen stays.
-      // A call that says what to open replaces it.
-      if (!opts && state.isOpen) return state;
       return {
         isOpen: true,
         openCount: state.openCount + 1,
@@ -134,7 +144,8 @@ export const useComposerStore = create<ComposerState>((set) => ({
         signatureHtml: "",
         signatureId: null,
       };
-    }),
+    });
+  },
   closeComposer: () =>
     set({
       isOpen: false,

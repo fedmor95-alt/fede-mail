@@ -5,6 +5,7 @@ import Placeholder from "@tiptap/extension-placeholder";
 import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, Sparkles, X, Loader2 } from "lucide-react";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { isReplyParked, isReplyTo } from "@/stores/composerDockStore";
 import { useUIStore } from "@/stores/uiStore";
 import { sendEmail, archiveThread } from "@/services/emailActions";
 import { buildRawEmail } from "@/utils/emailBuilder";
@@ -168,13 +169,14 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as { mode: ReplyMode } | undefined;
-      if (detail?.mode) {
+      // With the full reply open in this conversation, this box is out of sight.
+      if (detail?.mode && !isReplyTo(useComposerStore.getState(), accountId, thread.id)) {
         activateMode(detail.mode);
       }
     };
     window.addEventListener("velo-inline-reply", handler);
     return () => window.removeEventListener("velo-inline-reply", handler);
-  }, [activateMode]);
+  }, [activateMode, accountId, thread.id]);
 
   // Scroll into view when activated
   useEffect(() => {
@@ -391,7 +393,10 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       const target = e.target instanceof Element ? e.target : null;
       const nowhere = !target || target === document.body || target === document.documentElement;
       const inBox = target !== null && containerRef.current !== null && containerRef.current.contains(target);
-      if (useComposerStore.getState().isOpen || !(nowhere || inBox)) return;
+      // A reply left in another conversation is not on screen and hears no key.
+      const composer = useComposerStore.getState();
+      const composerHere = composer.isOpen && (!isReplyParked() || isReplyTo(composer, accountId, thread.id));
+      if (composerHere || !(nowhere || inBox)) return;
 
       if (isSend) {
         e.preventDefault();
@@ -413,7 +418,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [mode, handleSend, cancelAutoDraft]);
+  }, [mode, handleSend, cancelAutoDraft, accountId, thread.id]);
 
   if (!lastMessage) return null;
 

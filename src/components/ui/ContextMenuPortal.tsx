@@ -3,8 +3,8 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
-import { getActiveLabel } from "@/router/navigate";
-import { useComposerStore } from "@/stores/composerStore";
+import { getActiveLabel, navigateToThread } from "@/router/navigate";
+import { openReply } from "@/services/composer/openReply";
 import { useLabelStore } from "@/stores/labelStore";
 import { archiveThread, trashThread, permanentDeleteThread, markThreadRead, starThread, spamThread, addThreadLabel, removeThreadLabel } from "@/services/emailActions";
 import { deleteThread as deleteThreadFromDb, pinThread as pinThreadDb, unpinThread as unpinThreadDb, muteThread as muteThreadDb, unmuteThread as unmuteThreadDb } from "@/services/db/threads";
@@ -217,7 +217,6 @@ function ThreadMenu({
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const activeLabel = getActiveLabel();
   const labels = useLabelStore((s) => s.labels);
-  const openComposer = useComposerStore((s) => s.openComposer);
   const [quickSteps, setQuickSteps] = useState<DbQuickStep[]>([]);
 
   useEffect(() => {
@@ -254,7 +253,7 @@ function ThreadMenu({
     const lastMessage = messages[messages.length - 1];
     if (!lastMessage) return;
     const replyTo = lastMessage.reply_to ?? lastMessage.from_address;
-    openComposer({
+    openReply({
       mode: "reply",
       to: replyTo ? [replyTo] : [],
       subject: `Re: ${lastMessage.subject ?? ""}`,
@@ -263,6 +262,7 @@ function ThreadMenu({
       threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
+    navigateToThread(thread.id);
   };
 
   const handleReplyAll = async () => {
@@ -279,7 +279,7 @@ function ThreadMenu({
     if (lastMessage.cc_addresses) {
       lastMessage.cc_addresses.split(",").forEach((a) => ccList.push(a.trim()));
     }
-    openComposer({
+    openReply({
       mode: "replyAll",
       to: Array.from(allRecipients),
       cc: ccList,
@@ -289,13 +289,14 @@ function ThreadMenu({
       threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
+    navigateToThread(thread.id);
   };
 
   const handleForward = async () => {
     const messages = await getMessagesWithBodies(activeAccountId, thread.id);
     const lastMessage = messages[messages.length - 1];
     if (!lastMessage) return;
-    openComposer({
+    openReply({
       mode: "forward",
       to: [],
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
@@ -304,6 +305,7 @@ function ThreadMenu({
       threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
+    navigateToThread(thread.id);
   };
 
   const handleArchive = async () => {
@@ -618,7 +620,6 @@ function MessageMenu({
   onClose: () => void;
   canTranslate: boolean;
 }) {
-  const openComposer = useComposerStore((s) => s.openComposer);
 
   const messageId = data["messageId"] as string;
   const threadId = data["threadId"] as string;
@@ -637,7 +638,7 @@ function MessageMenu({
 
   const handleReply = () => {
     const replyAddr = replyTo ?? fromAddress;
-    openComposer({
+    openReply({
       mode: "reply",
       to: replyAddr ? [replyAddr] : [],
       subject: `Re: ${subject ?? ""}`,
@@ -659,7 +660,7 @@ function MessageMenu({
     if (ccAddresses) {
       ccAddresses.split(",").forEach((a) => ccList.push(a.trim()));
     }
-    openComposer({
+    openReply({
       mode: "replyAll",
       to: Array.from(allRecipients),
       cc: ccList,
@@ -672,7 +673,7 @@ function MessageMenu({
   };
 
   const handleForward = () => {
-    openComposer({
+    openReply({
       mode: "forward",
       to: [],
       subject: `Fwd: ${subject ?? ""}`,

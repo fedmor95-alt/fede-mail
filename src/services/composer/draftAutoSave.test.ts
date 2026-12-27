@@ -71,6 +71,23 @@ describe("draftAutoSave", () => {
     expect(useComposerStore.getState().lastSavedAt).not.toBeNull();
   });
 
+  it("saves the last words at once when the message is closed, and nothing once the auto-save was stopped", async () => {
+    const { createDraft } = await import("@/services/emailActions");
+    vi.mocked(createDraft).mockClear();
+    startAutoSave("account-1");
+    useComposerStore.getState().setBodyHtml("<p>Ultime parole</p>");
+    useComposerStore.getState().closeComposer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(createDraft).toHaveBeenCalledTimes(1);
+
+    useComposerStore.setState({ isOpen: true });
+    useComposerStore.getState().setBodyHtml("<p>Da buttare</p>");
+    stopAutoSave();
+    useComposerStore.getState().closeComposer();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(createDraft).toHaveBeenCalledTimes(1);
+  });
+
   it("does not save when composer is closed", async () => {
     startAutoSave("account-1");
 

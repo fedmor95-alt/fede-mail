@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useUIStore, type FontScale } from "@/stores/uiStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { isReplyParked } from "@/stores/composerDockStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { baseActionId, splitBinding } from "@/constants/shortcuts";
@@ -329,7 +330,8 @@ async function executeAction(actionId: string): Promise<void> {
       navigateToLabel("attachments");
       break;
     case "nav.escape": {
-      if (useComposerStore.getState().isOpen) {
+      // A reply left in another conversation is not on screen: Escape is not for it.
+      if (useComposerStore.getState().isOpen && !isReplyParked()) {
         useComposerStore.getState().closeComposer();
       } else if (useThreadStore.getState().selectedThreadIds.size > 0) {
         useThreadStore.getState().clearMultiSelect();

@@ -29,7 +29,7 @@ vi.mock("@/services/db/sendAsAliases", () => ({
 vi.mock("@/services/db/templates", () => ({ getTemplatesForAccount: vi.fn().mockResolvedValue([]) }));
 vi.mock("@/services/composer/draftAutoSave", () => ({ startAutoSave: vi.fn(), stopAutoSave: vi.fn() }));
 
-import { Composer } from "@/components/composer/Composer";
+import { ComposerInConversation } from "@/test/ComposerInConversation";
 import { sendEmail } from "@/services/emailActions";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
@@ -96,7 +96,7 @@ describe("a draft used as a reply", () => {
   it("is in the editor at the first opening, as text that can be changed", async () => {
     // The composer is loaded the first time it is asked for, already open.
     expect(useAsReply("Gentile Sarah,\n\nva bene giovedì.", "t1")).toBeNull();
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await editorShown();
 
     expect(editorText()).toContain("Gentile Sarah,");
@@ -109,7 +109,7 @@ describe("a draft used as a reply", () => {
 
   it("is in the editor at every later opening too, in place of what was there before", async () => {
     useAsReply("Prima bozza per Sarah.", "t1");
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await editorShown();
     expect(editorText()).toContain("Prima bozza per Sarah.");
     await closeComposer();
@@ -140,7 +140,7 @@ describe("a draft used as a reply", () => {
         bodyHtml: "<p>Buongiorno, le mando i documenti.</p>",
       }),
     );
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await editorShown();
     await waitFor(() => expect(editorText()).toContain("Buongiorno, le mando i documenti."));
 
@@ -176,7 +176,7 @@ describe("a draft used as a reply", () => {
 
   it("puts nothing in the editor that the draft carried as markup", async () => {
     useAsReply('Ciao <img src=x onerror="alert(1)"> <script>alert(2)</script>', "t1");
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await editorShown();
     // (The editor adds separator images of its own next to line breaks: those are not the draft's.)
     const images = [...(editor()?.querySelectorAll("img") ?? [])];

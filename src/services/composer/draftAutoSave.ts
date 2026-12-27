@@ -89,7 +89,16 @@ export function startAutoSave(accountId: string): void {
   // Subscribe to store changes — trigger debounced save on any field change
   unsubscribe = useComposerStore.subscribe(
     (state, prevState) => {
-      if (!state.isOpen) return;
+      if (!state.isOpen) {
+        // Closed without being sent or thrown away (those stop the
+        // auto-save first): the last words written are saved too.
+        if (prevState.isOpen && debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = null;
+          void saveSnapshot(prevState, currentAccountId);
+        }
+        return;
+      }
 
       // The composer was given another message while one was open. What had
       // been written in the one before, and not saved yet, is saved as a

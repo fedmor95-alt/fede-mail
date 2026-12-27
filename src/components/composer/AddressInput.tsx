@@ -95,16 +95,18 @@ export function AddressInput({
       <span className="text-xs text-text-tertiary pt-1.5 w-14 shrink-0">
         {label}
       </span>
-      <div className="flex-1 flex flex-wrap items-center gap-1 min-h-[32px] relative">
+      <div className="flex-1 min-w-0 flex flex-wrap items-center gap-1 min-h-[32px] relative">
         {addresses.map((addr) => (
           <span
             key={addr}
-            className="inline-flex items-center gap-1 bg-accent-light text-accent text-xs px-2 py-0.5 rounded-full"
+            className="inline-flex items-center gap-1 max-w-full bg-accent-light text-accent text-xs px-2 py-0.5 rounded-xl"
           >
-            {addr}
+            {/* An address has no spaces to break at: a long one breaks anywhere. */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">{addr}</span>
             <button
               onClick={() => onChange(addresses.filter((a) => a !== addr))}
-              className="hover:text-danger text-[0.625rem] leading-none"
+              aria-label={`Togli ${addr}`}
+              className="shrink-0 hover:text-danger text-[0.625rem] leading-none"
             >
               ×
             </button>

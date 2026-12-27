@@ -53,7 +53,7 @@ vi.mock("@/services/db/sendAsAliases", () => ({
 vi.mock("@/services/db/templates", () => ({ getTemplatesForAccount: vi.fn().mockResolvedValue([]) }));
 vi.mock("@/services/composer/draftAutoSave", () => ({ startAutoSave: vi.fn(), stopAutoSave: vi.fn() }));
 
-import { Composer } from "./Composer";
+import { ComposerInConversation } from "@/test/ComposerInConversation";
 import type { AiWritingOptions } from "./ai/useAiWriting";
 import { getDefaultSignature } from "@/services/db/signatures";
 import { useComposerStore } from "@/stores/composerStore";
@@ -85,7 +85,7 @@ describe("Composer: which conversation the AI is given, and from which account",
   it("is the thread being answered, in the account the thread is in", async () => {
     useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1", inReplyToMessageId: "m1" });
 
-    render(<Composer />);
+    render(<ComposerInConversation />);
 
     expect(told().mode).toBe("reply");
     expect(told().thread).toEqual({ accountId: "acc-work", threadId: "t1" });
@@ -95,7 +95,7 @@ describe("Composer: which conversation the AI is given, and from which account",
   // "Da", where it does not exist: the reply was written without the conversation.
   it("stays the thread's account when the reply is sent from another account", async () => {
     useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1", inReplyToMessageId: "m1" });
-    render(<Composer />);
+    render(<ComposerInConversation />);
 
     await sendFrom("acc-home");
 
@@ -114,7 +114,7 @@ describe("Composer: which conversation the AI is given, and from which account",
       inReplyToMessageId: "m9",
     });
 
-    render(<Composer />);
+    render(<ComposerInConversation />);
 
     expect(told().thread).toEqual({ accountId: "acc-home", threadId: "t9" });
     expect(told().accountId).toBe("acc-work");
@@ -126,7 +126,7 @@ describe("Composer: which conversation the AI is given, and from which account",
       cc: ["socio@example.com"],
       subject: "Preventivo",
     });
-    render(<Composer />);
+    render(<ComposerInConversation />);
 
     expect(told().mode).toBe("new");
     expect(told().thread).toBeNull();
@@ -144,7 +144,7 @@ describe("Composer: which conversation the AI is given, and from which account",
 
   it("knows every address of the user's, so that their own mail is not taken for mail received", async () => {
     useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
-    render(<Composer />);
+    render(<ComposerInConversation />);
 
     await waitFor(() => expect(told().ownAddresses).toHaveLength(4));
     expect(new Set(told().ownAddresses)).toEqual(new Set(["me@work.example", "me@home.example"]));
@@ -157,7 +157,7 @@ describe("Composer: a message opened over the one on screen", () => {
       ({ id: `sig-${accountId}`, body_html: `<p>${accountId}</p>` }) as never,
     );
     useComposerStore.getState().openComposer({ subject: "Primo" });
-    render(<Composer />);
+    render(<ComposerInConversation />);
     await waitFor(() => expect(useComposerStore.getState().signatureHtml).toBe("<p>acc-work</p>"));
     await sendFrom("acc-home");
     await waitFor(() => expect(useComposerStore.getState().signatureHtml).toBe("<p>acc-home</p>"));

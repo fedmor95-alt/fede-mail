@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback, lazy, Suspense } from "react";
+import { Fragment, useEffect, useState, useRef, useCallback, lazy, Suspense } from "react";
 import { MessageItem } from "./MessageItem";
 import { ActionBar } from "./ActionBar";
 import { type DbMessage } from "@/services/db/messages";
@@ -7,6 +7,9 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { useComposerStore } from "@/stores/composerStore";
+import { isReplyTo } from "@/stores/composerDockStore";
+import { openReply } from "@/services/composer/openReply";
+import { ComposerSlot } from "@/components/composer/ComposerSlot";
 import { useContextMenuStore } from "@/stores/contextMenuStore";
 import { markThreadRead } from "@/services/emailActions";
 import { getSetting } from "@/services/db/settings";
@@ -172,7 +175,9 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
     markRead();
   }, [thread.accountId, thread.id, thread.isRead, markAsReadBehavior]);
 
-  const openComposer = useComposerStore((s) => s.openComposer);
+  // The reply is written among the messages, after the one it answers.
+  const replyOpen = useComposerStore((s) => isReplyTo(s, thread.accountId, thread.id));
+  const answeredId = useComposerStore((s) => s.inReplyToMessageId);
   const openMenu = useContextMenuStore((s) => s.openMenu);
   const defaultReplyMode = useUIStore((s) => s.defaultReplyMode);
   const lastMessage = messages[messages.length - 1];
@@ -180,7 +185,7 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
   const handleReply = useCallback(() => {
     if (!lastMessage) return;
     const replyTo = lastMessage.reply_to ?? lastMessage.from_address;
-    openComposer({
+    openReply({
       mode: "reply",
       to: replyTo ? [replyTo] : [],
       subject: `Re: ${lastMessage.subject ?? ""}`,
@@ -189,7 +194,7 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
       threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
-  }, [lastMessage, openComposer]);
+  }, [lastMessage]);
 
   const handleReplyAll = useCallback(() => {
     if (!lastMessage) return;
@@ -203,7 +208,7 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
     if (lastMessage.cc_addresses) {
       lastMessage.cc_addresses.split(",").forEach((a) => ccList.push(a.trim()));
     }
-    openComposer({
+    openReply({
       mode: "replyAll",
       to: Array.from(allRecipients),
       cc: ccList,
@@ -213,11 +218,11 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
       threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
-  }, [lastMessage, openComposer]);
+  }, [lastMessage]);
 
   const handleForward = useCallback(() => {
     if (!lastMessage) return;
-    openComposer({
+    openReply({
       mode: "forward",
       to: [],
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
@@ -226,7 +231,7 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
       threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
-  }, [lastMessage, openComposer]);
+  }, [lastMessage]);
 
   // A draft written by the assistant: the reply opens with it, to be read
   // and changed before anything is sent.
@@ -420,6 +425,8 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
     }
   }, [messages, thread.subject]);
 
+  const answeredMessageId = messages.some((m) => m.id === answeredId) ? answeredId : lastMessage?.id;
+
   if (loading) {
     return (
       <div className="flex flex-col h-full">
@@ -496,8 +503,8 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
         <div className="flex-1 overflow-y-auto">
           <ErrorBoundary name="MessageList">
             {messages.map((msg, i) => (
+              <Fragment key={msg.id}>
               <MessageItem
-                key={msg.id}
                 ref={(el) => { messageRefs.current[i] = el; }}
                 message={msg}
                 isLast={i === messages.length - 1}
@@ -507,9 +514,15 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
                 isSpam={thread.labelIds.includes("SPAM")}
                 onContextMenu={(e) => handleMessageContextMenu(e, msg)}
               />
+              {replyOpen && msg.id === answeredMessageId && (
+                <ComposerSlot accountId={thread.accountId} threadId={thread.id} />
+              )}
+              </Fragment>
             ))}
           </ErrorBoundary>
 
+          {/* While the reply is being written the other ways to start one are out of the way. */}
+          <div hidden={replyOpen}>
           {/* Smart Reply Suggestions */}
           {activeAccountId && messages.length > 0 && (
             <SmartReplySuggestions
@@ -537,6 +550,7 @@ export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: Th
             />
             </Suspense>
           )}
+          </div>
         </div>
       </div>
 

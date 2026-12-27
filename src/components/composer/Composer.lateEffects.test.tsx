@@ -62,7 +62,7 @@ import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { createMockDbMessage } from "@/test/mocks";
 import { renderWithLateEditorEffects, type LateMoment } from "@/test/lateEditorEffects";
-import { Composer } from "./Composer";
+import { ComposerInConversation } from "@/test/ComposerInConversation";
 import { findOwnText, QUOTED_MESSAGE_NODE, rangeToPlainText } from "./ai/scope";
 import { replyQuote } from "./ai/testEditor";
 
@@ -139,7 +139,7 @@ function firstOpening(moment: LateMoment) {
   const handedOver = useComposerStore.getState().bodyHtml;
   const view = renderWithLateEditorEffects(
     <ErrorBoundary name="Composer">
-      <Composer />
+      <ComposerInConversation />
     </ErrorBoundary>,
     moment,
   );

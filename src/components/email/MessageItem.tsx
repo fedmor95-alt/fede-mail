@@ -127,7 +127,7 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
           </span>
         </div>
         {expanded && (
-          <div className="mt-1 text-xs text-text-tertiary">
+          <div className="mt-1 text-xs text-text-tertiary [overflow-wrap:anywhere]">
             {message.to_addresses && (
               <span>A: {message.to_addresses}</span>
             )}

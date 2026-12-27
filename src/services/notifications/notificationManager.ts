@@ -84,6 +84,8 @@ export async function initNotifications(): Promise<void> {
           threadId: ctx.threadId,
           threadAccountId: ctx.accountId,
         });
+        // The reply is written inside its conversation.
+        navigateToLabel("inbox", { threadId: ctx.threadId });
       } else if (actionId === "archive" && ctx?.threadId && ctx?.accountId) {
         try {
           const { archiveThread } = await import("../emailActions");
