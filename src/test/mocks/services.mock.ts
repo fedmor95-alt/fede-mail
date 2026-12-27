@@ -49,10 +49,15 @@ export function createMockEmailProvider(
   };
 }
 
+/** A fake AI provider client: streams the response in one piece when asked to. */
 export function createMockAiProvider(response = "ai response") {
   return {
-    complete: vi.fn(() => Promise.resolve(response)),
-    testConnection: vi.fn(() => Promise.resolve(true)),
+    generate: vi.fn((req: { onDelta?: (text: string) => void }) => {
+      req.onDelta?.(response);
+      return Promise.resolve(response);
+    }),
+    listModels: vi.fn(() => Promise.resolve([] as { id: string; label: string }[])),
+    check: vi.fn(() => Promise.resolve({ ok: true as const })),
   };
 }
 

@@ -27,6 +27,7 @@ vi.mock("../db/threadCategories", () => ({
   getThreadCategoryWithManual: vi.fn().mockResolvedValue(null),
   setThreadCategory: vi.fn(),
   getThreadCategory: vi.fn().mockResolvedValue(null),
+  getAiCategory: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("../db/notificationVips", () => ({
   getVipSenders: vi.fn().mockResolvedValue(new Set()),
@@ -108,6 +109,65 @@ function createMockClient(historyItems: unknown[]): GmailClient {
     ),
   } as unknown as GmailClient;
 }
+
+describe("categories of a thread stored by a sync", () => {
+  const newMessage = [
+    { id: "100", messagesAdded: [{ message: { id: "msg-thread-1", threadId: "thread-1", labelIds: ["INBOX", "UNREAD"] } }] },
+  ];
+
+  beforeEach(async () => {
+    const categories = await import("../db/threadCategories");
+    vi.mocked(categories.setThreadCategory).mockClear();
+    vi.mocked(categories.getAiCategory).mockReset().mockResolvedValue(null);
+    vi.mocked(categories.getThreadCategoryWithManual).mockReset().mockResolvedValue(null);
+  });
+
+  it("gives a new thread the category of the rules", async () => {
+    const { setThreadCategory, getAiCategory } = await import("../db/threadCategories");
+
+    await deltaSync(createMockClient(newMessage), "account-1", "99");
+
+    expect(setThreadCategory).toHaveBeenCalledWith("account-1", "thread-1", "Primary", false);
+    expect(getAiCategory).not.toHaveBeenCalled();
+  });
+
+  // A thread is stored again whenever anything about it changes (it was
+  // read, a label moved): the rules must not take back what the model gave.
+  it("keeps the category the model gave when the thread is stored again", async () => {
+    const { setThreadCategory, getAiCategory, getThreadCategoryWithManual } = await import("../db/threadCategories");
+    vi.mocked(getThreadCategoryWithManual).mockResolvedValue({ category: "Updates", isManual: false });
+    vi.mocked(getAiCategory).mockResolvedValue("Updates");
+
+    await deltaSync(createMockClient(newMessage), "account-1", "99");
+
+    expect(getAiCategory).toHaveBeenCalledWith("account-1", "thread-1");
+    expect(setThreadCategory).toHaveBeenCalledWith("account-1", "thread-1", "Updates", false);
+    expect(setThreadCategory).not.toHaveBeenCalledWith("account-1", "thread-1", "Primary", false);
+  });
+
+  it("puts back the model's category on a thread the rules had already overwritten", async () => {
+    const { setThreadCategory, getAiCategory, getThreadCategoryWithManual } = await import("../db/threadCategories");
+    vi.mocked(getThreadCategoryWithManual).mockResolvedValue({ category: "Primary", isManual: false });
+    vi.mocked(getAiCategory).mockResolvedValue("Newsletters");
+
+    await deltaSync(createMockClient(newMessage), "account-1", "99");
+
+    expect(setThreadCategory).toHaveBeenCalledWith("account-1", "thread-1", "Newsletters", false);
+  });
+
+  it("uses the rules for a stored thread the model gave no category to, and leaves a manual one alone", async () => {
+    const { setThreadCategory, getThreadCategoryWithManual } = await import("../db/threadCategories");
+    vi.mocked(getThreadCategoryWithManual).mockResolvedValue({ category: "Updates", isManual: false });
+
+    await deltaSync(createMockClient(newMessage), "account-1", "99");
+    expect(setThreadCategory).toHaveBeenCalledWith("account-1", "thread-1", "Primary", false);
+
+    vi.mocked(setThreadCategory).mockClear();
+    vi.mocked(getThreadCategoryWithManual).mockResolvedValue({ category: "Social", isManual: true });
+    await deltaSync(createMockClient(newMessage), "account-1", "99");
+    expect(setThreadCategory).not.toHaveBeenCalled();
+  });
+});
 
 describe("deltaSync notifications", () => {
   beforeEach(() => {

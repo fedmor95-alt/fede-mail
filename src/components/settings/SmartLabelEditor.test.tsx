@@ -25,10 +25,13 @@ vi.mock("@/services/db/smartLabelRules", () => ({
   deleteSmartLabelRule: (...args: unknown[]) => mockDeleteRule(...args),
 }));
 
-const mockBackfill = vi.fn(() => Promise.resolve(5));
+const mockBackfill = vi.fn(
+  (): Promise<import("@/services/smartLabels/backfillService").BackfillResult> =>
+    Promise.resolve({ labeled: 5, checked: 40, stopped: null }),
+);
 
 vi.mock("@/services/smartLabels/backfillService", () => ({
-  backfillSmartLabels: (...args: unknown[]) => mockBackfill(...args),
+  backfillSmartLabels: (...args: unknown[]) => mockBackfill(...(args as [])),
 }));
 
 describe("SmartLabelEditor", () => {
@@ -55,7 +58,7 @@ describe("SmartLabelEditor", () => {
     fireEvent.click(screen.getByText("+ Aggiungi etichetta smart"));
 
     expect(screen.getByText("Etichetta")).toBeInTheDocument();
-    expect(screen.getByText("Descrizione per l'IA")).toBeInTheDocument();
+    expect(screen.getByText("Descrizione per l'AI")).toBeInTheDocument();
     expect(screen.getByText("Salva")).toBeInTheDocument();
     expect(screen.getByText("Annulla")).toBeInTheDocument();
   });
@@ -65,10 +68,10 @@ describe("SmartLabelEditor", () => {
     await waitFor(() => screen.getByText("+ Aggiungi etichetta smart"));
 
     fireEvent.click(screen.getByText("+ Aggiungi etichetta smart"));
-    expect(screen.getByText("Descrizione per l'IA")).toBeInTheDocument();
+    expect(screen.getByText("Descrizione per l'AI")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Annulla"));
-    expect(screen.queryByText("Descrizione per l'IA")).not.toBeInTheDocument();
+    expect(screen.queryByText("Descrizione per l'AI")).not.toBeInTheDocument();
   });
 
   it("renders existing rules", async () => {
@@ -185,6 +188,19 @@ describe("SmartLabelEditor", () => {
       expect(mockBackfill).toHaveBeenCalledWith("acc1");
       expect(screen.getByText("5 etichette applicate alle email esistenti.")).toBeInTheDocument();
     });
+
+    // Stopped half way: "done" alone would be read as all the mail having been looked at.
+    mockBackfill.mockResolvedValueOnce({
+      labeled: 1,
+      checked: 120,
+      stopped: { reason: "I lavori automatici hanno raggiunto il limite di oggi. Riprendono domani.", after: 50 },
+    });
+    fireEvent.click(screen.getByText("Applica alle email esistenti"));
+    expect(
+      await screen.findByText(
+        "1 etichetta applicata alle email esistenti. L'AI ha letto 50 conversazioni su 120, poi si è fermata: I lavori automatici hanno raggiunto il limite di oggi. Riprendono domani.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("only shows user labels in dropdown (filters out system labels)", async () => {

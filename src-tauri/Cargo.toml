@@ -30,11 +30,13 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-deep-link = "2"
-tauri-plugin-http = "2"
+# unsafe-headers: lets requests to local AI servers go out without the app's
+# Origin header, which Ollama rejects (see openaiCompatibleProvider.ts).
+tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tauri-plugin-os = "2"
-tokio = { version = "1", features = ["net", "io-util", "sync", "macros", "rt", "time"] }
+tokio = { version = "1", features = ["net", "io-util", "sync", "macros", "rt", "time", "process"] }
 futures = "0.3"
 async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }
 tokio-native-tls = "0.3"

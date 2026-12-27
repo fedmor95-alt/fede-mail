@@ -14,6 +14,8 @@ import { Archive, Trash2, MailOpen, Mail, Star, Clock, Ban, Pin, MailMinus, Bell
 import type { DbMessage } from "@/services/db/messages";
 import { insertFollowUpReminder, getFollowUpForThread, cancelFollowUpForThread } from "@/services/db/followUpReminders";
 import { Button } from "@/components/ui/Button";
+import { ASSISTANT_SHORTCUT, formatShortcut } from "@/constants/shortcuts";
+import { useShortcutStore } from "@/stores/shortcutStore";
 
 interface ActionBarProps {
   thread: Thread;
@@ -22,6 +24,7 @@ interface ActionBarProps {
   defaultReplyMode?: "reply" | "replyAll";
   contactSidebarVisible?: boolean;
   taskSidebarVisible?: boolean;
+  assistantPanelVisible?: boolean;
   onReply?: () => void;
   onReplyAll?: () => void;
   onForward?: () => void;
@@ -30,14 +33,18 @@ interface ActionBarProps {
   onPopOut?: () => void;
   onToggleContactSidebar?: () => void;
   onToggleTaskSidebar?: () => void;
+  /** Given only when the assistant can be used: the button is not shown otherwise. */
+  onToggleAssistantPanel?: () => void;
 }
 
 function Separator() {
   return <div className="w-px h-5 bg-border-secondary mx-1 shrink-0" />;
 }
 
-export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar }: ActionBarProps) {
+export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply", contactSidebarVisible, taskSidebarVisible, assistantPanelVisible, onReply, onReplyAll, onForward, onPrint, onExport, onPopOut, onToggleContactSidebar, onToggleTaskSidebar, onToggleAssistantPanel }: ActionBarProps) {
   const updateThread = useThreadStore((s) => s.updateThread);
+  // The binding the user has now, not only the one the app starts with.
+  const assistantShortcut = useShortcutStore((s) => s.keyMap["app.toggleAssistant"]) ?? ASSISTANT_SHORTCUT;
   const removeThread = useThreadStore((s) => s.removeThread);
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const activeLabel = useActiveLabel();
@@ -203,7 +210,8 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
 
   return (
     <>
-      <div className="flex items-center gap-1 px-3 py-3 border-b border-border-secondary bg-bg-secondary">
+      {/* It wraps: beside an open side panel the pane is too narrow for one row, and no button may end up under the panel. */}
+      <div className="flex items-center flex-wrap gap-x-1 gap-y-1.5 px-3 py-3 border-b border-border-secondary bg-bg-secondary">
         {/* Reply / Forward group */}
         {hasLastMessage && (
           <>
@@ -324,6 +332,17 @@ export function ActionBar({ thread, messages, noReply, defaultReplyMode = "reply
         <Button variant="secondary" iconOnly icon={<Printer size={15} />} onClick={onPrint} title="Stampa" />
         <Button variant="secondary" iconOnly icon={<Download size={15} />} onClick={onExport} title="Esporta come .eml" />
         <Button variant="secondary" iconOnly icon={<ExternalLink size={15} />} onClick={onPopOut} title="Apri in una nuova finestra" />
+        {onToggleAssistantPanel && (
+          <Button
+            variant="secondary"
+            iconOnly
+            icon={<span aria-hidden="true" className={`block w-[15px] text-[15px] leading-[15px] text-center ${assistantPanelVisible ? "text-accent" : ""}`}>✦</span>}
+            onClick={onToggleAssistantPanel}
+            title={`${assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"} (${formatShortcut(assistantShortcut)})`}
+            aria-label={assistantPanelVisible ? "Nascondi assistente" : "Mostra assistente"}
+            aria-pressed={!!assistantPanelVisible}
+          />
+        )}
         <Button
           variant="secondary"
           iconOnly

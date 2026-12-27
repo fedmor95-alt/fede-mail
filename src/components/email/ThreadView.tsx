@@ -13,11 +13,15 @@ import { getSetting } from "@/services/db/settings";
 import { getAllowlistedSenders } from "@/services/db/imageAllowlist";
 import { VolumeX } from "lucide-react";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
+import { buildForwardQuote, buildQuote } from "@/utils/quoteHtml";
+import { imagesWereShown, stripRemoteImages } from "@/utils/imageBlocker";
 import { isNoReplyAddress } from "@/utils/noReply";
 import { ThreadSummary } from "./ThreadSummary";
+import { ThreadSubjectText } from "./ThreadSubjectText";
 import { SmartReplySuggestions } from "./SmartReplySuggestions";
-import { ContactSidebar } from "./ContactSidebar";
-import { TaskSidebar } from "@/components/tasks/TaskSidebar";
+import { ThreadSidePanels, shownSidePanels } from "./ThreadSidePanels";
+import { replyWithDraft } from "@/components/assistant/replyHandoff";
+import { useAiFeature } from "@/hooks/useAiFeature";
 import { AiTaskExtractDialog } from "@/components/tasks/AiTaskExtractDialog";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { MessageSkeleton } from "@/components/ui/Skeleton";
@@ -28,6 +32,12 @@ const InlineReply = lazy(() => import("./InlineReply").then((m) => ({ default: m
 
 interface ThreadViewProps {
   thread: Thread;
+  /**
+   * Whether the assistant can be offered, when the caller already knows: this
+   * view is rebuilt for every conversation, and finding it out again each
+   * time would show the conversation first without the assistant.
+   */
+  assistantUsable?: boolean;
 }
 
 async function handlePopOut(thread: Thread) {
@@ -71,13 +81,16 @@ function prefetchNeighbours(threadId: string) {
   }
 }
 
-export function ThreadView({ thread }: ThreadViewProps) {
+export function ThreadView({ thread, assistantUsable: assistantKnownUsable }: ThreadViewProps) {
   const storeAccountId = useAccountStore((s) => s.activeAccountId);
   // Everything in the reader acts on the account that owns the thread.
   const activeAccountId = thread.accountId || storeAccountId;
   const contactSidebarVisible = useUIStore((s) => s.contactSidebarVisible);
-  const toggleContactSidebar = useUIStore((s) => s.toggleContactSidebar);
   const taskSidebarVisible = useUIStore((s) => s.taskSidebarVisible);
+  const assistantPanelVisible = useUIStore((s) => s.assistantPanelVisible);
+  const toggleSidePanel = useUIStore((s) => s.toggleSidePanel);
+  const assistantFoundUsable = useAiFeature("assistant_panel");
+  const assistantUsable = assistantKnownUsable ?? assistantFoundUsable;
   const [showTaskExtract, setShowTaskExtract] = useState(false);
   const [messages, setMessages] = useState<DbMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -173,6 +186,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);
@@ -196,6 +210,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);
@@ -208,9 +223,17 @@ export function ThreadView({ thread }: ThreadViewProps) {
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildForwardQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   }, [lastMessage, openComposer]);
+
+  // A draft written by the assistant: the reply opens with it, to be read
+  // and changed before anything is sent.
+  const handleUseAssistantDraft = useCallback((draft: string) => {
+    if (!lastMessage) return "Non c'è un messaggio a cui rispondere.";
+    return replyWithDraft(lastMessage, draft, buildQuote(lastMessage));
+  }, [lastMessage]);
 
   const handlePrint = useCallback(() => {
     if (messages.length === 0) return;
@@ -231,7 +254,11 @@ export function ThreadView({ thread }: ThreadViewProps) {
         ? `${escapeHtml(msg.from_name)} &lt;${escapeHtml(msg.from_address ?? "")}&gt;`
         : escapeHtml(msg.from_address ?? "Sconosciuto");
       const to = escapeHtml(msg.to_addresses ?? "");
-      const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
+      // On paper as on screen: images kept back there are not fetched for the print either.
+      const hideImages =
+        blockImages !== false && !allowlistedSenders.has(msg.from_address ?? "") && !imagesWereShown(msg.id);
+      const html = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
+      const body = hideImages ? stripRemoteImages(html) : html;
       return `
         <div style="margin-bottom:24px;padding-bottom:16px;border-bottom:1px solid #e5e5e5">
           <div style="margin-bottom:8px;color:#666;font-size:12px">
@@ -254,7 +281,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
     iframe.contentWindow?.focus();
     iframe.contentWindow?.print();
     setTimeout(() => document.body.removeChild(iframe), 1000);
-  }, [messages, thread.subject]);
+  }, [messages, thread.subject, blockImages, allowlistedSenders]);
 
   // Message-level keyboard navigation (ArrowUp / ArrowDown)
   const [focusedMsgIdx, setFocusedMsgIdx] = useState(-1);
@@ -410,6 +437,14 @@ export function ThreadView({ thread }: ThreadViewProps) {
   const primarySender = lastMessage?.from_address ?? null;
   const primarySenderName = lastMessage?.from_name ?? null;
 
+  // The panels of the right slot: one in front, the others behind its tabs.
+  const sidePanels = activeAccountId
+    ? shownSidePanels(
+        { assistant: assistantPanelVisible, contact: contactSidebarVisible, tasks: taskSidebarVisible },
+        { assistant: assistantUsable, contact: !!primarySender },
+      )
+    : [];
+
   return (
     <div className="flex h-full @container relative">
       <div className="flex flex-col flex-1 min-w-0">
@@ -421,20 +456,22 @@ export function ThreadView({ thread }: ThreadViewProps) {
           defaultReplyMode={defaultReplyMode}
           contactSidebarVisible={contactSidebarVisible}
           taskSidebarVisible={taskSidebarVisible}
+          assistantPanelVisible={assistantPanelVisible}
           onReply={handleReply}
           onReplyAll={handleReplyAll}
           onForward={handleForward}
           onPrint={handlePrint}
           onExport={handleExport}
           onPopOut={() => handlePopOut(thread)}
-          onToggleContactSidebar={toggleContactSidebar}
-          onToggleTaskSidebar={() => useUIStore.getState().toggleTaskSidebar()}
+          onToggleContactSidebar={() => toggleSidePanel("contact", sidePanels)}
+          onToggleTaskSidebar={() => toggleSidePanel("tasks", sidePanels)}
+          onToggleAssistantPanel={assistantUsable ? () => toggleSidePanel("assistant", sidePanels) : undefined}
         />
 
         {/* Thread subject */}
         <div className="px-6 py-3 border-b border-border-primary">
           <h1 className="text-lg font-semibold text-text-primary flex items-center gap-2">
-            {thread.subject ?? "(Nessun oggetto)"}
+            <ThreadSubjectText subject={thread.subject} messages={messages} />
             {thread.isMuted && (
               <span className="text-warning shrink-0" title="Silenziata">
                 <VolumeX size={16} />
@@ -450,7 +487,7 @@ export function ThreadView({ thread }: ThreadViewProps) {
         {activeAccountId && (
           <ThreadSummary
             threadId={thread.id}
-            accountId={activeAccountId}
+            accountId={thread.accountId}
             messages={messages}
           />
         )}
@@ -503,28 +540,16 @@ export function ThreadView({ thread }: ThreadViewProps) {
         </div>
       </div>
 
-      {/* Contact sidebar — overlay at narrow widths, inline at wide */}
-      {contactSidebarVisible && primarySender && activeAccountId && (
-        <>
-          {/* Backdrop for overlay mode (narrow widths) */}
-          <div
-            className="absolute inset-0 z-10 bg-black/20 @[640px]:hidden"
-            onClick={toggleContactSidebar}
-          />
-          <div className="absolute right-0 top-0 bottom-0 z-20 shadow-xl @[640px]:relative @[640px]:z-auto @[640px]:shadow-none">
-            <ContactSidebar
-              email={primarySender}
-              name={primarySenderName}
-              accountId={activeAccountId}
-              onClose={toggleContactSidebar}
-            />
-          </div>
-        </>
-      )}
-
-      {/* Task sidebar */}
-      {taskSidebarVisible && activeAccountId && (
-        <TaskSidebar accountId={activeAccountId} threadId={thread.id} />
+      {/* Right slot (assistant, contact, tasks) — overlay at narrow widths, inline at wide */}
+      {activeAccountId && (
+        <ThreadSidePanels
+          shown={sidePanels}
+          accountId={activeAccountId}
+          threadId={thread.id}
+          messages={messages}
+          contact={primarySender ? { email: primarySender, name: primarySenderName } : null}
+          onUseDraft={handleUseAssistantDraft}
+        />
       )}
 
       {/* Raw message source modal */}
@@ -548,19 +573,4 @@ export function ThreadView({ thread }: ThreadViewProps) {
       )}
     </div>
   );
-}
-
-function buildQuote(msg: DbMessage): string {
-  const date = new Date(msg.date).toLocaleString();
-  const from = msg.from_name
-    ? `${escapeHtml(msg.from_name)} &lt;${escapeHtml(msg.from_address ?? "")}&gt;`
-    : escapeHtml(msg.from_address ?? "Sconosciuto");
-  const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
-  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">Il ${date}, ${from} ha scritto:<br>${body}</div>`;
-}
-
-function buildForwardQuote(msg: DbMessage): string {
-  const date = new Date(msg.date).toLocaleString();
-  const body = msg.body_html ? sanitizeHtml(msg.body_html) : escapeHtml(msg.body_text ?? "");
-  return `<br><br>---------- Messaggio inoltrato ---------<br>Da: ${escapeHtml(msg.from_name ?? "")} &lt;${escapeHtml(msg.from_address ?? "")}&gt;<br>Data: ${date}<br>Oggetto: ${escapeHtml(msg.subject ?? "")}<br>A: ${escapeHtml(msg.to_addresses ?? "")}<br><br>${body}`;
 }

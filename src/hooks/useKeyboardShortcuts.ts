@@ -118,6 +118,7 @@ const INPUT_SAFE_ACTIONS = new Set([
   "app.commandPalette",
   "app.settings",
   "app.toggleSidebar",
+  "app.toggleAssistant",
   "app.fontBigger",
   "app.fontSmaller",
   "app.fontReset",
@@ -559,6 +560,9 @@ async function executeAction(actionId: string): Promise<void> {
       break;
     case "app.askInbox":
       window.dispatchEvent(new Event("velo-toggle-ask-inbox"));
+      break;
+    case "app.toggleAssistant":
+      window.dispatchEvent(new Event("velo-toggle-assistant"));
       break;
     case "app.help":
       window.dispatchEvent(new Event("velo-toggle-shortcuts-help"));

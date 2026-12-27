@@ -43,6 +43,28 @@ export async function getMessagesForThread(
   );
 }
 
+/** The given messages of one account (those that exist), in no particular order. */
+export async function getMessagesByIds(
+  accountId: string,
+  messageIds: string[],
+): Promise<DbMessage[]> {
+  if (messageIds.length === 0) return [];
+  const db = await getDb();
+  const found: DbMessage[] = [];
+  // SQLite variable limit is 999; process in chunks
+  for (let i = 0; i < messageIds.length; i += 500) {
+    const chunk = messageIds.slice(i, i + 500);
+    const placeholders = chunk.map((_, idx) => `$${idx + 2}`).join(", ");
+    found.push(
+      ...(await db.select<DbMessage[]>(
+        `SELECT * FROM messages WHERE account_id = $1 AND id IN (${placeholders})`,
+        [accountId, ...chunk],
+      )),
+    );
+  }
+  return found;
+}
+
 export async function upsertMessage(msg: {
   id: string;
   accountId: string;

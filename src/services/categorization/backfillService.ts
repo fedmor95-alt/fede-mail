@@ -1,13 +1,14 @@
 import { getUncategorizedInboxThreadIds, setThreadCategory } from "@/services/db/threadCategories";
 import { getThreadLabelIds } from "@/services/db/threads";
-import { getMessagesForThread } from "@/services/db/messages";
 import { categorizeByRules } from "./ruleEngine";
 
 /**
  * Backfill uncategorized inbox threads with rule-based categorization.
  *
  * 1. Query inbox threads that have no entry in thread_categories
- * 2. For each, get labels and last message to run rule engine
+ * 2. For each, get labels and run the rule engine on the latest message's
+ *    sender and unsubscribe header (the query already has them: no message
+ *    is loaded, so a large inbox costs no body reads)
  * 3. Insert the resulting category
  * 4. Return count of categorized threads
  */
@@ -22,16 +23,12 @@ export async function backfillUncategorizedThreads(
     batch = await getUncategorizedInboxThreadIds(accountId, batchSize);
 
     await Promise.all(batch.map(async (thread) => {
-      const [labelIds, messages] = await Promise.all([
-        getThreadLabelIds(accountId, thread.id),
-        getMessagesForThread(accountId, thread.id),
-      ]);
-      const lastMessage = messages[messages.length - 1];
+      const labelIds = await getThreadLabelIds(accountId, thread.id);
 
       const category = categorizeByRules({
         labelIds,
-        fromAddress: lastMessage?.from_address ?? thread.fromAddress ?? null,
-        listUnsubscribe: lastMessage?.list_unsubscribe ?? null,
+        fromAddress: thread.fromAddress ?? null,
+        listUnsubscribe: thread.listUnsubscribe ?? null,
       });
 
       await setThreadCategory(accountId, thread.id, category, false);

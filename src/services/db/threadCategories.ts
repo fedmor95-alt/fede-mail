@@ -1,4 +1,5 @@
 import { getDb } from "./connection";
+import { RECEIVED_FINGERPRINT_SQL } from "./triage";
 
 export type ThreadCategory = "Primary" | "Updates" | "Promotions" | "Social" | "Newsletters";
 
@@ -9,6 +10,13 @@ export const ALL_CATEGORIES: ThreadCategory[] = [
   "Social",
   "Newsletters",
 ];
+
+/**
+ * The kind of the `ai_results` row that says the model was asked for a
+ * thread's category: its content is the category the model gave ("" when it
+ * gave none), its fingerprint the state of the thread when it was asked.
+ */
+export const AI_CATEGORY_KIND = "auto_category";
 
 interface DbThreadCategory {
   account_id: string;
@@ -42,13 +50,45 @@ export async function getThreadCategoryWithManual(
   return { category: rows[0].category, isManual: rows[0].is_manual === 1 };
 }
 
+/**
+ * The category the model gave a thread, when it was asked and gave one.
+ * Sync uses it so that storing the thread again (a label changed, the mail
+ * was read) does not put the rule's category back over the model's.
+ */
+export async function getAiCategory(accountId: string, threadId: string): Promise<ThreadCategory | null> {
+  const db = await getDb();
+  const rows = await db.select<{ content: string }[]>(
+    `SELECT content FROM ai_results
+     WHERE account_id = $1 AND thread_id = $2 AND kind = '${AI_CATEGORY_KIND}' AND key = ''`,
+    [accountId, threadId],
+  );
+  const category = rows[0]?.content;
+  return ALL_CATEGORIES.includes(category as ThreadCategory) ? (category as ThreadCategory) : null;
+}
+
+export interface RecentCategorizedThread {
+  id: string;
+  subject: string;
+  snippet: string;
+  fromAddress: string;
+  messageCount: number;
+  lastMessageAt: number | null;
+  /**
+   * The messages the thread received (how many, when the newest arrived):
+   * it changes when new mail comes, not when the user saves a draft in it.
+   */
+  receivedFingerprint: string;
+}
+
 export async function getRecentRuleCategorizedThreadIds(
   accountId: string,
   limit = 20,
-): Promise<{ id: string; subject: string; snippet: string; fromAddress: string }[]> {
+): Promise<RecentCategorizedThread[]> {
   const db = await getDb();
   return db.select(
-    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress
+    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress,
+            t.message_count as messageCount, t.last_message_at as lastMessageAt,
+            ${RECEIVED_FINGERPRINT_SQL} as receivedFingerprint
      FROM threads t
      INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
      INNER JOIN thread_categories tc ON tc.account_id = t.account_id AND tc.thread_id = t.id
@@ -143,10 +183,10 @@ export async function getCategoryUnreadCounts(
 export async function getUncategorizedInboxThreadIds(
   accountId: string,
   limit = 20,
-): Promise<{ id: string; subject: string; snippet: string; fromAddress: string }[]> {
+): Promise<{ id: string; subject: string; snippet: string; fromAddress: string; listUnsubscribe: string | null }[]> {
   const db = await getDb();
   return db.select(
-    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress
+    `SELECT t.id, t.subject, t.snippet, m.from_address as fromAddress, m.list_unsubscribe as listUnsubscribe
      FROM threads t
      INNER JOIN thread_labels tl ON tl.account_id = t.account_id AND tl.thread_id = t.id
      LEFT JOIN messages m ON m.account_id = t.account_id AND m.thread_id = t.id

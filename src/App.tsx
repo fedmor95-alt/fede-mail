@@ -22,6 +22,7 @@ function LazyComposer() {
   );
 }
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { AiFallbackNotice } from "./components/ui/AiFallbackNotice";
 import { CommandPalette } from "./components/search/CommandPalette";
 import { ShortcutsHelp } from "./components/search/ShortcutsHelp";
 import { AskInbox } from "./components/search/AskInbox";
@@ -30,6 +31,8 @@ import { startPush, stopPush } from "./services/push/pushManager";
 import { useAccountStore } from "./stores/accountStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { runMigrations } from "./services/db/migrations";
+import { migrateLegacyAiSettings } from "./services/ai/legacyMigration";
+import { ASSISTANT_TOGGLE_EVENT, toggleAssistantIfUsable } from "./components/assistant/toggleAssistant";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
 import {
@@ -73,6 +76,7 @@ import {
   startPreCacheManager,
   stopPreCacheManager,
 } from "./services/attachments/preCacheManager";
+import { startTriageScheduler, stopTriageScheduler } from "./services/ai/triageScheduler";
 import {
   startUpdateChecker,
   stopUpdateChecker,
@@ -175,6 +179,9 @@ export default function App() {
     const togglePalette = () => setShowCommandPalette((p) => !p);
     const toggleHelp = () => setShowShortcutsHelp((p) => !p);
     const toggleAskInbox = () => setShowAskInbox((p) => !p);
+    const toggleAssistant = () => {
+      void toggleAssistantIfUsable();
+    };
     const handleMoveToFolder = (e: Event) => {
       const detail = (e as CustomEvent<{ threadIds: string[] }>).detail;
       setMoveToFolderState({ open: true, threadIds: detail.threadIds });
@@ -182,11 +189,13 @@ export default function App() {
     window.addEventListener("velo-toggle-command-palette", togglePalette);
     window.addEventListener("velo-toggle-shortcuts-help", toggleHelp);
     window.addEventListener("velo-toggle-ask-inbox", toggleAskInbox);
+    window.addEventListener(ASSISTANT_TOGGLE_EVENT, toggleAssistant);
     window.addEventListener("velo-move-to-folder", handleMoveToFolder);
     return () => {
       window.removeEventListener("velo-toggle-command-palette", togglePalette);
       window.removeEventListener("velo-toggle-shortcuts-help", toggleHelp);
       window.removeEventListener("velo-toggle-ask-inbox", toggleAskInbox);
+      window.removeEventListener(ASSISTANT_TOGGLE_EVENT, toggleAssistant);
       window.removeEventListener("velo-move-to-folder", handleMoveToFolder);
     };
   }, []);
@@ -238,6 +247,7 @@ export default function App() {
     async function init() {
       try {
         await runMigrations();
+        await migrateLegacyAiSettings();
         import("./services/uiZoom").then((m) => m.initUiZoom()).catch(() => {});
 
         const ui = useUIStore.getState();
@@ -347,6 +357,15 @@ export default function App() {
           ui.setTaskSidebarVisible(true);
         }
 
+        // Restore assistant panel visibility
+        const savedAssistantPanel = await getSetting("assistant_panel_visible");
+        if (savedAssistantPanel === "true") {
+          ui.setAssistantPanelVisible(true);
+        }
+
+        // Restore which side panel was in front
+        ui.restoreSidePanelFront(await getSetting("side_panel_front"));
+
         // Restore sidebar nav config
         const savedNavConfig = await getSetting("sidebar_nav_config");
         if (savedNavConfig) {
@@ -402,6 +421,7 @@ export default function App() {
         startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
+        startTriageScheduler();
 
         // Initialize notifications
         await initNotifications();
@@ -443,6 +463,7 @@ export default function App() {
       stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
+      stopTriageScheduler();
       stopUpdateChecker();
       unregisterComposeShortcut();
       deepLinkCleanupRef.current?.();
@@ -620,6 +641,7 @@ export default function App() {
         <LazyComposer />
       </ErrorBoundary>
       <UndoSendToast />
+      <AiFallbackNotice />
       <UpdateToast />
       <UndoToast />
       <ErrorBoundary name="CommandPalette">

@@ -38,7 +38,11 @@ import {
   Zap,
   Code,
   RefreshCw,
+  Languages,
 } from "lucide-react";
+import { buildForwardQuote, buildQuote } from "@/utils/quoteHtml";
+import { useTranslationUsable } from "@/hooks/translationShared";
+import { TRANSLATE_MESSAGE_EVENT } from "@/hooks/useMessageTranslation";
 import { triggerSync } from "@/services/gmail/syncManager";
 import { useUIStore } from "@/stores/uiStore";
 import { setThreadCategory, ALL_CATEGORIES } from "@/services/db/threadCategories";
@@ -51,25 +55,14 @@ const CATEGORY_NAMES: Record<string, string> = {
   Newsletters: "Newsletter",
 };
 
-function buildQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; body_html: string | null; body_text: string | null }): string {
-  const date = new Date(msg.date).toLocaleString();
-  const from = msg.from_name
-    ? `${msg.from_name} &lt;${msg.from_address}&gt;`
-    : (msg.from_address ?? "Sconosciuto");
-  return `<br><br><div style="border-left:2px solid #ccc;padding-left:12px;margin-left:0;color:#666">Il ${date}, ${from} ha scritto:<br>${msg.body_html ?? msg.body_text ?? ""}</div>`;
-}
-
-function buildForwardQuote(msg: { from_name: string | null; from_address: string | null; date: string | number; subject: string | null; to_addresses: string | null; body_html: string | null; body_text: string | null }): string {
-  const date = new Date(msg.date).toLocaleString();
-  return `<br><br>---------- Messaggio inoltrato ---------<br>Da: ${msg.from_name ?? ""} &lt;${msg.from_address ?? ""}&gt;<br>Data: ${date}<br>Oggetto: ${msg.subject ?? ""}<br>A: ${msg.to_addresses ?? ""}<br><br>${msg.body_html ?? msg.body_text ?? ""}`;
-}
-
 export function ContextMenuPortal() {
   const menuType = useContextMenuStore((s) => s.menuType);
   const position = useContextMenuStore((s) => s.position);
   const data = useContextMenuStore((s) => s.data);
   const closeMenu = useContextMenuStore((s) => s.closeMenu);
   const [snoozeTarget, setSnoozeTarget] = useState<{ threadIds: string[]; accountId: string } | null>(null);
+  // Known before any menu opens, so the entry does not appear late.
+  const canTranslate = useTranslationUsable();
 
   // Snooze asked for outside a menu (swipe on a list row)
   useEffect(() => {
@@ -113,7 +106,7 @@ export function ContextMenuPortal() {
         />
       )}
       {menuType === "message" && (
-        <MessageMenu position={position} data={data} onClose={closeMenu} />
+        <MessageMenu position={position} data={data} onClose={closeMenu} canTranslate={canTranslate} />
       )}
       {snoozeTarget && (
         <SnoozeDialog
@@ -267,6 +260,7 @@ function ThreadMenu({
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   };
@@ -292,6 +286,7 @@ function ThreadMenu({
       subject: `Re: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   };
@@ -306,6 +301,7 @@ function ThreadMenu({
       subject: `Fwd: ${lastMessage.subject ?? ""}`,
       bodyHtml: buildForwardQuote(lastMessage),
       threadId: lastMessage.thread_id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
   };
@@ -615,10 +611,12 @@ function MessageMenu({
   position,
   data,
   onClose,
+  canTranslate,
 }: {
   position: { x: number; y: number };
   data: Record<string, unknown>;
   onClose: () => void;
+  canTranslate: boolean;
 }) {
   const openComposer = useComposerStore((s) => s.openComposer);
 
@@ -645,6 +643,7 @@ function MessageMenu({
       subject: `Re: ${subject ?? ""}`,
       bodyHtml: buildQuote(msg),
       threadId,
+      threadAccountId: accountId ?? undefined,
       inReplyToMessageId: messageId,
     });
   };
@@ -667,6 +666,7 @@ function MessageMenu({
       subject: `Re: ${subject ?? ""}`,
       bodyHtml: buildQuote(msg),
       threadId,
+      threadAccountId: accountId ?? undefined,
       inReplyToMessageId: messageId,
     });
   };
@@ -678,6 +678,7 @@ function MessageMenu({
       subject: `Fwd: ${subject ?? ""}`,
       bodyHtml: buildForwardQuote(msg),
       threadId,
+      threadAccountId: accountId ?? undefined,
       inReplyToMessageId: messageId,
     });
   };
@@ -720,6 +721,20 @@ function MessageMenu({
       icon: Copy,
       action: handleCopy,
     },
+    ...(canTranslate
+      ? [
+          {
+            id: "translate",
+            label: "Traduci messaggio",
+            icon: Languages,
+            action: () => {
+              window.dispatchEvent(
+                new CustomEvent(TRANSLATE_MESSAGE_EVENT, { detail: { messageId, accountId } }),
+              );
+            },
+          },
+        ]
+      : []),
     ...(accountId
       ? [
           { id: "sep-2", label: "", separator: true },

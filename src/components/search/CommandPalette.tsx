@@ -1,7 +1,9 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { CSSTransition } from "react-transition-group";
 import { useUIStore } from "@/stores/uiStore";
-import { formatShortcut } from "@/constants/shortcuts";
+import { ASSISTANT_SHORTCUT, formatShortcut } from "@/constants/shortcuts";
+import { useAiFeature } from "@/hooks/useAiFeature";
+import { useShortcutStore } from "@/stores/shortcutStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useThreadStore } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
@@ -34,6 +36,10 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
   const activeLabel = useActiveLabel();
   const activeAccountId = useAccountStore((s) => s.activeAccountId);
   const [templates, setTemplates] = useState<DbTemplate[]>([]);
+  // The assistant sits in the reading pane: it is not offered where it cannot be shown.
+  const assistantEnabled = useAiFeature("assistant_panel");
+  const assistantUsable = useUIStore((s) => s.readingPanePosition !== "hidden") && assistantEnabled;
+  const assistantShortcut = useShortcutStore((s) => s.keyMap["app.toggleAssistant"]) ?? ASSISTANT_SHORTCUT;
 
   useEffect(() => {
     if (!isOpen || !activeAccountId) return;
@@ -76,7 +82,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       onClose();
       useUIStore.getState().setTaskSidebarVisible(true);
     } },
-    { id: "task-extract", label: "Crea attività dall'email (IA)", shortcut: "t", category: "Attività", action: () => {
+    { id: "task-extract", label: "Crea attività dall'email (AI)", shortcut: "t", category: "Attività", action: () => {
       onClose();
       const threadId = getSelectedThreadId();
       if (threadId) {
@@ -87,7 +93,10 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     { id: "task-toggle-panel", label: "Mostra/nascondi pannello attività", category: "Attività", action: () => { useUIStore.getState().toggleTaskSidebar(); onClose(); } },
 
     // AI
-    { id: "ask-ai", label: "Chiedi all'IA sulla tua posta", category: "IA", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-ask-inbox")); } },
+    { id: "ask-ai", label: "Chiedi all'AI sulla tua posta", category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-ask-inbox")); } },
+    ...(assistantUsable
+      ? [{ id: "assistant", label: "Assistente", shortcut: assistantShortcut, category: "AI", action: () => { onClose(); window.dispatchEvent(new Event("velo-toggle-assistant")); } }]
+      : []),
 
     // Settings
     { id: "toggle-sidebar", label: "Mostra/nascondi barra laterale", shortcut: "Ctrl+Shift+E", category: "Impostazioni", action: () => { toggleSidebar(); onClose(); } },
@@ -110,7 +119,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
         onClose();
       },
     })),
-  ], [onClose, openComposer, activeLabel, toggleSidebar, setTheme, templates]);
+  ], [onClose, openComposer, activeLabel, toggleSidebar, setTheme, templates, assistantUsable, assistantShortcut]);
 
   const filtered = query
     ? commands.filter(

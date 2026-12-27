@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useAccountStore } from "./accountStore";
 
 export type ComposerMode = "new" | "reply" | "replyAll" | "forward";
 export type ComposerViewMode = "modal" | "fullpage";
@@ -21,6 +22,11 @@ export interface ComposerState {
   subject: string;
   bodyHtml: string;
   threadId: string | null;
+  /**
+   * The mail account the thread being answered lives in. It is fixed when
+   * the composer opens and does not follow the account picked in "Da".
+   */
+  threadAccountId: string | null;
   inReplyToMessageId: string | null;
   showCcBcc: boolean;
   draftId: string | null;
@@ -33,6 +39,12 @@ export interface ComposerState {
   viewMode: ComposerViewMode;
   signatureHtml: string;
   signatureId: string | null;
+  /**
+   * How many times the composer has been opened. The editor outlives the
+   * composer window, so it takes the new body whenever this changes: also
+   * when `openComposer` is called while the composer is already open.
+   */
+  openCount: number;
 
   openComposer: (opts?: {
     mode?: ComposerMode;
@@ -42,6 +54,8 @@ export interface ComposerState {
     subject?: string;
     bodyHtml?: string;
     threadId?: string | null;
+    /** Defaults to the active account, which is the one whose thread is open. */
+    threadAccountId?: string | null;
     inReplyToMessageId?: string | null;
     draftId?: string | null;
   }) => void;
@@ -75,6 +89,7 @@ export const useComposerStore = create<ComposerState>((set) => ({
   subject: "",
   bodyHtml: "",
   threadId: null,
+  threadAccountId: null,
   inReplyToMessageId: null,
   showCcBcc: false,
   draftId: null,
@@ -87,27 +102,38 @@ export const useComposerStore = create<ComposerState>((set) => ({
   isSaving: false,
   signatureHtml: "",
   signatureId: null,
+  openCount: 0,
 
   openComposer: (opts) =>
-    set({
-      isOpen: true,
-      mode: opts?.mode ?? "new",
-      to: opts?.to ?? [],
-      cc: opts?.cc ?? [],
-      bcc: opts?.bcc ?? [],
-      subject: opts?.subject ?? "",
-      bodyHtml: opts?.bodyHtml ?? "",
-      threadId: opts?.threadId ?? null,
-      inReplyToMessageId: opts?.inReplyToMessageId ?? null,
-      showCcBcc: (opts?.cc?.length ?? 0) > 0 || (opts?.bcc?.length ?? 0) > 0,
-      draftId: opts?.draftId ?? null,
-      viewMode: "modal",
-      fromEmail: null,
-      attachments: [],
-      lastSavedAt: null,
-      isSaving: false,
-      signatureHtml: "",
-      signatureId: null,
+    set((state) => {
+      // A blank message asked for while one is being written ("Scrivi"
+      // pressed again, the global shortcut): the message on screen stays.
+      // A call that says what to open replaces it.
+      if (!opts && state.isOpen) return state;
+      return {
+        isOpen: true,
+        openCount: state.openCount + 1,
+        mode: opts?.mode ?? "new",
+        to: opts?.to ?? [],
+        cc: opts?.cc ?? [],
+        bcc: opts?.bcc ?? [],
+        subject: opts?.subject ?? "",
+        bodyHtml: opts?.bodyHtml ?? "",
+        threadId: opts?.threadId ?? null,
+        threadAccountId: opts?.threadId
+          ? (opts.threadAccountId ?? useAccountStore.getState().activeAccountId)
+          : null,
+        inReplyToMessageId: opts?.inReplyToMessageId ?? null,
+        showCcBcc: (opts?.cc?.length ?? 0) > 0 || (opts?.bcc?.length ?? 0) > 0,
+        draftId: opts?.draftId ?? null,
+        viewMode: "modal",
+        fromEmail: null,
+        attachments: [],
+        lastSavedAt: null,
+        isSaving: false,
+        signatureHtml: "",
+        signatureId: null,
+      };
     }),
   closeComposer: () =>
     set({
@@ -119,6 +145,7 @@ export const useComposerStore = create<ComposerState>((set) => ({
       subject: "",
       bodyHtml: "",
       threadId: null,
+      threadAccountId: null,
       inReplyToMessageId: null,
       showCcBcc: false,
       draftId: null,

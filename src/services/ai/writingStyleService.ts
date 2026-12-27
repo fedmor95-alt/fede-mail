@@ -1,57 +1,76 @@
-import { getActiveProvider } from "./providerManager";
-import { AiError } from "./errors";
-import { getAiCache, setAiCache, deleteAiCache } from "@/services/db/aiCache";
+import { getAiResult, saveAiResult, threadFingerprint } from "@/services/db/aiResults";
 import {
   getWritingStyleProfile,
   upsertWritingStyleProfile,
-  deleteWritingStyleProfile,
 } from "@/services/db/writingStyleProfiles";
 import { getRecentSentMessages, type DbMessage } from "@/services/db/messages";
 import { getAccount } from "@/services/db/accounts";
-import { getSetting } from "@/services/db/settings";
+import { asEmailHtml, type AiCallOptions } from "./aiService";
+import { buildThreadContext, fitLines, fitText, messageOwnText, roomFor, wrapEmailContent } from "./context";
+import { AiError } from "./errors";
+import { isAiFeatureEnabled, isAiFeatureUsable } from "./features";
+import { requireAiFeature } from "./requireFeature";
+import { runAi, type AiTask } from "./router";
+import { withoutOpenDraft } from "./threadMessages";
 import { WRITING_STYLE_ANALYSIS_PROMPT, AUTO_DRAFT_REPLY_PROMPT } from "./prompts";
 
-async function callAi(systemPrompt: string, userContent: string): Promise<string> {
-  try {
-    const provider = await getActiveProvider();
-    return await provider.complete({ systemPrompt, userContent });
-  } catch (err) {
-    if (err instanceof AiError) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("401") || message.includes("authentication")) {
-      throw new AiError("AUTH_ERROR", "Invalid API key");
-    }
-    if (message.includes("429") || message.includes("rate")) {
-      throw new AiError("RATE_LIMITED", "Rate limited — please try again shortly");
-    }
-    throw new AiError("NETWORK_ERROR", message);
-  }
-}
+const SAMPLE_CHARS = 1000;
 
 /**
- * Analyze writing style from sent email samples.
+ * Analyze writing style from sent email samples. An automatic job: it runs
+ * on the background line. `userWaiting` says that a draft is waiting for it.
  */
-export async function analyzeWritingStyle(samples: DbMessage[]): Promise<string> {
-  const formatted = samples
-    .map((msg) => {
-      const body = (msg.body_text ?? msg.snippet ?? "").trim().slice(0, 1000);
-      return `--- Sample ---\n${body}`;
-    })
-    .join("\n\n");
+export async function analyzeWritingStyle(
+  samples: DbMessage[],
+  options: Pick<AiTask, "userWaiting"> = {},
+): Promise<string> {
+  const texts = samples
+    .map((msg) => fitText(messageOwnText(msg), SAMPLE_CHARS))
+    .filter((text) => text.length > 0)
+    .map((text) => `--- Sample ---\n${text}`);
 
-  return callAi(WRITING_STYLE_ANALYSIS_PROMPT, formatted.slice(0, 8000));
+  const { text } = await runAi(
+    { feature: "writing_style", tier: "background", ...options },
+    {
+      system: WRITING_STYLE_ANALYSIS_PROMPT,
+      messages: (budget) => {
+        // Whole samples only: half a sample says little about how someone writes.
+        const kept = fitLines(texts, roomFor(budget, WRITING_STYLE_ANALYSIS_PROMPT) - 40);
+        return [{ role: "user", content: wrapEmailContent(kept.join("\n")) }];
+      },
+      maxTokens: 500,
+    },
+  );
+  return text.trim();
+}
+
+/** The saved style, while its switch is on. Asks no model. */
+async function getSavedStyleProfile(accountId: string): Promise<string | null> {
+  const existing = await getWritingStyleProfile(accountId);
+  return existing && (await isAiFeatureEnabled("writing_style")) ? existing.profile_text : null;
 }
 
 /**
  * Get existing style profile or create one by analyzing recent sent emails.
  */
-export async function getOrCreateStyleProfile(accountId: string): Promise<string | null> {
-  const styleEnabled = await getSetting("ai_writing_style_enabled");
-  if (styleEnabled === "false") return null;
-
+export async function getOrCreateStyleProfile(
+  accountId: string,
+  options: Pick<AiTask, "userWaiting"> = {},
+): Promise<string | null> {
   // Check for cached profile
   const existing = await getWritingStyleProfile(accountId);
-  if (existing) return existing.profile_text;
+  if (existing) return (await isAiFeatureEnabled("writing_style")) ? existing.profile_text : null;
+  return createStyleProfile(accountId, options);
+}
+
+/** Reads the latest sent mail and saves the style in place of the one before; null (and nothing saved) when it cannot. */
+async function createStyleProfile(
+  accountId: string,
+  options: Pick<AiTask, "userWaiting"> = {},
+): Promise<string | null> {
+
+  // The switch is on and an account is enabled for automatic jobs.
+  if (!(await isAiFeatureUsable("writing_style"))) return null;
 
   // Get account email for matching sent messages
   const account = await getAccount(accountId);
@@ -62,101 +81,124 @@ export async function getOrCreateStyleProfile(accountId: string): Promise<string
   if (sentMessages.length < 3) return null; // Not enough samples
 
   // Analyze and cache
-  const profileText = await analyzeWritingStyle(sentMessages);
+  const profileText = await analyzeWritingStyle(sentMessages, options);
   await upsertWritingStyleProfile(accountId, profileText, sentMessages.length);
   return profileText;
 }
 
 /**
- * Force re-analysis of writing style from latest sent emails.
+ * Force re-analysis of writing style from latest sent emails. The style known
+ * so far stays until the new one is ready. Null when there is too little sent
+ * mail to learn from.
  */
 export async function refreshWritingStyle(accountId: string): Promise<string | null> {
-  await deleteWritingStyleProfile(accountId);
-  return getOrCreateStyleProfile(accountId);
-}
-
-function formatThreadForDraft(messages: DbMessage[]): string {
-  return messages
-    .map((msg) => {
-      const from = msg.from_name
-        ? `${msg.from_name} <${msg.from_address}>`
-        : (msg.from_address ?? "Unknown");
-      const date = new Date(msg.date).toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      });
-      const body = (msg.body_text ?? msg.snippet ?? "").trim();
-      return `From: ${from}\nDate: ${date}\n\n${body}`;
-    })
-    .join("\n---\n");
+  return createStyleProfile(accountId);
 }
 
 export type AutoDraftMode = "reply" | "replyAll";
 
+const AUTO_DRAFT_KIND = "auto_draft";
+
 /**
- * Generate an auto-draft reply for a thread.
- * Returns cached version if available.
+ * Generate an auto-draft reply for a thread. The saved draft is reused until
+ * a new message arrives in the thread. An automatic job: it runs on the
+ * background line, but ahead of the ones nobody is waiting for.
  */
 export async function generateAutoDraft(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
   mode: AutoDraftMode,
+  options: Pick<AiCallOptions, "signal"> = {},
 ): Promise<string> {
-  const cacheType = `auto_draft_${mode}`;
+  const thread = await withoutOpenDraft(accountId, threadId, messages);
+  const fingerprint = threadFingerprint(thread);
+  const cached = await getAiResult(accountId, threadId, AUTO_DRAFT_KIND, mode, fingerprint);
+  // Cleaned again: a draft saved by an earlier version may still hold links.
+  if (cached) return asEmailHtml(cached.content);
+  await requireAiFeature("auto_draft");
 
-  // Check cache
-  const cached = await getAiCache(accountId, threadId, cacheType);
-  if (cached) return cached;
+  // The draft is still worth having when the style cannot be worked out.
+  const styleProfile = await getOrCreateStyleProfile(accountId, { userWaiting: true }).catch(() => null);
+  if (options.signal?.aborted) throw new AiError("ABORTED");
+  return writeAutoDraft({ feature: "auto_draft", tier: "background", userWaiting: true }, styleProfile, {
+    threadId,
+    accountId,
+    thread,
+    fingerprint,
+    mode,
+    signal: options.signal,
+  });
+}
 
-  // Get writing style profile (lazy creation)
-  const styleProfile = await getOrCreateStyleProfile(accountId);
+interface AutoDraftJob {
+  threadId: string;
+  accountId: string;
+  thread: DbMessage[];
+  fingerprint: string;
+  mode: AutoDraftMode;
+  signal?: AbortSignal;
+}
 
-  // Build the prompt
-  const subject = messages[0]?.subject ?? "No subject";
-  const threadContent = formatThreadForDraft(messages);
-  const styleSection = styleProfile
-    ? `\n\nUser's writing style:\n${styleProfile}`
-    : "";
+/** Asks for the draft and saves it in place of the one before. */
+async function writeAutoDraft(task: AiTask, styleProfile: string | null, job: AutoDraftJob): Promise<string> {
+  const { threadId, accountId, thread, fingerprint, mode, signal } = job;
+  const styleSection = styleProfile ? `\n\nUser's writing style:\n${styleProfile}` : "";
 
-  const userContent = `<email_content>Subject: ${subject}\n\n${threadContent}</email_content>${styleSection}`.slice(
-    0,
-    6000,
+  const { text, servedBy } = await runAi(
+    task,
+    {
+      system: AUTO_DRAFT_REPLY_PROMPT,
+      messages: (budget) => [
+        {
+          role: "user",
+          content:
+            buildThreadContext(thread, {
+              maxChars: roomFor(budget, AUTO_DRAFT_REPLY_PROMPT, styleSection),
+              newestFirstPriority: true,
+            }) + styleSection,
+        },
+      ],
+      maxTokens: 1500,
+      signal,
+    },
   );
 
-  const draft = await callAi(AUTO_DRAFT_REPLY_PROMPT, userContent);
-
-  // Cache the result
-  await setAiCache(accountId, threadId, cacheType, draft);
+  const draft = asEmailHtml(text);
+  await saveAiResult(accountId, threadId, AUTO_DRAFT_KIND, draft, { key: mode, fingerprint, model: servedBy.model });
   return draft;
 }
 
 /**
- * Regenerate auto-draft (clear cache and generate fresh).
+ * Writes the draft afresh, in place of the saved one, which stays when this
+ * fails. The user pressed a button for it: it goes to the models they talk
+ * to, outside the limit and the queue of the automatic jobs, and uses the
+ * style only when it is already known.
  */
 export async function regenerateAutoDraft(
   threadId: string,
   accountId: string,
   messages: DbMessage[],
   mode: AutoDraftMode,
+  options: Pick<AiCallOptions, "signal"> = {},
 ): Promise<string> {
-  const cacheType = `auto_draft_${mode}`;
-  await deleteAiCache(accountId, threadId, cacheType);
-  return generateAutoDraft(threadId, accountId, messages, mode);
+  await requireAiFeature("auto_draft");
+  const thread = await withoutOpenDraft(accountId, threadId, messages);
+  const styleProfile = await getSavedStyleProfile(accountId).catch(() => null);
+  return writeAutoDraft({ feature: "auto_draft", tier: "interactive" }, styleProfile, {
+    threadId,
+    accountId,
+    thread,
+    fingerprint: threadFingerprint(thread),
+    mode,
+    signal: options.signal,
+  });
 }
 
 /**
- * Check if auto-draft is available (AI configured + setting enabled).
+ * Whether drafts are prepared automatically: the switch is on and an account
+ * is enabled for automatic jobs. Asks nothing of any model.
  */
 export async function isAutoDraftEnabled(): Promise<boolean> {
-  const enabled = await getSetting("ai_auto_draft_enabled");
-  if (enabled === "false") return false;
-
-  try {
-    const provider = await getActiveProvider();
-    return await provider.testConnection();
-  } catch {
-    return false;
-  }
+  return isAiFeatureUsable("auto_draft");
 }

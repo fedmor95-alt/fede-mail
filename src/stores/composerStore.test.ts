@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useComposerStore } from "./composerStore";
+import { useAccountStore } from "./accountStore";
 
 describe("composerStore", () => {
   beforeEach(() => {
@@ -12,6 +13,7 @@ describe("composerStore", () => {
       subject: "",
       bodyHtml: "",
       threadId: null,
+      threadAccountId: null,
       inReplyToMessageId: null,
       showCcBcc: false,
       draftId: null,
@@ -26,11 +28,76 @@ describe("composerStore", () => {
     });
   });
 
+  describe("the account of the thread being answered", () => {
+    beforeEach(() => {
+      useAccountStore.setState({ activeAccountId: "acc-work" });
+    });
+
+    it("is the active account when the composer opens for a thread", () => {
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+      expect(useComposerStore.getState().threadAccountId).toBe("acc-work");
+    });
+
+    it("does not follow the active account afterwards", () => {
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+
+      useAccountStore.setState({ activeAccountId: "acc-home" });
+      useComposerStore.getState().setFromEmail("me@home.example");
+
+      expect(useComposerStore.getState().threadAccountId).toBe("acc-work");
+    });
+
+    it("is the one the caller names", () => {
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1", threadAccountId: "acc-home" });
+      expect(useComposerStore.getState().threadAccountId).toBe("acc-home");
+    });
+
+    it("is nothing for a message that answers no thread, and after closing", () => {
+      useComposerStore.getState().openComposer({ mode: "new", threadAccountId: "acc-home" });
+      expect(useComposerStore.getState().threadAccountId).toBeNull();
+
+      useComposerStore.getState().openComposer({ mode: "reply", threadId: "t1" });
+      useComposerStore.getState().closeComposer();
+      expect(useComposerStore.getState().threadAccountId).toBeNull();
+    });
+  });
+
   it("starts closed", () => {
     const state = useComposerStore.getState();
     expect(state.isOpen).toBe(false);
     expect(state.mode).toBe("new");
     expect(state.to).toEqual([]);
+  });
+
+  it("counts every opening, so that an open composer notices it was given a new message", () => {
+    const before = useComposerStore.getState().openCount;
+    useComposerStore.getState().openComposer({ bodyHtml: "<p>uno</p>" });
+    useComposerStore.getState().openComposer({ bodyHtml: "<p>due</p>" });
+    expect(useComposerStore.getState().openCount).toBe(before + 2);
+    useComposerStore.getState().closeComposer();
+    expect(useComposerStore.getState().openCount).toBe(before + 2);
+  });
+
+  it("keeps the message on screen when a blank one is asked for while it is open", () => {
+    useComposerStore.getState().openComposer({ subject: "Oggetto", bodyHtml: "<p>scritto</p>", to: ["a@b.com"] });
+    useComposerStore.getState().setBodyHtml("<p>scritto e riscritto</p>");
+    const before = useComposerStore.getState();
+
+    // "Scrivi" pressed again, the keyboard shortcut, the system-wide one.
+    useComposerStore.getState().openComposer();
+
+    expect(useComposerStore.getState()).toBe(before);
+    expect(useComposerStore.getState().bodyHtml).toBe("<p>scritto e riscritto</p>");
+
+    // A call that says what to open still replaces it, whatever it leaves out.
+    useComposerStore.getState().openComposer({ mode: "reply", threadId: "t-1" });
+    expect(useComposerStore.getState()).toMatchObject({ mode: "reply", bodyHtml: "", subject: "", to: [] });
+    expect(useComposerStore.getState().openCount).toBe(before.openCount + 1);
+
+    // And once closed, a blank message opens as ever.
+    useComposerStore.getState().closeComposer();
+    useComposerStore.getState().openComposer();
+    expect(useComposerStore.getState()).toMatchObject({ isOpen: true, mode: "new", bodyHtml: "" });
   });
 
   it("opens with default values", () => {

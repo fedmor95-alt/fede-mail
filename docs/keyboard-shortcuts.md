@@ -1,6 +1,6 @@
 # Keyboard Shortcuts
 
-Velo is designed to be used entirely from the keyboard. All shortcuts are customizable in Settings.
+Velo is designed to be used entirely from the keyboard. All shortcuts are customizable in Settings, except the ones under "While writing".
 
 ## Navigation
 
@@ -38,7 +38,7 @@ Velo is designed to be used entirely from the keyboard. All shortcuts are custom
 | `u` | Unsubscribe |
 | `t` | Create task from email (AI) |
 | `v` | Move to folder/label |
-| `Ctrl+Enter` | Send email |
+| `Ctrl+Enter` | Send the reply written under the thread (the composer has no send key) |
 | `Ctrl+A` | Select all threads |
 | `Ctrl+Shift+A` | Select all from current position |
 
@@ -55,9 +55,19 @@ Velo is designed to be used entirely from the keyboard. All shortcuts are custom
 |-----|--------|
 | `/` or `Ctrl+K` | Command palette |
 | `?` | Keyboard shortcuts help |
-| `i` | Ask Inbox (AI) |
+| `i` | Ask the mailbox (AI) |
+| `Ctrl+Shift+Y` | Show / hide the assistant panel (also while typing) |
 | `F5` | Sync current folder |
 | `Ctrl+Shift+E` | Toggle sidebar |
+
+## While writing
+
+Handled by the editor of the composer and of the reply box, not by the global shortcut handler. Fixed: not in the Settings list.
+
+| Key | Action |
+|-----|--------|
+| `Ctrl+H` | Write with AI ("Scrivi con l'AI"): opens the AI row of the editor |
+| `Escape` | Stop the AI and put back the text that was there |
 
 ## Multi-select
 
@@ -74,4 +84,4 @@ Velo supports Vim-style two-key sequences. Press the first key, then the second 
 
 ## Customization
 
-All shortcuts can be rebound in **Settings > Keyboard Shortcuts**. Custom bindings are persisted to the local database and restored on startup. Shortcut definitions live in `src/constants/shortcuts.ts`.
+All shortcuts can be rebound in **Settings > Keyboard Shortcuts**. Custom bindings are persisted to the local database and restored on startup. Shortcut definitions live in `src/constants/shortcuts.ts` (`SHORTCUTS`, and `EDITOR_SHORTCUTS` for the fixed ones of the editors).

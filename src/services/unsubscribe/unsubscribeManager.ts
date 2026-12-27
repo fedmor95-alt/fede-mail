@@ -3,6 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { fetch } from "@tauri-apps/plugin-http";
 import { getCurrentUnixTimestamp } from "@/utils/timestamp";
 import { normalizeEmail } from "@/utils/emailUtils";
+import { isLocalHost } from "@/utils/localAddress";
 
 export interface ParsedUnsubscribe {
   httpUrl: string | null;
@@ -39,6 +40,21 @@ export function parseUnsubscribeHeaders(
 }
 
 /**
+ * Whether the address in a mail may be called from here without the user
+ * seeing it: a site on the internet, over https (RFC 8058 asks for it). An
+ * address of this computer or of the home network is not a newsletter's: a
+ * mail must not be able to reach a router or a program through this app.
+ */
+function isPublicHttps(address: string): boolean {
+  try {
+    const url = new URL(address);
+    return url.protocol === "https:" && !isLocalHost(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Execute unsubscribe using the best available method:
  * 1. RFC 8058 one-click POST (no browser needed)
  * 2. mailto via Gmail API
@@ -58,12 +74,14 @@ export async function executeUnsubscribe(
   let success = false;
 
   // Method 1: RFC 8058 one-click HTTP POST
-  if (parsed.hasOneClick && parsed.httpUrl) {
+  if (parsed.hasOneClick && parsed.httpUrl && isPublicHttps(parsed.httpUrl)) {
     try {
       const response = await fetch(parsed.httpUrl, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: new TextEncoder().encode("List-Unsubscribe=One-Click"),
+        // The address it points on to was not checked: RFC 8058 allows no redirect.
+        maxRedirections: 0,
       });
       success = response.ok || response.status === 200 || response.status === 202;
       method = "http_post";

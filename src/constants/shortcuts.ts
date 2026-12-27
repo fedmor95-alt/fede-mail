@@ -16,6 +16,23 @@ export interface ShortcutCategory {
 /** Suffix of the key-map entry that holds an item's alternate binding. */
 export const ALT_SUFFIX = ".alt";
 
+/** Default binding of the assistant panel (shown next to its button too). */
+export const ASSISTANT_SHORTCUT = "Ctrl+Shift+Y";
+
+/** Opens "Scrivi con l'AI" from inside an editor (bound there: see aiWritingExtension). */
+export const AI_WRITING_SHORTCUT_KEYS = "Ctrl+H";
+
+/**
+ * Keys that work while writing, in the composer and in the reply box under
+ * a conversation. The editor handles them, not useKeyboardShortcuts, and
+ * they cannot be changed in the settings: the help lists them after the
+ * others. No shortcut of SHORTCUTS may use the same keys.
+ */
+export const EDITOR_SHORTCUTS: ShortcutCategory = {
+  category: "Mentre scrivi",
+  items: [{ id: "editor.aiWriting", keys: AI_WRITING_SHORTCUT_KEYS, desc: "Scrivi con l'AI" }],
+};
+
 export const SHORTCUTS: ShortcutCategory[] = [
   { category: "Navigazione", items: [
     { id: "nav.next", keys: "ArrowDown", alt: "j", desc: "Conversazione successiva" },
@@ -48,7 +65,7 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "action.pin", keys: "p", desc: "Fissa / Sblocca" },
     { id: "action.unsubscribe", keys: "u", desc: "Annulla iscrizione" },
     { id: "action.mute", keys: "Shift+M", desc: "Silenzia / Riattiva" },
-    { id: "action.createTaskFromEmail", keys: "t", desc: "Crea attività dall'email (IA)" },
+    { id: "action.createTaskFromEmail", keys: "t", desc: "Crea attività dall'email (AI)" },
     { id: "action.moveToFolder", keys: "v", desc: "Sposta in cartella/etichetta" },
     { id: "action.selectAll", keys: "Ctrl+A", desc: "Seleziona tutto" },
     { id: "action.selectFromHere", keys: "Ctrl+Shift+A", desc: "Seleziona tutto da qui" },
@@ -61,8 +78,9 @@ export const SHORTCUTS: ShortcutCategory[] = [
     { id: "app.fontBigger", keys: "Ctrl+Shift++", desc: "Testo più grande" },
     { id: "app.fontSmaller", keys: "Ctrl+Shift+-", desc: "Testo più piccolo" },
     { id: "app.fontReset", keys: "Ctrl+Shift+0", desc: "Testo a dimensione normale" },
-    { id: "app.send", keys: "Ctrl+Enter", desc: "Invia email" },
-    { id: "app.askInbox", keys: "i", desc: "Chiedi all'IA sulla tua posta" },
+    { id: "app.send", keys: "Ctrl+Enter", desc: "Invia la risposta scritta sotto la conversazione" },
+    { id: "app.askInbox", keys: "i", desc: "Chiedi all'AI sulla tua posta" },
+    { id: "app.toggleAssistant", keys: ASSISTANT_SHORTCUT, desc: "Mostra/nascondi l'assistente" },
     { id: "app.help", keys: "?", alt: "F1", desc: "Mostra scorciatoie da tastiera" },
     { id: "app.syncFolder", keys: "F5", desc: "Sincronizza cartella corrente" },
   ]},

@@ -49,9 +49,9 @@ describe("backfillSmartLabels", () => {
       { threadId: "t0", labelIds: ["label-1"] },
     ]);
 
-    const count = await backfillSmartLabels("acc-1", 50);
+    const { labeled, checked } = await backfillSmartLabels("acc-1", 50);
 
-    expect(count).toBe(1);
+    expect([labeled, checked]).toEqual([1, 50]);
     expect(matchSmartLabels).toHaveBeenCalledTimes(1);
     expect(addThreadLabel).toHaveBeenCalledWith("acc-1", "t0", "label-1", { undoable: false });
   });
@@ -59,9 +59,7 @@ describe("backfillSmartLabels", () => {
   it("returns 0 when no threads in inbox", async () => {
     mockSelect.mockResolvedValueOnce([]);
 
-    const count = await backfillSmartLabels("acc-1");
-
-    expect(count).toBe(0);
+    expect(await backfillSmartLabels("acc-1")).toEqual({ labeled: 0, checked: 0, stopped: null });
     expect(matchSmartLabels).not.toHaveBeenCalled();
   });
 
@@ -80,9 +78,7 @@ describe("backfillSmartLabels", () => {
       { threadId: "t2", labelIds: ["label-c"] },
     ]);
 
-    const count = await backfillSmartLabels("acc-1", 50);
-
-    expect(count).toBe(3);
+    expect((await backfillSmartLabels("acc-1", 50)).labeled).toBe(3);
   });
 
   it("stops when batch returns fewer than batchSize rows", async () => {

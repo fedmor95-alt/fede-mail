@@ -85,12 +85,16 @@ async function processAndStoreThread(
 
   // Rule-based categorization for inbox threads
   if (allLabelIds.has("INBOX")) {
-    const { getThreadCategoryWithManual, setThreadCategory } = await import("@/services/db/threadCategories");
+    const { getThreadCategoryWithManual, setThreadCategory, getAiCategory } = await import("@/services/db/threadCategories");
     const existing = await getThreadCategoryWithManual(accountId, thread.id);
     // Skip if manually categorized
     if (!existing || !existing.isManual) {
       const { categorizeByRules } = await import("@/services/categorization/ruleEngine");
-      const category = categorizeByRules({
+      // A thread stored again (a label changed, the mail was read) keeps the
+      // category the model gave it: the rules would put theirs back, and the
+      // model is not asked twice about the same thread.
+      const aiCategory = existing ? await getAiCategory(accountId, thread.id) : null;
+      const category = aiCategory ?? categorizeByRules({
         labelIds: [...allLabelIds],
         fromAddress: lastMessage.fromAddress,
         listUnsubscribe: lastMessage.listUnsubscribe,

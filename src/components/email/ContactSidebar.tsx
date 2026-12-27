@@ -190,7 +190,7 @@ export function ContactSidebar({ email, name, accountId, onClose }: ContactSideb
   const domain = email.includes("@") ? email.split("@")[1] : null;
 
   return (
-    <div className="w-72 h-full border-l border-border-primary bg-bg-secondary overflow-y-auto shrink-0">
+    <div className="w-full h-full border-l border-border-primary bg-bg-secondary overflow-y-auto shrink-0">
       <div className="p-4">
         {/* Close button */}
         <div className="flex justify-end -mt-1 -mr-1 mb-1">

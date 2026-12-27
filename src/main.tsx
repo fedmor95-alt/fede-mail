@@ -4,6 +4,7 @@ import { RouterProvider } from "@tanstack/react-router";
 import { router } from "./router";
 import "./styles/globals.css";
 import { installConsoleToLog } from "./utils/consoleToLog";
+import { isPopOutWindow } from "./utils/popOutWindow";
 
 installConsoleToLog();
 
@@ -18,7 +19,7 @@ const ComposerWindow = lazy(() => import("./ComposerWindow"));
 
 // Pop-out windows apply the interface size themselves; the main window does
 // it in App, after the migrations, so nothing touches the DB before them.
-if (isThreadWindow || isComposerWindow) {
+if (isPopOutWindow()) {
   import("./services/uiZoom").then((m) => m.initUiZoom()).catch(() => {});
 }
 

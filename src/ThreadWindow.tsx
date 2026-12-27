@@ -2,9 +2,12 @@ import { useEffect, useState } from "react";
 import { ThreadView } from "./components/email/ThreadView";
 import { Composer } from "./components/composer/Composer";
 import { UndoSendToast } from "./components/composer/UndoSendToast";
+import { AiFallbackNotice } from "./components/ui/AiFallbackNotice";
+import { ContextMenuPortal } from "./components/ui/ContextMenuPortal";
 import { useAccountStore } from "./stores/accountStore";
 import { useUIStore } from "./stores/uiStore";
 import { runMigrations } from "./services/db/migrations";
+import { migrateLegacyAiSettings } from "./services/ai/legacyMigration";
 import { getAllAccounts } from "./services/db/accounts";
 import { getSetting } from "./services/db/settings";
 import { initializeClients } from "./services/gmail/tokenManager";
@@ -34,6 +37,7 @@ export default function ThreadWindow() {
     async function init() {
       try {
         await runMigrations();
+        await migrateLegacyAiSettings();
 
         // Restore theme
         const savedTheme = await getSetting("theme");
@@ -57,6 +61,11 @@ export default function ThreadWindow() {
         const savedAvatarSize = await getSetting("avatar_size");
         if (savedAvatarSize === "default" || savedAvatarSize === "small" || savedAvatarSize === "hidden") {
           useUIStore.getState().setAvatarSize(savedAvatarSize);
+        }
+
+        // Restore assistant panel visibility (the same setting as the main window)
+        if ((await getSetting("assistant_panel_visible")) === "true") {
+          useUIStore.getState().setAssistantPanelVisible(true);
         }
 
         // Load accounts into store
@@ -163,9 +172,14 @@ export default function ThreadWindow() {
 
   return (
     <div className="flex flex-col h-screen bg-bg-primary text-text-primary">
-      <ThreadView thread={thread} />
+      {/* Gives way to the AI notice below, which would otherwise end up outside the window. */}
+      <div className="flex-1 min-h-0">
+        <ThreadView thread={thread} />
+      </div>
       <Composer />
       <UndoSendToast />
+      <AiFallbackNotice />
+      <ContextMenuPortal />
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, X, Loader2 } from "lucide-react";
+import { Reply, ReplyAll, Forward, Send, Maximize2, RotateCcw, Sparkles, X, Loader2 } from "lucide-react";
 import { useAccountStore } from "@/stores/accountStore";
 import { useComposerStore } from "@/stores/composerStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -11,12 +11,23 @@ import { buildRawEmail } from "@/utils/emailBuilder";
 import { upsertContact } from "@/services/db/contacts";
 import { getSetting } from "@/services/db/settings";
 import { getDefaultSignature } from "@/services/db/signatures";
+import { sanitizeHtml } from "@/utils/sanitize";
 import {
   isAutoDraftEnabled,
   generateAutoDraft,
   regenerateAutoDraft,
   type AutoDraftMode,
 } from "@/services/ai/writingStyleService";
+import { aiErrorMessage, AiError, isFixedInAiSettings } from "@/services/ai/errors";
+import { AiMark } from "@/components/ui/AiMark";
+import { AiSettingsLink, type ShownAiError } from "@/components/ui/AiSettingsLink";
+import { useOwnAddresses } from "@/hooks/useOwnAddresses";
+import { AI_WRITING_SHORTCUT_LABEL, AiWriting } from "@/components/composer/ai/aiWritingExtension";
+import { AiWritingOverlay } from "@/components/composer/ai/AiWritingOverlay";
+import { AiWritingRow } from "@/components/composer/ai/AiWritingRow";
+import { useAiWriting } from "@/components/composer/ai/useAiWriting";
+import { liveEditor } from "@/components/composer/liveEditor";
+import { formatShortcut } from "@/constants/shortcuts";
 import type { DbMessage } from "@/services/db/messages";
 import type { Thread } from "@/stores/threadStore";
 
@@ -36,12 +47,22 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   const [signatureHtml, setSignatureHtml] = useState("");
   const [autoDraftLoading, setAutoDraftLoading] = useState(false);
   const [hasAutoDraft, setHasAutoDraft] = useState(false);
+  /** Why "Rigenera" did not give a new draft. */
+  const [draftError, setDraftError] = useState<ShownAiError | null>(null);
   const accounts = useAccountStore((s) => s.accounts);
   const activeAccount = accounts.find((a) => a.id === accountId);
   const openComposer = useComposerStore((s) => s.openComposer);
   const containerRef = useRef<HTMLDivElement>(null);
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoDraftAbortRef = useRef(false);
+  const autoDraftRequestRef = useRef<AbortController | null>(null);
+
+  /** Stops a draft that is still being written (the model is not left working for nothing). */
+  const cancelAutoDraft = useCallback(() => {
+    autoDraftAbortRef.current = true;
+    autoDraftRequestRef.current?.abort();
+    autoDraftRequestRef.current = null;
+  }, []);
 
   const lastMessage = messages[messages.length - 1];
 
@@ -51,6 +72,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       Placeholder.configure({
         placeholder: "Scrivi la tua risposta...",
       }),
+      AiWriting,
     ],
     content: "",
     editorProps: {
@@ -59,42 +81,81 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       },
     },
   });
+  // Read by what runs later than the render it was started in (a timer, the
+  // answer of a model): the editor of that render may have been replaced.
+  const editorRef = useRef(editor);
+  editorRef.current = editor;
+
+  const { addresses: ownAddresses } = useOwnAddresses();
+  const ai = useAiWriting(editor, {
+    // While the automatic draft is being prepared the editor is its own.
+    enabled: !autoDraftLoading,
+    mode: mode ?? "reply",
+    accountId,
+    thread: { accountId: lastMessage?.account_id ?? accountId, threadId: thread.id },
+    messages,
+    subject: lastMessage?.subject ?? undefined,
+    writer: { name: activeAccount?.displayName, email: activeAccount?.email },
+    hasSignature: Boolean(signatureHtml),
+    ownAddresses,
+  });
+  const settleAi = ai.settle;
+  const closeAiRow = ai.closeRow;
+  // Read by the handlers below at the moment a key is pressed.
+  const aiBusyRef = useRef(ai.busy);
+  aiBusyRef.current = ai.busy;
+  const aiPhaseRef = useRef(ai.state.phase);
+  aiPhaseRef.current = ai.state.phase;
+
+  // The reply box closed (sent, expanded, cancelled): nothing of the AI's stays behind.
+  useEffect(() => {
+    if (mode !== null) return;
+    settleAi();
+    closeAiRow();
+  }, [mode, settleAi, closeAiRow]);
 
   const loadAutoDraft = useCallback(async (draftMode: AutoDraftMode) => {
-    if (!editor) return;
+    if (!liveEditor(editorRef.current)) return;
     autoDraftAbortRef.current = false;
+    const controller = new AbortController();
+    autoDraftRequestRef.current = controller;
     setAutoDraftLoading(true);
     try {
       const enabled = await isAutoDraftEnabled();
-      if (!enabled || autoDraftAbortRef.current) return;
+      if (!enabled || controller.signal.aborted) return;
 
-      const draft = await generateAutoDraft(thread.id, accountId, messages, draftMode);
-      if (autoDraftAbortRef.current || !draft) return;
+      const draft = await generateAutoDraft(thread.id, accountId, messages, draftMode, { signal: controller.signal });
+      if (controller.signal.aborted || !draft) return;
 
       // Only set content if the editor is still empty (user hasn't typed)
-      if (editor.isEmpty) {
-        editor.commands.setContent(draft);
+      const target = liveEditor(editorRef.current);
+      if (target?.isEmpty) {
+        target.commands.setContent(draft);
         setHasAutoDraft(true);
       }
-    } catch (err) {
-      console.warn("Auto-draft generation failed:", err);
+    } catch {
+      // A draft nobody asked for: when it cannot be prepared the reply box simply stays empty.
     } finally {
-      setAutoDraftLoading(false);
+      if (autoDraftRequestRef.current === controller) {
+        autoDraftRequestRef.current = null;
+        setAutoDraftLoading(false);
+      }
     }
-  }, [editor, thread.id, accountId, messages]);
+  }, [thread.id, accountId, messages]);
 
   const activateMode = useCallback((newMode: ReplyMode) => {
     setMode(newMode);
     setHasAutoDraft(false);
-    autoDraftAbortRef.current = true; // Cancel any in-flight draft
+    setDraftError(null);
+    cancelAutoDraft(); // Cancel any in-flight draft
     if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = setTimeout(() => editor?.commands.focus(), 50);
+    focusTimerRef.current = setTimeout(() => liveEditor(editorRef.current)?.commands.focus(), 50);
 
     // Trigger auto-draft for reply/replyAll (not forward)
     if (newMode === "reply" || newMode === "replyAll") {
       loadAutoDraft(newMode);
     }
-  }, [editor, loadAutoDraft]);
+  }, [loadAutoDraft, cancelAutoDraft]);
 
   // Load default signature
   useEffect(() => {
@@ -160,15 +221,21 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
   }, [lastMessage, mode]);
 
   const handleSend = useCallback(async () => {
+    const editor = liveEditor(editorRef.current);
     if (!activeAccount || !editor || sending) return;
+    // Not while a model is writing: what would leave is the text from before
+    // the job, and for a reply being drafted that is an empty message.
+    if (aiBusyRef.current) return;
     const { to, cc } = getRecipients();
     if (to.length === 0 && mode !== "forward") return;
 
     setSending(true);
     try {
+      // Text waiting for "Tieni" counts as kept.
+      settleAi();
       let html = editor.getHTML();
       if (signatureHtml) {
-        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${signatureHtml}</div>`;
+        html += `<div style="margin-top:16px;border-top:1px solid #e5e5e5;padding-top:12px">${sanitizeHtml(signatureHtml)}</div>`;
       }
 
       const raw = buildRawEmail({
@@ -210,8 +277,8 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
       setUndoSendTimer(timer);
 
-      // Reset state
-      editor.commands.setContent("");
+      // Reset state (the conversation may have been left while the setting was read)
+      liveEditor(editorRef.current)?.commands.setContent("");
       setMode(null);
       onSent();
     } catch (err) {
@@ -219,11 +286,13 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
     } finally {
       setSending(false);
     }
-  }, [activeAccount, editor, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent]);
+  }, [activeAccount, sending, getRecipients, getSubject, signatureHtml, lastMessage, thread.id, accountId, mode, onSent, settleAi]);
 
   const handleExpandToComposer = useCallback(() => {
+    const editor = liveEditor(editorRef.current);
     if (!editor || !lastMessage) return;
     const { to, cc } = getRecipients();
+    settleAi();
     const bodyHtml = editor.getHTML();
 
     openComposer({
@@ -233,76 +302,118 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
       subject: getSubject(),
       bodyHtml,
       threadId: thread.id,
+      threadAccountId: lastMessage.account_id,
       inReplyToMessageId: lastMessage.id,
     });
 
     // Reset inline state
     editor.commands.setContent("");
     setMode(null);
-  }, [editor, lastMessage, getRecipients, getSubject, mode, thread.id, openComposer]);
+  }, [lastMessage, getRecipients, getSubject, mode, thread.id, openComposer, settleAi]);
 
   const handleRegenerateDraft = useCallback(async () => {
-    if (!editor || !mode || mode === "forward") return;
+    if (!liveEditor(editorRef.current) || !mode || mode === "forward") return;
+    cancelAutoDraft();
     autoDraftAbortRef.current = false;
+    const controller = new AbortController();
+    autoDraftRequestRef.current = controller;
     setAutoDraftLoading(true);
+    setDraftError(null);
     try {
-      const draft = await regenerateAutoDraft(thread.id, accountId, messages, mode);
-      if (autoDraftAbortRef.current || !draft) return;
-      editor.commands.setContent(draft);
+      const draft = await regenerateAutoDraft(thread.id, accountId, messages, mode, { signal: controller.signal });
+      const target = liveEditor(editorRef.current);
+      if (controller.signal.aborted || !draft || !target) return;
+      target.commands.setContent(draft);
       setHasAutoDraft(true);
     } catch (err) {
-      console.warn("Auto-draft regeneration failed:", err);
+      // The draft already in the editor stays as it is.
+      if (controller.signal.aborted || (err instanceof AiError && err.code === "ABORTED")) return;
+      setDraftError({ text: aiErrorMessage(err), inSettings: isFixedInAiSettings(err) });
     } finally {
-      setAutoDraftLoading(false);
+      if (autoDraftRequestRef.current === controller) {
+        autoDraftRequestRef.current = null;
+        setAutoDraftLoading(false);
+      }
     }
-  }, [editor, mode, thread.id, accountId, messages]);
+  }, [mode, thread.id, accountId, messages, cancelAutoDraft]);
 
   const handleClearDraft = useCallback(() => {
+    const editor = liveEditor(editorRef.current);
     if (!editor) return;
+    settleAi();
     editor.commands.setContent("");
     setHasAutoDraft(false);
+    setDraftError(null);
     editor.commands.focus();
-  }, [editor]);
+  }, [settleAi]);
+
+  /** The user would rather write than wait for the draft. */
+  const handleWriteMyself = useCallback(() => {
+    cancelAutoDraft();
+    setAutoDraftLoading(false);
+    liveEditor(editorRef.current)?.commands.focus();
+  }, [cancelAutoDraft]);
 
   // Abort auto-draft on user typing
   useEffect(() => {
     if (!editor) return;
     const onUpdate = () => {
-      if (autoDraftLoading) {
-        autoDraftAbortRef.current = true;
+      if (autoDraftLoading && !autoDraftAbortRef.current) {
+        cancelAutoDraft();
+        setAutoDraftLoading(false);
       }
     };
     editor.on("update", onUpdate);
     return () => { editor.off("update", onUpdate); };
-  }, [editor, autoDraftLoading]);
+  }, [editor, autoDraftLoading, cancelAutoDraft]);
 
   // Cleanup focus timer on unmount
   useEffect(() => {
     return () => {
       if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-      autoDraftAbortRef.current = true;
+      cancelAutoDraft();
     };
-  }, []);
+  }, [cancelAutoDraft]);
 
   // Handle Ctrl+Enter to send, Escape to close
   useEffect(() => {
     if (!mode) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      const isSend = e.key === "Enter" && (e.ctrlKey || e.metaKey);
+      const isClose = e.key === "Escape";
+      if (!isSend && !isClose) return;
+      // The listener is on the window, so it hears every key of the app.
+      // Only two kinds are the reply box's: a key pressed inside it, and one
+      // pressed with the focus nowhere. A key pressed in another field (the
+      // assistant's question, the search bar, a dialog) is that field's, and
+      // with the composer open over the conversation every key is its own:
+      // Ctrl+Enter there must not send this reply, Escape must not empty it.
+      const target = e.target instanceof Element ? e.target : null;
+      const nowhere = !target || target === document.body || target === document.documentElement;
+      const inBox = target !== null && containerRef.current !== null && containerRef.current.contains(target);
+      if (useComposerStore.getState().isOpen || !(nowhere || inBox)) return;
+
+      if (isSend) {
         e.preventDefault();
+        // In the AI's own fields ("Cosa vuoi dire?") the keys belong to the
+        // AI, and while its text is arriving there is nothing to send yet.
+        if (aiBusyRef.current || target?.closest("[data-ai-writing-ui]")) return;
         handleSend();
+        return;
       }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        editor?.commands.setContent("");
-        setMode(null);
-        setHasAutoDraft(false);
-        autoDraftAbortRef.current = true;
-      }
+      // With the AI's bar under the text, Escape is the bar's (see
+      // useAiWriting): it never empties the reply with that text in it.
+      // An Escape something else already took (a menu it closed) is not ours.
+      if (aiPhaseRef.current !== "idle" || e.defaultPrevented) return;
+      e.preventDefault();
+      liveEditor(editorRef.current)?.commands.setContent("");
+      setMode(null);
+      setHasAutoDraft(false);
+      cancelAutoDraft();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [mode, handleSend, editor]);
+  }, [mode, handleSend, cancelAutoDraft]);
 
   if (!lastMessage) return null;
 
@@ -341,14 +452,14 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
 
   // Expanded state — editor visible
   const { to } = getRecipients();
-  const modeLabel = mode === "reply" ? "Reply" : mode === "replyAll" ? "Reply All" : "Forward";
+  const modeLabel = mode === "forward" ? "Inoltra" : "Invia";
 
   return (
     <div ref={containerRef} className="mx-4 my-3 border border-border-primary rounded-lg overflow-hidden bg-bg-primary">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 bg-bg-secondary border-b border-border-secondary">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-bg-secondary border-b border-border-secondary">
+        <div className="flex items-center gap-x-2 gap-y-1 flex-wrap min-w-0">
+          <div className="flex items-center gap-1 flex-wrap">
             {(["reply", "replyAll", "forward"] as const).map((m) => (
               <button
                 key={m}
@@ -364,35 +475,56 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
             ))}
           </div>
           {to.length > 0 && (
-            <span className="text-[0.6875rem] text-text-tertiary truncate max-w-[200px]">
+            <span className="text-[0.6875rem] text-text-tertiary truncate min-w-0 max-w-[200px]">
               a {to.join(", ")}
             </span>
           )}
         </div>
         <button
           onClick={() => setMode(null)}
-          className="text-xs text-text-tertiary hover:text-text-primary transition-colors"
+          className="shrink-0 text-xs text-text-tertiary hover:text-text-primary transition-colors"
         >
           Annulla
         </button>
       </div>
 
+      {/* Writing with AI: the offer to translate the reply, and the AI row */}
+      <AiWritingRow ai={ai} editor={editor} />
+
+      {/* The draft being prepared: the editor stays in sight, and typing in it stops the draft. */}
+      {autoDraftLoading && (
+        <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-text-secondary border-b border-border-secondary">
+          <span role="status" className="flex items-center gap-2">
+            <Loader2 size={12} className="animate-spin" />
+            Preparo una bozza…
+          </span>
+          <button type="button" onClick={handleWriteMyself} className="text-accent hover:underline">
+            Scrivo io
+          </button>
+        </div>
+      )}
+      {draftError && (
+        <p role="alert" className="px-3 py-1.5 text-xs text-text-secondary border-b border-border-secondary">
+          Bozza non rigenerata. {draftError.text}
+          {draftError.inSettings && (
+            <>
+              {" "}
+              <AiSettingsLink />
+            </>
+          )}
+        </p>
+      )}
+
       {/* Editor */}
       <div className="relative">
         <EditorContent editor={editor} />
-        {autoDraftLoading && (
-          <div className="absolute inset-0 flex items-center justify-center bg-bg-primary backdrop-blur-[1px]">
-            <div className="flex items-center gap-2 text-xs text-text-secondary">
-              <Loader2 size={14} className="animate-spin" />
-              Generazione bozza...
-            </div>
-          </div>
-        )}
+        <AiWritingOverlay ai={ai} editor={editor} />
       </div>
 
       {/* Footer */}
-      <div className="flex items-center justify-between px-3 py-2 border-t border-border-secondary bg-bg-secondary">
-        <div className="flex items-center gap-1">
+      {/* It wraps: with a side panel open the pane is narrow, and "Invia" must stay in sight. */}
+      <div className="flex items-center justify-between flex-wrap gap-x-2 gap-y-1.5 px-3 py-2 border-t border-border-secondary bg-bg-secondary">
+        <div className="flex items-center gap-1 flex-wrap min-w-0">
           <button
             onClick={handleExpandToComposer}
             title="Espandi nel compositore completo"
@@ -401,12 +533,27 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
             <Maximize2 size={12} />
             Espandi
           </button>
+          {ai.available && (
+            <button
+              onClick={ai.toggleRow}
+              title={`Scrivi con l'AI (${formatShortcut(AI_WRITING_SHORTCUT_LABEL)})`}
+              aria-label="Scrivi con l'AI"
+              aria-pressed={ai.rowOpen}
+              className={`flex items-center gap-1 px-2 py-1 text-xs transition-colors ${
+                ai.rowOpen ? "text-accent" : "text-text-tertiary hover:text-accent"
+              }`}
+            >
+              <Sparkles size={11} />
+              AI
+            </button>
+          )}
           {hasAutoDraft && mode !== "forward" && (
             <>
+              <AiMark className="ml-1" label="Bozza scritta dall'AI" />
               <button
                 onClick={handleRegenerateDraft}
                 disabled={autoDraftLoading}
-                title="Rigenera bozza IA"
+                title="Rigenera la bozza"
                 className="flex items-center gap-1 px-2 py-1 text-xs text-text-tertiary hover:text-accent transition-colors disabled:opacity-50"
               >
                 <RotateCcw size={11} />
@@ -414,7 +561,7 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
               </button>
               <button
                 onClick={handleClearDraft}
-                title="Elimina bozza IA"
+                title="Elimina la bozza"
                 className="flex items-center gap-1 px-2 py-1 text-xs text-text-tertiary hover:text-danger transition-colors"
               >
                 <X size={11} />
@@ -425,8 +572,8 @@ export function InlineReply({ thread, messages, accountId, noReply, onSent }: In
         </div>
         <button
           onClick={handleSend}
-          disabled={sending || (to.length === 0 && mode !== "forward")}
-          className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={sending || ai.busy || (to.length === 0 && mode !== "forward")}
+          className="ml-auto shrink-0 flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-accent hover:bg-accent-hover rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Send size={12} />
           {modeLabel}

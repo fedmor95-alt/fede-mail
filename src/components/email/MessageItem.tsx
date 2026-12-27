@@ -10,6 +10,8 @@ import { MailMinus } from "lucide-react";
 import { AuthBadge } from "./AuthBadge";
 import { PecKindBadge } from "./PecBadge";
 import { AuthWarningBanner } from "./AuthWarningBanner";
+import { TranslationBanner } from "./TranslationBanner";
+import { useMessageTranslation } from "@/hooks/useMessageTranslation";
 
 interface MessageItemProps {
   message: DbMessage;
@@ -74,6 +76,17 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
     }
     return cids;
   }, [message.body_html]);
+
+  // The translation is only what is shown: `message` stays the original.
+  const translation = useMessageTranslation(message, expanded);
+
+  // Asked to translate from the message menu while collapsed: open it
+  useEffect(() => {
+    if (translation.openRequest > 0 && !expanded) {
+      setExpanded(true);
+      loadAttachments();
+    }
+  }, [translation.openRequest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fromDisplay = message.from_name ?? message.from_address ?? "Sconosciuto";
   const avatarSize = useUIStore((s) => s.avatarSize);
@@ -144,10 +157,24 @@ export const MessageItem = memo(forwardRef<HTMLDivElement, MessageItemProps>(fun
             />
           )}
 
+          {translation.view && (
+            <TranslationBanner
+              view={translation.view}
+              pref={translation.pref}
+              otherTargets={translation.otherTargets}
+              onTranslate={translation.translate}
+              onCancel={translation.cancel}
+              onRetry={translation.retry}
+              onToggleOriginal={translation.toggleOriginal}
+              onDismiss={translation.dismiss}
+              onSetPref={translation.setPref}
+            />
+          )}
+
           {blockImages != null ? (
             <EmailRenderer
-              html={message.body_html}
-              text={message.body_text}
+              html={translation.html}
+              text={translation.text}
               blockImages={blockImages}
               senderAddress={message.from_address}
               accountId={message.account_id}

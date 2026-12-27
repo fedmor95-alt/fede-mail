@@ -1,4 +1,4 @@
-import { SHORTCUTS, ALT_SUFFIX, formatShortcut } from "@/constants/shortcuts";
+import { SHORTCUTS, EDITOR_SHORTCUTS, ALT_SUFFIX, formatShortcut } from "@/constants/shortcuts";
 import { useShortcutStore } from "@/stores/shortcutStore";
 import { Modal } from "@/components/ui/Modal";
 
@@ -13,7 +13,7 @@ export function ShortcutsHelp({ isOpen, onClose }: ShortcutsHelpProps) {
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Scorciatoie da tastiera" width="w-full max-w-lg" zIndex="z-[60]">
       <div className="p-4 max-h-[60vh] overflow-y-auto space-y-4">
-        {SHORTCUTS.map((section) => (
+        {[...SHORTCUTS, EDITOR_SHORTCUTS].map((section) => (
           <div key={section.category}>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-text-tertiary mb-2">
               {section.category}

@@ -9,7 +9,7 @@ vi.mock("@/services/db/connection", async (importOriginal) => {
 });
 
 import { getDb } from "@/services/db/connection";
-import { deleteAllMessagesForAccount, updateMessageThreadIds } from "./messages";
+import { deleteAllMessagesForAccount, getMessagesByIds, updateMessageThreadIds } from "./messages";
 import { createMockDb } from "@/test/mocks";
 
 const mockDb = createMockDb();
@@ -18,6 +18,32 @@ describe("messages service", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getDb).mockResolvedValue(mockDb as unknown as Awaited<ReturnType<typeof getDb>>);
+  });
+
+  describe("getMessagesByIds", () => {
+    it("reads the given messages of one account in one query", async () => {
+      const rows = [{ id: "m1" }, { id: "m2" }];
+      mockDb.select.mockResolvedValueOnce(rows as never);
+
+      const found = await getMessagesByIds("acc-1", ["m1", "m2"]);
+
+      expect(found).toEqual(rows);
+      expect(mockDb.select).toHaveBeenCalledWith(
+        "SELECT * FROM messages WHERE account_id = $1 AND id IN ($2, $3)",
+        ["acc-1", "m1", "m2"],
+      );
+    });
+
+    it("asks nothing for an empty list and splits a very long one", async () => {
+      expect(await getMessagesByIds("acc-1", [])).toEqual([]);
+      expect(mockDb.select).not.toHaveBeenCalled();
+
+      await getMessagesByIds("acc-1", Array.from({ length: 1_200 }, (_, i) => `m${i}`));
+
+      expect(mockDb.select).toHaveBeenCalledTimes(3);
+      const [, params] = mockDb.select.mock.calls[2] as unknown as [string, unknown[]];
+      expect(params).toHaveLength(201);
+    });
   });
 
   describe("deleteAllMessagesForAccount", () => {

@@ -1,7 +1,7 @@
 import { useRef, useCallback, useLayoutEffect, useMemo, useState, useEffect } from "react";
 import { ImageOff } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { stripRemoteImages, hasBlockedImages } from "@/utils/imageBlocker";
+import { stripRemoteImages, hasBlockedImages, rememberImagesShown } from "@/utils/imageBlocker";
 import { addToAllowlist } from "@/services/db/imageAllowlist";
 import { escapeHtml, sanitizeHtml } from "@/utils/sanitize";
 import { useUIStore } from "@/stores/uiStore";
@@ -240,15 +240,16 @@ export function EmailRenderer({
   }, [bodyHtml, isDark, isPlainText]);
 
   const handleLoadImages = useCallback(() => {
+    if (messageId) rememberImagesShown(messageId);
     setOverrideShow(true);
-  }, []);
+  }, [messageId]);
 
   const handleAlwaysLoad = useCallback(async () => {
     if (accountId && senderAddress) {
       await addToAllowlist(accountId, senderAddress);
     }
-    setOverrideShow(true);
-  }, [accountId, senderAddress]);
+    handleLoadImages();
+  }, [accountId, senderAddress, handleLoadImages]);
 
   return (
     <div>

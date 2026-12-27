@@ -2,11 +2,13 @@ import { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { CSSTransition } from "react-transition-group";
 import { ThreadCard } from "../email/ThreadCard";
 import { CategoryTabs } from "../email/CategoryTabs";
+import { PrioritySection } from "../email/PrioritySection";
 import { EmailListSkeleton } from "../ui/Skeleton";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
+import { useListSummaries } from "@/hooks/useListSummaries";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
 import { getThreadsForAccount, getThreadsForCategory, getThreadLabelIds, deleteThread as deleteThreadFromDb } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
@@ -164,6 +166,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         subject: draftMsg.subject ?? "",
         bodyHtml: draftMsg.body_html ?? draftMsg.body_text ?? "",
         threadId: thread.id,
+        threadAccountId: accountId,
         draftId,
       });
     } catch (err) {
@@ -229,6 +232,9 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     // Category filtering is now server-side (Phase 4) — no client-side filter needed
     return filtered;
   }, [threads, readFilter, searchThreadIds, searchResults]);
+
+  // AI one-line summaries of the listed threads, read for the whole page at once
+  const listSummaries = useListSummaries(filteredThreads);
 
   // Pre-compute bundled category Set for O(1) lookups in filter
   const bundledCategorySet = useMemo(
@@ -475,8 +481,19 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return () => { cancelled = true; };
   }, [threadIdKey, activeLabel, activeCategory, activeAccountId]);
 
+  // A thread opened from the "Prioritarie" section must not pull the list
+  // down to that thread's own row: the section, at the top, would scroll away.
+  const openedFromPriorityRef = useRef<string | null>(null);
+  const handlePriorityOpen = useCallback((thread: Thread) => {
+    if (thread.id !== selectedThreadId) openedFromPriorityRef.current = thread.id;
+    handleThreadClick(thread);
+  }, [handleThreadClick, selectedThreadId]);
+
   // Auto-scroll selected thread into view (triggered by keyboard navigation)
   useEffect(() => {
+    const fromPriority = openedFromPriorityRef.current === selectedThreadId;
+    openedFromPriorityRef.current = null;
+    if (fromPriority) return;
     if (!selectedThreadId || !scrollContainerRef.current) return;
     const el = scrollContainerRef.current.querySelector(`[data-thread-id="${CSS.escape(selectedThreadId)}"]`);
     if (el) {
@@ -614,6 +631,11 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
 
       {/* Thread list */}
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
+        {/* Threads that wait for an answer (inbox only, not while searching), also above an empty list */}
+        {activeLabel === "inbox" && (activeCategory === "All" || activeCategory === "Primary")
+          && searchResults === null && searchThreadIds === null && (
+          <PrioritySection accountId={listAccountId} readFilter={readFilter} onOpen={handlePriorityOpen} />
+        )}
         {isLoading && threads.length === 0 ? (
           <EmailListSkeleton />
         ) : filteredThreads.length === 0 && bundleRules.length === 0 ? (
@@ -677,6 +699,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                         onContextMenu={handleThreadContextMenu}
                         category={rule.category}
                         hasFollowUp={followUpThreadIds.has(thread.id)}
+                        aiSummary={listSummaries.get(thread.id)}
                       />
                     </div>
                   ))}
@@ -684,7 +707,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
               );
             })}
             {visibleThreads.map((thread, idx) => {
-              const prevThread = idx > 0 ? filteredThreads[idx - 1] : undefined;
+              const prevThread = idx > 0 ? visibleThreads[idx - 1] : undefined;
               const showDivider = prevThread?.isPinned && !thread.isPinned;
               return (
                 <div
@@ -695,7 +718,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                 >
                   {showDivider && (
                     <div className="px-4 py-1.5 text-xs font-medium text-text-tertiary uppercase tracking-wider bg-bg-tertiary/50 border-b border-border-secondary">
-                      Other emails
+                      Altre email
                     </div>
                   )}
                   <ThreadCard
@@ -706,6 +729,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
                     category={categoryMap.get(thread.id)}
                     showCategoryBadge={activeLabel === "inbox" && activeCategory === "All"}
                     hasFollowUp={followUpThreadIds.has(thread.id)}
+                    aiSummary={listSummaries.get(thread.id)}
                   />
                 </div>
               );
