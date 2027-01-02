@@ -7,13 +7,12 @@ import { EmailListSkeleton } from "../ui/Skeleton";
 import { useThreadStore, type Thread } from "@/stores/threadStore";
 import { useAccountStore } from "@/stores/accountStore";
 import { useUIStore } from "@/stores/uiStore";
-import { useActiveLabel, useSelectedThreadId, useActiveCategory } from "@/hooks/useRouteNavigation";
+import { useActiveLabel, useSelectedThreadId, useInboxCategory } from "@/hooks/useRouteNavigation";
 import { useListSummaries } from "@/hooks/useListSummaries";
 import { navigateToThread, navigateToLabel } from "@/router/navigate";
 import { getThreadsForAccount, getThreadsForCategory, getThreadLabelIds, deleteThread as deleteThreadFromDb } from "@/services/db/threads";
 import { getCategoriesForThreads, getCategoryUnreadCounts } from "@/services/db/threadCategories";
 import { getActiveFollowUpThreadIds } from "@/services/db/followUpReminders";
-import { getBundleRules, getHeldThreadIds, getBundleSummaries, type DbBundleRule } from "@/services/db/bundleRules";
 import { getGmailClient } from "@/services/gmail/tokenManager";
 import { archiveThread, trashThread, permanentDeleteThread, spamThread } from "@/services/emailActions";
 import { useLabelStore } from "@/stores/labelStore";
@@ -23,7 +22,7 @@ import { useComposerStore } from "@/stores/composerStore";
 import { getMessagesForThread } from "@/services/db/messages";
 import { getSmartFolderSearchQuery, mapSmartFolderRows, type SmartFolderRow } from "@/services/search/smartFolderQuery";
 import { getDb } from "@/services/db/connection";
-import { Archive, Trash2, X, Ban, Filter, ChevronRight, Package, FolderSearch } from "lucide-react";
+import { Archive, Trash2, X, Ban, Filter, FolderSearch } from "lucide-react";
 import { EmptyState } from "../ui/EmptyState";
 import {
   InboxClearIllustration,
@@ -66,14 +65,6 @@ const LABEL_MAP: Record<string, string> = {
   all: "", // no filter
 };
 
-/** What was read of an inbox group that was opened. */
-interface LoadedBundle {
-  ids: Set<string>;
-  followUps: Set<string>;
-  hasMore: boolean;
-  failed: boolean;
-}
-
 export function EmailList({ width, listRef }: { width?: number; listRef?: React.Ref<HTMLDivElement> }) {
   const threads = useThreadStore((s) => s.threads);
   const selectedThreadId = useSelectedThreadId();
@@ -102,14 +93,10 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   const smartFolderId = isSmartFolder ? activeLabel.replace("smart-folder:", "") : null;
   const activeSmartFolder = smartFolderId ? smartFolders.find((f) => f.id === smartFolderId) ?? null : null;
 
-  const inboxViewMode = useUIStore((s) => s.inboxViewMode);
-  const routerCategory = useActiveCategory();
-
-  // In split mode, use the router's category; in unified mode, always use "All"
-  const activeCategory = inboxViewMode === "split" ? routerCategory : "All";
-  const setActiveCategory = inboxViewMode === "split"
-    ? (cat: string) => navigateToLabel("inbox", { category: cat })
-    : () => {};
+  // No category in the address = the whole inbox ("Tutte")
+  const activeCategory = useInboxCategory();
+  const setActiveCategory = (cat: string) =>
+    navigateToLabel("inbox", cat === "All" ? undefined : { category: cat });
 
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -117,15 +104,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   const [categoryMap, setCategoryMap] = useState<Map<string, string>>(() => new Map());
   const [categoryUnreadCounts, setCategoryUnreadCounts] = useState<Map<string, number>>(() => new Map());
   const [followUpThreadIds, setFollowUpThreadIds] = useState<Set<string>>(() => new Set());
-  const [bundleRules, setBundleRules] = useState<DbBundleRule[]>([]);
-  const [heldThreadIds, setHeldThreadIds] = useState<Set<string>>(() => new Set());
-  const [expandedBundles, setExpandedBundles] = useState<Set<string>>(() => new Set());
-  // Groups opened so far, with how many pages of each to read: they stay read when closed
-  const [bundlePages, setBundlePages] = useState<Map<string, number>>(() => new Map());
-  const [loadedBundles, setLoadedBundles] = useState<Map<string, LoadedBundle>>(() => new Map());
   // Goes up every time the list is read again from the database
   const [listVersion, setListVersion] = useState(0);
-  const [bundleSummaries, setBundleSummaries] = useState<Map<string, { count: number; latestSubject: string | null; latestSender: string | null }>>(() => new Map());
 
   const openMenu = useContextMenuStore((s) => s.openMenu);
   const multiSelectCount = selectedThreadIds.size;
@@ -246,35 +226,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     return filtered;
   }, [threads, readFilter, searchThreadIds, searchResults]);
 
-  // Groups are for the whole inbox: a search shows everything it finds.
-  const showBundles = activeLabel === "inbox" && activeCategory === "All"
-    && searchResults === null && searchThreadIds === null;
-
   // AI one-line summaries of the listed threads, read for the whole page at once
-  const bundleThreads = useThreadStore((s) => s.bundleThreads);
-  const summarizedThreads = useMemo(() => {
-    if (!showBundles || bundleThreads.length === 0) return filteredThreads;
-    const listed = new Set(filteredThreads.map((t) => t.id));
-    return [...filteredThreads, ...bundleThreads.filter((t) => !listed.has(t.id))];
-  }, [filteredThreads, bundleThreads, showBundles]);
-  const listSummaries = useListSummaries(summarizedThreads);
-
-  // Pre-compute bundled category Set for O(1) lookups in filter
-  const bundledCategorySet = useMemo(
-    () => new Set(bundleRules.map((r) => r.category)),
-    [bundleRules],
-  );
-
-  // Memoize visible threads (excludes bundled/held threads in "All" inbox view)
-  const visibleThreads = useMemo(() => {
-    if (!showBundles) return filteredThreads;
-    return filteredThreads.filter((t) => {
-      const cat = categoryMap.get(t.id);
-      if (cat && bundledCategorySet.has(cat)) return false;
-      if (heldThreadIds.has(t.id)) return false;
-      return true;
-    });
-  }, [filteredThreads, showBundles, categoryMap, bundledCategorySet, heldThreadIds]);
+  const listSummaries = useListSummaries(filteredThreads);
 
   const mapDbThreads = useCallback(async (dbThreads: Awaited<ReturnType<typeof getThreadsForAccount>>): Promise<Thread[]> => {
     return Promise.all(
@@ -406,7 +359,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
   // Stable thread ID key — only changes when the actual set of thread IDs changes, not on every array reference
   const threadIdKey = useMemo(() => threads.map((t) => t.id).join(","), [threads]);
 
-  // Load all thread metadata (categories, unread counts, follow-ups, bundles) in one coordinated effect
+  // Load all thread metadata (categories, unread counts, follow-ups) in one coordinated effect
   useEffect(() => {
     let cancelled = false;
 
@@ -414,9 +367,6 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
       setCategoryMap(new Map());
       setCategoryUnreadCounts(new Map());
       setFollowUpThreadIds(new Set());
-      setBundleRules([]);
-      setHeldThreadIds(new Set());
-      setBundleSummaries(new Map());
       return;
     }
 
@@ -464,37 +414,6 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           setFollowUpThreadIds(new Set());
         }
 
-        // Bundle rules + held threads (only for inbox)
-        if (isInbox) {
-          promises.push(
-            getBundleRules(activeAccountId).then(async (rules) => {
-              if (cancelled) return;
-              const bundled = rules.filter((r) => r.is_bundled);
-              setBundleRules(bundled);
-              // Batch-fetch all summaries in 2 queries instead of 2N
-              if (bundled.length > 0) {
-                const summaries = await getBundleSummaries(activeAccountId, bundled.map((r) => r.category)).catch(() => new Map());
-                if (!cancelled) setBundleSummaries(summaries);
-              } else {
-                if (!cancelled) setBundleSummaries(new Map());
-              }
-            }).catch(() => {
-              if (!cancelled) setBundleRules([]);
-            }),
-          );
-          promises.push(
-            getHeldThreadIds(activeAccountId).then((result) => {
-              if (!cancelled) setHeldThreadIds(result);
-            }).catch(() => {
-              if (!cancelled) setHeldThreadIds(new Set());
-            }),
-          );
-        } else {
-          setBundleRules([]);
-          setHeldThreadIds(new Set());
-          setBundleSummaries(new Map());
-        }
-
         await Promise.all(promises);
       } catch (err) {
         console.error("Failed to load thread metadata:", err);
@@ -504,54 +423,6 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
     loadMetadata();
     return () => { cancelled = true; };
   }, [threadIdKey, listVersion, activeLabel, activeCategory, activeAccountId]);
-
-  // Another account or folder: its groups start closed
-  useEffect(() => {
-    return () => {
-      setExpandedBundles(new Set());
-      setBundlePages(new Map());
-      setLoadedBundles(new Map());
-      useThreadStore.getState().setBundleThreads([]);
-    };
-  }, [activeAccountId, activeLabel, activeCategory]);
-
-  // The threads of the opened groups come from the database, not from the
-  // list: they can all be older than the page the list has loaded.
-  useEffect(() => {
-    if (!activeAccountId || bundlePages.size === 0) return;
-    let cancelled = false;
-    void Promise.all(
-      [...bundlePages].map(async ([category, pages]) => {
-        try {
-          const limit = pages * PAGE_SIZE;
-          // One more than shown tells whether there are others
-          const rows = await getThreadsForCategory(activeAccountId, category, limit + 1, 0);
-          const found = await mapDbThreads(rows.slice(0, limit));
-          const ids = found.map((t) => t.id);
-          const followUps = await getActiveFollowUpThreadIds(activeAccountId, ids).catch(() => new Set<string>());
-          return { category, found, loaded: { ids: new Set(ids), followUps, hasMore: rows.length > limit, failed: false } };
-        } catch (err) {
-          console.error(`Failed to load the ${category} group:`, err);
-          return { category, found: [], loaded: { ids: new Set<string>(), followUps: new Set<string>(), hasMore: false, failed: true } };
-        }
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      useThreadStore.getState().setBundleThreads(results.flatMap((r) => r.found));
-      setLoadedBundles(new Map(results.map((r) => [r.category, r.loaded])));
-    });
-    return () => { cancelled = true; };
-  }, [activeAccountId, bundlePages, listVersion, mapDbThreads]);
-
-  const toggleBundle = (category: string) => {
-    setExpandedBundles((prev) => {
-      const next = new Set(prev);
-      if (next.has(category)) next.delete(category);
-      else next.add(category);
-      return next;
-    });
-    setBundlePages((prev) => (prev.has(category) ? prev : new Map(prev).set(category, 1)));
-  };
 
   // A thread opened from the "Prioritarie" section must not pull the list
   // down to that thread's own row: the section, at the top, would scroll away.
@@ -622,7 +493,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
             {isSmartFolder && <FolderSearch size={14} className="text-accent shrink-0" />}
             {isSmartFolder
               ? activeSmartFolder?.name ?? "Cartella smart"
-              : activeLabel === "inbox" && inboxViewMode === "split" && activeCategory !== "All"
+              : activeLabel === "inbox" && activeCategory !== "All"
                 ? `Posta in arrivo — ${CATEGORY_LABELS[activeCategory] ?? activeCategory}`
                 : LABEL_MAP[activeLabel] !== undefined
                   ? LABEL_NAMES[activeLabel] ?? activeLabel
@@ -643,8 +514,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         </select>
       </div>
 
-      {/* Category tabs (inbox + split mode only) */}
-      {activeLabel === "inbox" && inboxViewMode === "split" && (
+      {/* Category filters, always above the inbox */}
+      {activeLabel === "inbox" && (
         <CategoryTabs
           activeCategory={activeCategory}
           onCategoryChange={setActiveCategory}
@@ -710,7 +581,7 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
         )}
         {isLoading && threads.length === 0 ? (
           <EmailListSkeleton />
-        ) : filteredThreads.length === 0 && (!showBundles || bundleRules.length === 0) ? (
+        ) : filteredThreads.length === 0 ? (
           <EmptyStateForContext
             searchQuery={searchQuery}
             activeAccountId={activeAccountId}
@@ -720,83 +591,8 @@ export function EmailList({ width, listRef }: { width?: number; listRef?: React.
           />
         ) : (
           <>
-            {/* Bundle rows for "All" inbox view */}
-            {showBundles && bundleRules.map((rule) => {
-              const summary = bundleSummaries.get(rule.category);
-              const loaded = loadedBundles.get(rule.category);
-              const inBundle = loaded ? bundleThreads.filter((t) => loaded.ids.has(t.id)) : [];
-              // Once it is all here, what is shown is what is counted (one just archived is gone)
-              const count = loaded && !loaded.failed && !loaded.hasMore ? inBundle.length : (summary?.count ?? 0);
-              if (!summary || count === 0) return null;
-              const isExpanded = expandedBundles.has(rule.category);
-              const bundledThreads = inBundle.filter(
-                (t) => readFilter === "all" || t.isRead === (readFilter === "read"),
-              );
-              return (
-                <div key={`bundle-${rule.category}`}>
-                  <button
-                    onClick={() => toggleBundle(rule.category)}
-                    aria-expanded={isExpanded}
-                    className="w-full text-left px-4 py-3 border-b border-border-secondary hover:bg-bg-hover transition-colors flex items-center gap-3"
-                  >
-                    <div className="w-9 h-9 rounded-full bg-accent/15 flex items-center justify-center shrink-0">
-                      <Package size={16} className="text-accent" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-text-primary">
-                          {rule.category}
-                        </span>
-                        <span className="text-xs bg-accent/15 text-accent px-1.5 rounded-full">
-                          {count}
-                        </span>
-                      </div>
-                      <span className="text-xs text-text-tertiary truncate block mt-0.5">
-                        {summary.latestSender && `${summary.latestSender}: `}{summary.latestSubject ?? ""}
-                      </span>
-                    </div>
-                    <ChevronRight
-                      size={14}
-                      className={`text-text-tertiary transition-transform shrink-0 ${isExpanded ? "rotate-90" : ""}`}
-                    />
-                  </button>
-                  {isExpanded && bundledThreads.map((thread) => (
-                    <div key={thread.id} className="pl-4">
-                      <ThreadCard
-                        thread={thread}
-                        isSelected={thread.id === selectedThreadId}
-                        onClick={handleThreadClick}
-                        onContextMenu={handleThreadContextMenu}
-                        category={rule.category}
-                        hasFollowUp={loaded?.followUps.has(thread.id) ?? false}
-                        aiSummary={listSummaries.get(thread.id)}
-                      />
-                    </div>
-                  ))}
-                  {isExpanded && bundledThreads.length === 0 && (
-                    <div className="px-4 py-3 text-center text-xs text-text-tertiary border-b border-border-secondary">
-                      {!loaded
-                        ? "Caricamento..."
-                        : loaded.failed
-                          ? "Non è stato possibile caricare queste email"
-                          : readFilter === "unread" ? "Nessuna email non letta" : "Nessuna email letta"}
-                    </div>
-                  )}
-                  {isExpanded && loaded?.hasMore && (
-                    <button
-                      onClick={() =>
-                        setBundlePages((prev) => new Map(prev).set(rule.category, (prev.get(rule.category) ?? 1) + 1))
-                      }
-                      className="w-full px-4 py-2 text-center text-xs text-accent hover:bg-bg-hover border-b border-border-secondary transition-colors"
-                    >
-                      Mostra altre
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {visibleThreads.map((thread, idx) => {
-              const prevThread = idx > 0 ? visibleThreads[idx - 1] : undefined;
+            {filteredThreads.map((thread, idx) => {
+              const prevThread = idx > 0 ? filteredThreads[idx - 1] : undefined;
               const showDivider = prevThread?.isPinned && !thread.isPinned;
               return (
                 <div

@@ -70,6 +70,21 @@ export function useActiveCategory(): string {
 }
 
 /**
+ * The category the inbox list is filtered by: "All" when the address names
+ * none (the whole inbox).
+ */
+export function useInboxCategory(): string {
+  const matches = useMatchesSafe();
+  for (const match of matches) {
+    const search = (match as { search?: Record<string, unknown> }).search;
+    if (search && typeof search["category"] === "string") {
+      return search["category"];
+    }
+  }
+  return "All";
+}
+
+/**
  * Get the search query from search params.
  */
 export function useSearchQuery(): string {

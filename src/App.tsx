@@ -56,10 +56,6 @@ import {
   startFollowUpChecker,
   stopFollowUpChecker,
 } from "./services/followup/followupManager";
-import {
-  startBundleChecker,
-  stopBundleChecker,
-} from "./services/bundles/bundleManager";
 import { initNotifications } from "./services/notifications/notificationManager";
 import {
   initGlobalShortcut,
@@ -393,11 +389,10 @@ export default function App() {
           startPush(emailAccountIds).catch((err) => console.warn("[push] start failed:", err));
         }
 
-        // Start snooze, scheduled send, follow-up, bundle, and queue checkers
+        // Start snooze, scheduled send, follow-up, and queue checkers
         startSnoozeChecker();
         startScheduledSendChecker();
         startFollowUpChecker();
-        startBundleChecker();
         startQueueProcessor();
         startPreCacheManager();
         startTriageScheduler();
@@ -439,7 +434,6 @@ export default function App() {
       stopSnoozeChecker();
       stopScheduledSendChecker();
       stopFollowUpChecker();
-      stopBundleChecker();
       stopQueueProcessor();
       stopPreCacheManager();
       stopTriageScheduler();

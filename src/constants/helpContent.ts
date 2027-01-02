@@ -733,9 +733,9 @@ export const HELP_CATEGORIES: HelpCategory[] = [
         title: "Posta in arrivo divisa",
         summary: "Dividi la posta in arrivo in schede per categoria.",
         description:
-          "La posta in arrivo divisa organizza la posta in cinque schede per categoria: Principale, Aggiornamenti, Promozioni, Social e Newsletter. Ogni scheda mostra solo le conversazioni di quella categoria, così puoi concentrarti su ciò che conta. Le nuove email vengono categorizzate automaticamente con l'AI (o, in alternativa, con regole). Attiva o disattiva la divisione dall'icona accanto a Posta in arrivo nella barra laterale. Quando la modalità divisa è disattivata, tutte le categorie vengono mostrate insieme.",
+          "La posta in arrivo divisa organizza la posta in cinque schede per categoria: Principale, Aggiornamenti, Promozioni, Social e Newsletter. Ogni scheda mostra solo le conversazioni di quella categoria, così puoi concentrarti su ciò che conta. Le nuove email vengono categorizzate automaticamente con l'AI (o, in alternativa, con regole). Le schede sono sempre sopra la posta in arrivo, insieme a «Tutte», che mostra ogni categoria insieme. Con l'icona accanto a Posta in arrivo nella barra laterale le categorie compaiono anche lì, e Posta in arrivo si apre su Principale.",
         tips: [
-          { text: "Attiva la posta in arrivo divisa dall'icona delle colonne accanto a Posta in arrivo nella barra laterale." },
+          { text: "Scegli una scheda sopra la lista per vedere solo quella categoria; «Tutte» le mostra insieme." },
           { text: "Categorie: Principale, Aggiornamenti, Promozioni, Social, Newsletter." },
           { text: "L'AI categorizza automaticamente le nuove email durante la sincronizzazione." },
           { text: "Prima viene applicata la categorizzazione basata su regole, poi l'AI completa il resto." },
@@ -986,21 +986,6 @@ export const HELP_CATEGORIES: HelpCategory[] = [
     label: "Newsletter e iscrizioni",
     icon: Newspaper,
     cards: [
-      {
-        id: "newsletter-bundles",
-        icon: Newspaper,
-        title: "Raggruppamenti di newsletter",
-        summary: "Raggruppa le newsletter per mittente con consegna programmata.",
-        description:
-          "Raggruppa le newsletter dello stesso mittente in modo che arrivino secondo un programma a tua scelta: ogni giorno, ogni settimana o in giorni specifici. Invece di distrarti con le newsletter durante la giornata, vengono trattenute e consegnate in blocco. Ogni raggruppamento riunisce tutte le email di quel mittente in un'unica voce della barra laterale. Puoi creare raggruppamenti per singolo mittente e impostare orari di consegna diversi per ciascuno.",
-        tips: [
-          { text: "Gestisci i raggruppamenti in Impostazioni > Persone." },
-          { text: "Scegli la frequenza di consegna: ogni giorno, ogni settimana o in giorni specifici." },
-          { text: "Le newsletter raggruppate vengono trattenute fino alla successiva consegna." },
-          { text: "Ogni mittente può avere un proprio orario di consegna." },
-        ],
-        relatedSettingsTab: "people",
-      },
       {
         id: "unsubscribe",
         icon: MailMinus,

@@ -8,7 +8,6 @@ const view = vi.hoisted(() => ({
   /** The thread the stand-in for the section opens when clicked. */
   priorityOpens: "fuori-pagina",
   rows: [] as Record<string, unknown>[],
-  held: new Set<string>(),
   summaries: new Map<string, string>(),
   summarized: [] as string[][],
 }));
@@ -16,7 +15,7 @@ const view = vi.hoisted(() => ({
 vi.mock("@/hooks/useRouteNavigation", () => ({
   useActiveLabel: () => view.label,
   useSelectedThreadId: () => view.selected,
-  useActiveCategory: () => view.category,
+  useInboxCategory: () => view.category,
 }));
 vi.mock("@/router/navigate", () => ({ navigateToThread: vi.fn(), navigateToLabel: vi.fn() }));
 vi.mock("@/services/db/threads", () => ({
@@ -30,11 +29,6 @@ vi.mock("@/services/db/threadCategories", () => ({
   getCategoryUnreadCounts: vi.fn(async () => new Map()),
 }));
 vi.mock("@/services/db/followUpReminders", () => ({ getActiveFollowUpThreadIds: vi.fn(async () => new Set()) }));
-vi.mock("@/services/db/bundleRules", () => ({
-  getBundleRules: vi.fn(async () => []),
-  getHeldThreadIds: vi.fn(async () => view.held),
-  getBundleSummaries: vi.fn(async () => new Map()),
-}));
 vi.mock("@/services/gmail/tokenManager", () => ({ getGmailClient: vi.fn() }));
 vi.mock("@/services/emailActions", () => ({
   archiveThread: vi.fn(),
@@ -58,7 +52,14 @@ vi.mock("../email/ThreadCard", () => ({
     </div>
   ),
 }));
-vi.mock("../email/CategoryTabs", () => ({ CategoryTabs: () => null }));
+vi.mock("../email/CategoryTabs", () => ({
+  CategoryTabs: ({ activeCategory, onCategoryChange }: { activeCategory: string; onCategoryChange: (c: string) => void }) => (
+    <div data-testid="tabs" data-active={activeCategory}>
+      <button onClick={() => onCategoryChange("All")}>tab-All</button>
+      <button onClick={() => onCategoryChange("Social")}>tab-Social</button>
+    </div>
+  ),
+}));
 vi.mock("../email/PrioritySection", () => ({
   PrioritySection: ({ accountId, readFilter, onOpen }: { accountId: string | null; readFilter?: string; onOpen: (t: unknown) => void }) => (
     <button
@@ -73,7 +74,8 @@ vi.mock("../email/PrioritySection", () => ({
 }));
 
 import { EmailList } from "./EmailList";
-import { navigateToThread } from "@/router/navigate";
+import { navigateToThread, navigateToLabel } from "@/router/navigate";
+import { getThreadsForCategory, getThreadsForAccount } from "@/services/db/threads";
 import { useAccountStore } from "@/stores/accountStore";
 import { useThreadStore, clearPendingRemovals, type Thread } from "@/stores/threadStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -128,7 +130,6 @@ beforeEach(() => {
   view.selected = null;
   view.priorityOpens = "fuori-pagina";
   view.rows = [row("t1"), row("t2")];
-  view.held = new Set();
   view.summaries = new Map();
   view.summarized = [];
   useThreadStore.setState({
@@ -296,6 +297,44 @@ describe("EmailList and the AI additions", () => {
     });
   });
 
+  describe("the category filters", () => {
+    it("are above the inbox without switching anything on, and start from the whole inbox", async () => {
+      render(<EmailList />);
+
+      expect(await screen.findByTestId("tabs")).toHaveAttribute("data-active", "All");
+      await screen.findByTestId("card-t2");
+      expect(getThreadsForAccount).toHaveBeenCalled();
+      expect(getThreadsForCategory).not.toHaveBeenCalled();
+    });
+
+    it("are not in other folders", async () => {
+      view.label = "sent";
+      render(<EmailList />);
+
+      await screen.findByTestId("card-t2");
+      expect(screen.queryByTestId("tabs")).toBeNull();
+    });
+
+    it("open the chosen category, and the whole inbox again", async () => {
+      render(<EmailList />);
+
+      fireEvent.click(await screen.findByText("tab-Social"));
+      expect(navigateToLabel).toHaveBeenLastCalledWith("inbox", { category: "Social" });
+
+      fireEvent.click(screen.getByText("tab-All"));
+      expect(navigateToLabel).toHaveBeenLastCalledWith("inbox", undefined);
+    });
+
+    it("list only the threads of the category that is open", async () => {
+      view.category = "Social";
+      render(<EmailList />);
+
+      await screen.findByTestId("card-t2");
+      expect(getThreadsForCategory).toHaveBeenCalledWith("acc1", "Social", 50, 0);
+      expect(screen.getByText("Posta in arrivo — Social")).toBeInTheDocument();
+    });
+  });
+
   describe("one-line summaries", () => {
     it("asks for the whole page at once and hands each card its own", async () => {
       view.summaries = new Map([["t2", "Anna chiede il preventivo"]]);
@@ -308,14 +347,11 @@ describe("EmailList and the AI additions", () => {
   });
 
   describe("the divider under the pinned threads", () => {
-    it("is in Italian and comes once, also when a hidden thread sits between the visible ones", async () => {
-      // "nascosta" is pinned but held back by a bundle: it is not shown.
-      view.rows = [row("fissata", { is_pinned: 1 }), row("nascosta", { is_pinned: 1 }), row("t1"), row("t2")];
-      view.held = new Set(["nascosta"]);
+    it("is in Italian and comes once, under the last pinned thread", async () => {
+      view.rows = [row("fissata", { is_pinned: 1 }), row("fissata2", { is_pinned: 1 }), row("t1"), row("t2")];
       render(<EmailList />);
 
       await screen.findByTestId("card-t2");
-      await waitFor(() => expect(screen.queryByTestId("card-nascosta")).toBeNull());
 
       const dividers = screen.getAllByText("Altre email");
       expect(dividers).toHaveLength(1);

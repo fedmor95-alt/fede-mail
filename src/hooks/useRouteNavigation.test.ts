@@ -15,6 +15,7 @@ import {
   useActiveLabel,
   useSelectedThreadId,
   useActiveCategory,
+  useInboxCategory,
   useSearchQuery,
 } from "./useRouteNavigation";
 
@@ -130,6 +131,20 @@ describe("useRouteNavigation hooks", () => {
     it("should return 'Primary' when no matches", () => {
       setMatches([]);
       expect(useActiveCategory()).toBe("Primary");
+    });
+  });
+
+  describe("useInboxCategory", () => {
+    it("is the category the address names", () => {
+      setMatches([
+        { routeId: "/mail/$label", params: { label: "inbox" }, search: { category: "Social" } },
+      ]);
+      expect(useInboxCategory()).toBe("Social");
+    });
+
+    it("is the whole inbox when the address names none", () => {
+      setMatches([{ routeId: "/mail/$label", params: { label: "inbox" }, search: {} }]);
+      expect(useInboxCategory()).toBe("All");
     });
   });
 

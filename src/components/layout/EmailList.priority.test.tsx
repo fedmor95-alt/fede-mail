@@ -35,7 +35,7 @@ vi.mock("@/hooks/useRouteNavigation", async () => {
   const { useSyncExternalStore } = await import("react");
   return {
     useActiveLabel: () => route.label,
-    useActiveCategory: () => route.category,
+    useInboxCategory: () => route.category,
     useSelectedThreadId: () => useSyncExternalStore(route.subscribe, route.get),
   };
 });
@@ -62,11 +62,6 @@ vi.mock("@/services/db/threadCategories", () => ({
   getCategoryUnreadCounts: vi.fn(async () => new Map()),
 }));
 vi.mock("@/services/db/followUpReminders", () => ({ getActiveFollowUpThreadIds: vi.fn(async () => new Set()) }));
-vi.mock("@/services/db/bundleRules", () => ({
-  getBundleRules: vi.fn(async () => []),
-  getHeldThreadIds: vi.fn(async () => new Set()),
-  getBundleSummaries: vi.fn(async () => new Map()),
-}));
 vi.mock("@/services/gmail/tokenManager", () => ({ getGmailClient: vi.fn() }));
 vi.mock("@/services/gmail/draftDeletion", () => ({ deleteDraftsForThread: vi.fn() }));
 vi.mock("@/services/gmail/syncManager", () => ({ triggerSync: vi.fn() }));

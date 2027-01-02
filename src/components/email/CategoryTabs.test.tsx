@@ -24,7 +24,7 @@ describe("CategoryTabs", () => {
     vi.clearAllMocks();
   });
 
-  it("renders all 5 category tabs", () => {
+  it("renders the whole inbox and the 5 category tabs", () => {
     render(
       <CategoryTabs
         activeCategory="Primary"
@@ -32,6 +32,7 @@ describe("CategoryTabs", () => {
       />,
     );
 
+    expect(screen.getByText("Tutte")).toBeInTheDocument();
     expect(screen.getByText("Principale")).toBeInTheDocument();
     expect(screen.getByText("Aggiornamenti")).toBeInTheDocument();
     expect(screen.getByText("Promozioni")).toBeInTheDocument();

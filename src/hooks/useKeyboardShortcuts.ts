@@ -299,29 +299,19 @@ async function executeAction(actionId: string): Promise<void> {
       navigateToLabel("drafts");
       break;
     case "nav.goPrimary":
-      if (useUIStore.getState().inboxViewMode === "split") {
-        navigateToLabel("inbox", { category: "Primary" });
-      }
+      navigateToLabel("inbox", { category: "Primary" });
       break;
     case "nav.goUpdates":
-      if (useUIStore.getState().inboxViewMode === "split") {
-        navigateToLabel("inbox", { category: "Updates" });
-      }
+      navigateToLabel("inbox", { category: "Updates" });
       break;
     case "nav.goPromotions":
-      if (useUIStore.getState().inboxViewMode === "split") {
-        navigateToLabel("inbox", { category: "Promotions" });
-      }
+      navigateToLabel("inbox", { category: "Promotions" });
       break;
     case "nav.goSocial":
-      if (useUIStore.getState().inboxViewMode === "split") {
-        navigateToLabel("inbox", { category: "Social" });
-      }
+      navigateToLabel("inbox", { category: "Social" });
       break;
     case "nav.goNewsletters":
-      if (useUIStore.getState().inboxViewMode === "split") {
-        navigateToLabel("inbox", { category: "Newsletters" });
-      }
+      navigateToLabel("inbox", { category: "Newsletters" });
       break;
     case "nav.goTasks":
       navigateToLabel("tasks");

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useCallback, useRef, useState } from "react";
-import { Inbox, Bell, Tag, Users, Newspaper, type LucideIcon } from "lucide-react";
+import { Inbox, Mails, Bell, Tag, Users, Newspaper, type LucideIcon } from "lucide-react";
 import { ALL_CATEGORIES } from "@/services/db/threadCategories";
 
 export interface CategoryTabsProps {
@@ -8,7 +8,11 @@ export interface CategoryTabsProps {
   unreadCounts?: Record<string, number>;
 }
 
+/** "All" is the whole inbox, before the categories. */
+const TABS: string[] = ["All", ...ALL_CATEGORIES];
+
 const CATEGORY_ICONS: Record<string, LucideIcon> = {
+  All: Mails,
   Primary: Inbox,
   Updates: Bell,
   Promotions: Tag,
@@ -17,6 +21,7 @@ const CATEGORY_ICONS: Record<string, LucideIcon> = {
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
+  All: "Tutte",
   Primary: "Principale",
   Updates: "Aggiornamenti",
   Promotions: "Promozioni",
@@ -73,7 +78,7 @@ export function CategoryTabs({ activeCategory, onCategoryChange, unreadCounts }:
         ref={scrollRef}
         className="flex px-2 overflow-x-auto hide-scrollbar relative"
       >
-        {ALL_CATEGORIES.map((cat) => {
+        {TABS.map((cat) => {
           const Icon = CATEGORY_ICONS[cat];
           const count = unreadCounts?.[cat] ?? 0;
           return (
